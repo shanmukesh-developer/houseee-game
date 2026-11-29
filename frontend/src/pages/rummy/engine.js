@@ -290,7 +290,44 @@ export function deadwoodInfo(hand, wr) {
 
 // ── computer player ─────────────────────────────────────────────
 const HEUR_LIMIT = 2200;
-export const evalHand = (hand, wr) => bestArrangement(hand, wr, 'heur', HEUR_LIMIT).score;
+// the draw choice and the discard choice evaluate the same hands → memoise (bounded)
+const evalMemo = new Map();
+export const evalHand = (hand, wr) => {
+    const key = wr + ':' + hand.map((c) => (c.joker ? 'X' : c.s + c.r)).sort().join(',');
+    let v = evalMemo.get(key);
+    if (v === undefined) {
+        v = bestArrangement(hand, wr, 'heur', HEUR_LIMIT).score;
+        if (evalMemo.size > 1500) evalMemo.clear();
+        evalMemo.set(key, v);
+    }
+    return v;
+};
+
+// ids of the cards that are NOT deadwood in an arranged hand (mirrors groupsDeadwood)
+export function meldedIds(groups, wr) {
+    const { kinds, pure, seqs } = checkDeclaration(groups, wr);
+    const ids = new Set();
+    groups.forEach((g, i) => {
+        const k = kinds[i];
+        const counts = pure && seqs >= 2 ? k !== 'invalid' : pure ? k === 'pure' : false;
+        if (counts) g.forEach((c) => ids.add(c.id));
+    });
+    return ids;
+}
+
+// smart arrangement for the "Sort" button: melds first, then the rest by suit
+export function smartSortGroups(hand, wr) {
+    const r = bestArrangement(hand, wr, 'strict', 6000);
+    const groups = r.melds.map((m) => orderGroup(m.cards, wr).map((c) => c.id));
+    const used = new Set(groups.flat());
+    for (const s of SUITS) {
+        const g = hand.filter((c) => !used.has(c.id) && !isJoker(c, wr) && c.s === s).sort((a, b) => a.r - b.r);
+        if (g.length) groups.push(g.map((c) => c.id));
+    }
+    const jk = hand.filter((c) => !used.has(c.id) && isJoker(c, wr));
+    if (jk.length) groups.push(jk.map((c) => c.id));
+    return groups;
+}
 
 export function discardOptions(hand, wr, excludeId) {
     const memo = new Map();

@@ -1,20 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, Trophy, FastForward, BookOpen, X, Sparkles } from 'lucide-react';
+import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, FastForward, BookOpen, X, HelpCircle, Wand2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../../utils/audio';
+import { reportGame } from '../../utils/rewards';
 import {
     buildDeck, shuffle, isJoker, classify, checkDeclaration, groupsDeadwood, orderGroup, sortGroups,
-    deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel,
+    deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel, meldedIds, smartSortGroups, SUITS,
 } from './engine';
 import { PlayingCard, CardBack } from './Cards';
 import { adaptiveSkill } from '../../utils/difficulty';
 import {
-    LandscapeStage, useStage, useGeom, inRect, useFlights, FlightLayer, TimerRing, Avatar, handLayout, reorderDrop,
-    HandFan, useCardDrag, sleep, MiniGroups, ChipBadge, ChipIcon,
+    LandscapeStage, FlightLayer, FxLayer, TimerRing, TurnClock, Avatar, HandFan, MiniGroups, ChipBadge, BountyPill, HowToCard, RoundEndCard,
 } from './common';
+import {
+    useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, readSeen, markSeen, usePauseOnHide,
+} from './stage';
 
 // ── 13-Card (Indian points) Rummy table, landscape ──────────────
-const TURN_SECS = 30;
+const TURN_SECS = 60;
+const SEEN_KEY = 'sv_seen_rummy13';
+const quiet = { haptic: false, shakeScreen: false };
+const tickSound = () => playSound('tick', quiet);
 const MAX_TURNS = 400;
 const BOT_POOL = [
     { name: 'Arjun', avatar: '🦁', color: '#f59e0b' },
@@ -31,20 +37,10 @@ const LABEL = {
     invalid: { long: 'Invalid', short: 'Invalid', cls: 'bg-black/55 text-rose-200 border border-rose-300/30' },
 };
 
-function useElSize(el) {
-    const [s, setS] = useState({ w: 0, h: 0 });
-    useEffect(() => {
-        if (!el) return undefined;
-        const ro = new ResizeObserver(([e]) => setS({ w: e.contentRect.width, h: e.contentRect.height }));
-        ro.observe(el);
-        return () => ro.disconnect();
-    }, [el]);
-    return s;
-}
 
 export default function IndianTable(props) {
     return (
-        <LandscapeStage background="radial-gradient(ellipse at 50% 42%, #2f9b60 0%, #1d7545 42%, #10502f 75%, #093820 100%)">
+        <LandscapeStage>
             <IndianTableInner {...props} />
         </LandscapeStage>
     );
@@ -69,7 +65,12 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     const [handEl, setHandEl] = useState(null);
     const handSize = useElSize(handEl);
     const handElRef = useRef(null);
-    handElRef.current = handEl;
+    useEffect(() => { handElRef.current = handEl; }, [handEl]);
+    const { fx, burst, clearFx } = useFx();
+    const [howto, setHowto] = useState(() => !readSeen(SEEN_KEY));
+    const [smartNext, setSmartNext] = useState(true);
+    const meRef = useRef(null);
+    const BONUS = 30 * stake;
     const cw = Math.round(Math.max(46, Math.min(90, H * 0.19)));
     const LIFT = 14;
     const deckRef = useRef(null);
@@ -87,6 +88,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     }
 
     const stale = (rid) => !alive.current || rid !== roundRef.current;
+    const isBounty = (c) => { const b = G.current && G.current.bounty; return !!(b && c && !c.joker && c.r === b.r && c.s === b.s); };
 
     const showToast = useCallback((text) => {
         clearTimeout(toastT.current);
@@ -198,16 +200,24 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         });
         const pot = rows.reduce((t, r) => t + r.pts, 0);
         rows.forEach((r, i) => { r.chips = i === wi ? pot * stake : -r.pts * stake; });
+        // bounty twist: the bounty card sitting in a counted meld when the round ends
+        rows.forEach((r) => {
+            if (!r.groups || r.status === 'dropped' || r.status === 'wrong') return;
+            const ok = meldedIds(r.groups, wr);
+            r.bounty = r.groups.flat().some((c) => ok.has(c.id) && isBounty(c));
+        });
+        const bountyWon = rows[0].bounty ? BONUS : 0;
         let levelsGained = 0;
         if (!g.settled) {
             g.settled = true;
-            setChips((c) => c + rows[0].chips);
+            setChips((c) => c + rows[0].chips + bountyWon);
             const res = onRoundEnd({ won: wi === 0, xp: wi === 0 ? 60 : 20, trophies: wi === 0 ? tier.trophies : 0 }) || {};
             levelsGained = res.levelsGained || 0;
+            reportGame(wi === 0 ? 'win' : 'lose', { bonus: bountyWon ? 10 : 0 });
         }
         setSelected([]);
         setModal(null);
-        setSummary({ rows, wi, how, wr, cut: g.cut, pot, levelsGained, xp: wi === 0 ? 60 : 20, trophies: wi === 0 ? tier.trophies : 0 });
+        setSummary({ rows, wi, how, wr, cut: g.cut, pot, levelsGained, xp: wi === 0 ? 60 : 20, trophies: wi === 0 ? tier.trophies : 0, bountyWon, delta: rows[0].chips + bountyWon });
         playSound(wi === 0 ? 'win' : 'lose');
         rerender();
     };
@@ -255,6 +265,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         p.declared = groups;
         if (chk.valid) {
             playSound('combo');
+            burst(center(pi === 0 ? meRef.current : oppRefs.current[pi]), { n: pi === 0 ? 26 : 12, spread: pi === 0 ? 110 : 60 });
             showBanner(pi === 0 ? 'Valid declaration!' : `${p.name} declared!`, 'gold');
             rerender();
             await sleep(1200);
@@ -368,8 +379,11 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const cut = deck.pop();
         const wr = cut.joker ? 1 : cut.r;
         dealerRef.current = (dealerRef.current + 1) % n;
+        clearFx();
         const players = seatsRef.current.map((s) => ({ ...s, hand: [], shown: 0, status: 'active', turns: 0, penalty: 0, declared: null, wrongReason: '' }));
+        const bRanks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].filter((r) => r !== wr);
         const g = {
+            bounty: { r: bRanks[Math.floor(Math.random() * bRanks.length)], s: SUITS[Math.floor(Math.random() * 4)] },
             players, deck, open: [], cut, wr, turn: dealerRef.current, phase: 'deal', busy: true, hidden: new Set(),
             myGroups: [], turnId: 0, turnStart: 0, drawnOpenId: null, lastDrawnId: null, totalTurns: 0, settled: false,
         };
@@ -514,11 +528,28 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     // turn timer for you
     useEffect(() => {
         const g = G.current;
-        if (!g || summary || g.turn !== 0 || g.players[0].status !== 'active' || g.busy || !['draw', 'discard'].includes(g.phase)) return undefined;
+        if (!g || summary || howto || g.turn !== 0 || g.players[0].status !== 'active' || g.busy || !['draw', 'discard'].includes(g.phase)) return undefined;
         const left = Math.max(0, TURN_SECS * 1000 - (Date.now() - g.turnStart));
         const t = setTimeout(autoPlay, left);
         return () => clearTimeout(t);
     });
+
+    // the how-to card and the app being in the background both pause your clock
+    const pauseClock = (ms) => {
+        const g = G.current;
+        if (!g || g.turn !== 0 || !['draw', 'discard'].includes(g.phase)) return;
+        g.turnStart += ms;
+        rerender();
+    };
+    usePauseOnHide(pauseClock);
+    const howtoAt = useRef(0);
+    const openHowto = () => { howtoAt.current = Date.now(); setHowto(true); };
+    const closeHowto = () => {
+        markSeen(SEEN_KEY);
+        setHowto(false);
+        if (howtoAt.current) { pauseClock(Date.now() - howtoAt.current); howtoAt.current = 0; }
+    };
+    useEffect(() => { if (howto && !howtoAt.current) howtoAt.current = Date.now(); }, [howto]);
 
     // ── arranging cards ─────────────────────────────────────────
     const toggleSelect = (id) => {
@@ -528,7 +559,9 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     const sortHand = () => {
         const g = G.current;
         if (!g || g.phase === 'deal') return;
-        g.myGroups = sortGroups(g.players[0].hand, g.wr);
+        g.myGroups = smartNext ? smartSortGroups(g.players[0].hand, g.wr) : sortGroups(g.players[0].hand, g.wr);
+        if (smartNext) showToast('Auto-grouped: melds first');
+        setSmartNext((v) => !v);
         setSelected([]);
         playSound('mark', { shakeScreen: false });
         rerender();
@@ -652,7 +685,8 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         else if (readyId) status = 'Your hand is ready! Tap Declare';
         else status = 'Discard a card (or drag it to the pile)';
     } else status = `${curP.name} is thinking…`;
-    const turnElapsed = g.turnStart ? Math.min(TURN_SECS, (Date.now() - g.turnStart) / 1000) : 0;
+    const clockOn = g.turn === 0 && !meOut && (g.phase === 'draw' || g.phase === 'discard') && !summary && !howto;
+    const bountyCard = { id: 'bounty', r: g.bounty.r, s: g.bounty.s };
     const TB = Math.round(Math.max(52, Math.min(86, H * 0.17)));
     const AW = Math.round(Math.max(66, Math.min(104, H * 0.2)));
     const pw = Math.round(Math.max(40, Math.min(70, H * 0.15)));
@@ -668,7 +702,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         return (
             <div className={`flex items-center ${flip ? 'flex-row-reverse' : ''}`}>
                 <div ref={(el) => { oppRefs.current[i] = el; }} className={`relative z-10 grid place-items-center rounded-full ${active ? 'rummy-breathe' : ''}`} style={{ width: A + 8, height: A + 8 }}>
-                    {active && <TimerRing key={g.turnId} secs={TURN_SECS} size={A + 8} green />}
+                    {active && <TimerRing key={g.turnId} secs={TURN_SECS} size={A + 8} />}
                     <Avatar p={p} size={A} dim={out} level={p.level} />
                 </div>
                 <div className={`flex items-center gap-2 h-[36px] bg-black/40 border border-white/10 ${flip ? 'pr-5 pl-2 -mr-4 rounded-l-xl flex-row-reverse' : 'pl-5 pr-2 -ml-4 rounded-r-xl'}`}>
@@ -710,9 +744,10 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                 <button onClick={onBack} className="p-2.5 rounded-xl bg-black/30 border border-white/15 shrink-0" aria-label="Back"><ArrowLeft size={20} /></button>
                 <div className="flex items-center gap-3">{leftOpps.map(({ p, i }) => <React.Fragment key={i}>{seat({ p, i })}</React.Fragment>)}</div>
                 <div className="flex-1 flex flex-col items-center gap-0.5 min-w-0">
-                    <button onClick={() => setModal({ type: 'rules' })} className="flex items-center gap-1.5 px-4 py-1 rounded-full bg-[#3a2212]/80 border border-[#f3d9a4]/30 text-[12px] font-bold text-[#f3d9a4]">
-                        <BookOpen size={13} /> Rules
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                        <button onClick={openHowto} aria-label="How to play" className="w-[30px] h-[26px] rounded-full grid place-items-center bg-[#3a2212]/85 border border-[#f3d9a4]/35 text-[#f3d9a4]"><HelpCircle size={15} /></button>
+                        <BountyPill card={bountyCard} bonus={BONUS} wr={wr} />
+                    </div>
                     <div className="text-[11px] font-semibold text-emerald-50/85 truncate max-w-full">{status}</div>
                 </div>
                 <div className="flex items-center gap-3">{rightOpps.map(({ p, i }) => <React.Fragment key={i}>{seat({ p, i, flip: true })}</React.Fragment>)}</div>
@@ -778,8 +813,8 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             {/* bottom: me + hand + actions */}
             <div className="relative z-10 flex items-end gap-2 px-3 pb-2" style={{ height: L.ch + LIFT + 26 }}>
                 <div className="shrink-0 flex flex-col items-center pb-1" style={{ width: AW }}>
-                    <div className={`relative grid place-items-center rounded-full ${g.turn === 0 && !meOut && g.phase !== 'over' && g.phase !== 'deal' ? 'rummy-breathe' : ''}`} style={{ width: AW * 0.66 + 8, height: AW * 0.66 + 8 }}>
-                        {g.turn === 0 && !meOut && (g.phase === 'draw' || g.phase === 'discard') && <TimerRing key={g.turnId} secs={TURN_SECS} size={AW * 0.66 + 8} offset={turnElapsed} green />}
+                    <div ref={meRef} className={`relative grid place-items-center rounded-full ${clockOn ? 'rummy-breathe' : ''}`} style={{ width: AW * 0.66 + 10, height: AW * 0.66 + 10 }}>
+                        <TurnClock active={clockOn} startMs={g.turnStart} secs={TURN_SECS} size={AW * 0.66 + 10} onTick={tickSound} />
                         <Avatar p={meP} size={AW * 0.66} dim={meOut} level={me.level} />
                     </div>
                     <div className="mt-1 w-full rounded-xl bg-[#3a2212]/85 border border-[#f3d9a4]/25 text-center leading-tight py-0.5">
@@ -798,7 +833,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                     </AnimatePresence>
                     <HandFan
                         handRef={setHandEl} groups={g.myGroups} cmap={cmap} wr={wr} L={L} width="100%" height={L.ch + LIFT + 22}
-                        lift={LIFT} selected={selected} hidden={g.hidden} glowId={g.lastDrawnId} drag={drag} onCardDown={onCardDown}
+                        lift={LIFT} selected={selected} hidden={g.hidden} glowId={g.lastDrawnId} drag={drag} onCardDown={onCardDown} isBounty={isBounty}
                         footer={(gr, gi, sp) => {
                             if (g.phase === 'deal' || gr.length < 2) return null;
                             const k = classify(gr.map((id) => cmap[id]).filter(Boolean), wr);
@@ -813,7 +848,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                 </div>
                 <div className="shrink-0 flex flex-col gap-2 pb-1 w-[160px]">
                     <div className="flex justify-between">
-                        {tool(ArrowDownUp, 'Sort', sortHand, g.phase === 'deal')}
+                        {tool(smartNext ? Wand2 : ArrowDownUp, smartNext ? 'Auto-group' : 'Sort by suit', sortHand, g.phase === 'deal')}
                         {tool(Layers, 'Group', groupSelected, selected.length < 2)}
                         {tool(ChevronLeft, 'Move left', () => moveSel(-1), selected.length !== 1)}
                         {tool(ChevronRight, 'Move right', () => moveSel(1), selected.length !== 1)}
@@ -832,12 +867,13 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             </div>
 
             <FlightLayer flights={flights} wr={wr} />
+            <FxLayer fx={fx} />
 
             {/* modals */}
             <AnimatePresence>
                 {modal && (
                     <motion.div key={modal.type} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        className="absolute inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm p-4">
+                        className="absolute inset-0 z-50 grid place-items-center bg-black/60 p-4">
                         {modal.type === 'rules' ? <IndianRules onClose={() => setModal(null)} /> : (
                             <motion.div initial={{ scale: 0.92 }} animate={{ scale: 1 }}
                                 className="w-full max-w-md max-h-full overflow-y-auto no-scrollbar rounded-3xl p-4 bg-gradient-to-b from-[#16452f] to-[#0a2618] border border-[#f3d9a4]/25 shadow-2xl">
@@ -893,65 +929,45 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                 )}
             </AnimatePresence>
 
-            {/* round summary */}
-            <AnimatePresence>
-                {summary && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        className="absolute inset-0 z-50 grid place-items-center bg-black/65 backdrop-blur-sm p-3">
-                        <motion.div initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 26 }}
-                            className="w-full max-w-[640px] max-h-full overflow-y-auto no-scrollbar rounded-3xl bg-gradient-to-b from-[#1a4d34] to-[#071c12] border border-[#f3d9a4]/25 shadow-2xl px-4 py-3">
-                            <div className="flex items-center gap-3">
-                                <div className="w-12 h-12 shrink-0 rounded-full grid place-items-center bg-gradient-to-b from-amber-200 to-amber-500 shadow-[0_6px_18px_rgba(245,158,11,0.45)]">
-                                    <Trophy size={24} className="text-amber-900" />
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                    <div className="font-display font-extrabold text-xl truncate">{summary.wi === 0 ? 'You won the round! 🎉' : `${summary.rows[summary.wi].name} won the round`}</div>
-                                    <div className="text-[12px] text-emerald-100/75">
-                                        {summary.how === 'declare' ? 'Valid declaration' : summary.how === 'last' ? 'Everyone else is out' : 'Deck limit reached — lowest points wins'}
-                                        {' · '}Wild {summary.cut?.joker ? 'A' : rankLabel(summary.wr)}
-                                    </div>
-                                </div>
-                                <div className="flex flex-col items-end gap-1">
-                                    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-black text-[13px] ${summary.rows[0].chips >= 0 ? 'bg-emerald-400/20 text-emerald-200' : 'bg-rose-500/20 text-rose-200'}`}>
-                                        <ChipIcon size={14} /> {summary.rows[0].chips >= 0 ? '+' : ''}{summary.rows[0].chips.toLocaleString('en-IN')}
-                                    </span>
-                                    <span className="text-[11px] font-bold text-sky-200">+{summary.xp} XP{summary.trophies ? ` · 🏆 +${summary.trophies}` : ''}</span>
-                                </div>
+            <HowToCard open={howto} title="13-Card Rummy"
+                lines={[
+                    ['Pick & discard', 'each turn take a card from the deck or the open pile, then throw one away.'],
+                    ['Arrange 13 cards', 'into sets and sequences — at least two sequences, one of them pure (no joker). The wild rank and printed jokers fill gaps.'],
+                    ['Declare', 'when every card is grouped, tap Declare. ⭐ Keep the Bounty card inside a meld when the round ends for bonus chips!'],
+                ]}
+                onPlay={closeHowto} />
+            {howto && (
+                <button onClick={() => { closeHowto(); setModal({ type: 'rules' }); }} className="absolute z-[76] bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 border border-white/15 text-[11px] font-bold text-[#f3d9a4]">
+                    <BookOpen size={13} /> Full rules
+                </button>
+            )}
+
+            <RoundEndCard open={!!summary} won={summary?.wi === 0}
+                winner={summary ? summary.rows[summary.wi] : null}
+                title={summary ? (summary.wi === 0 ? 'You won! 🎉' : `${summary.rows[summary.wi].name} wins`) : ''}
+                subtitle={summary ? `${summary.how === 'declare' ? 'Valid declaration' : summary.how === 'last' ? 'Everyone else is out' : 'Deck limit — lowest points wins'} · Wild ${summary.cut?.joker ? 'A' : rankLabel(summary.wr)}` : ''}
+                delta={summary?.delta || 0} xp={summary?.xp || 0} trophies={summary?.trophies || 0}
+                levelUp={summary?.levelsGained || 0} level={me.level}
+                extras={summary?.bountyWon ? [`Bounty +${summary.bountyWon}`] : []}
+                onHome={() => leaveTable(true)} onLobby={() => leaveTable(false)} onNext={nextRound} nextOk={chips >= 80 * stake}
+                nextLabel={chips < 80 * stake ? 'Need chips — lobby' : 'Next round'}>
+                {summary && summary.rows.map((r, i) => (
+                    <div key={i} className={`flex items-center gap-2.5 px-2.5 py-1.5 border-b border-white/5 last:border-0 ${i === summary.wi ? 'bg-amber-300/10' : ''}`}>
+                        <Avatar p={r} size={28} />
+                        <div className="w-[78px] shrink-0 min-w-0">
+                            <div className="text-[12px] font-bold truncate">{r.name}{r.bounty ? ' ⭐' : ''}</div>
+                            <div className={`text-[10px] font-semibold ${r.status === 'winner' ? 'text-amber-300' : r.status === 'lost' ? 'text-emerald-100/60' : 'text-rose-300'}`}>
+                                {r.status === 'winner' ? 'Winner' : r.status === 'dropped' ? (r.pts === 20 ? 'First drop' : 'Middle drop') : r.status === 'wrong' ? 'Wrong show' : 'Lost'}
                             </div>
-                            {summary.levelsGained > 0 && (
-                                <div className="mt-2 flex items-center justify-center gap-1.5 py-1 rounded-xl bg-sky-400/15 border border-sky-300/30 text-sky-100 font-black text-[13px]">
-                                    <Sparkles size={14} /> Level up! You reached level {me.level}
-                                </div>
-                            )}
-                            <div className="mt-3 rounded-2xl bg-black/25 border border-white/10 overflow-hidden">
-                                {summary.rows.map((r, i) => (
-                                    <div key={i} className={`flex items-center gap-3 px-3 py-1.5 border-b border-white/5 last:border-0 ${i === summary.wi ? 'bg-amber-300/10' : ''}`}>
-                                        <Avatar p={r} size={30} />
-                                        <div className="w-[88px] shrink-0 min-w-0">
-                                            <div className="text-[13px] font-bold truncate">{r.name}</div>
-                                            <div className={`text-[10px] font-semibold ${r.status === 'winner' ? 'text-amber-300' : r.status === 'lost' ? 'text-emerald-100/60' : 'text-rose-300'}`}>
-                                                {r.status === 'winner' ? 'Winner' : r.status === 'dropped' ? (r.pts === 20 ? 'First drop' : 'Middle drop') : r.status === 'wrong' ? 'Wrong show' : 'Lost'}
-                                            </div>
-                                        </div>
-                                        <div className="flex-1 min-w-0"><MiniGroups groups={r.groups} wr={summary.wr} w={22} label={(gr) => labelOf(gr, summary.wr)} /></div>
-                                        <div className="text-right shrink-0 w-[64px]">
-                                            <div className="text-[14px] font-black">{r.pts} pts</div>
-                                            <div className={`text-[11px] font-black ${r.chips >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{r.chips >= 0 ? '+' : ''}{r.chips}</div>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                            <div className="mt-3 flex gap-2">
-                                <button onClick={() => leaveTable(false)} className="flex-1 py-2.5 rounded-2xl bg-white/10 border border-white/15 font-bold">Lobby</button>
-                                <button onClick={nextRound} className="flex-[1.4] py-2.5 rounded-2xl font-extrabold text-amber-950 bg-gradient-to-b from-amber-300 to-amber-500 shadow-[0_4px_0_rgba(0,0,0,0.3)]">
-                                    {chips < 80 * stake ? 'Not enough chips — lobby' : 'Next round'}
-                                </button>
-                            </div>
-                            <div className="mt-1.5 text-center text-[10px] text-emerald-100/50">Practice game — no real money</div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+                        </div>
+                        <div className="flex-1 min-w-0"><MiniGroups groups={r.groups} wr={summary.wr} w={20} label={(gr) => labelOf(gr, summary.wr)} isBounty={isBounty} /></div>
+                        <div className="text-right shrink-0 w-[60px]">
+                            <div className="text-[13px] font-black">{r.pts} pts</div>
+                            <div className={`text-[11px] font-black ${r.chips >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{r.chips >= 0 ? '+' : ''}{r.chips}</div>
+                        </div>
+                    </div>
+                ))}
+            </RoundEndCard>
         </div>
     );
 }
@@ -963,6 +979,7 @@ export function IndianRules({ onClose }) {
         ['To declare', 'You need at least two sequences, one of them pure. Every other card must be in a valid set or sequence. A wrong declaration costs 80 points.'],
         ['Jokers', 'Printed jokers and every card of the wild rank (gold J badge) can stand in for any card.'],
         ['Your turn', 'Pick from the closed deck or open pile, then discard one card. Tap, Group, Sort, or drag cards to arrange them.'],
+        ['⭐ Bounty card', 'Each round one card is the Bounty (shown at the top). If it sits inside one of your counted melds when the round ends — win or lose — you get 30 chips per point-stake as a bonus.'],
         ['Points', 'Losers pay their ungrouped cards: A, K, Q, J = 10, jokers 0, max 80. First drop 20, middle drop 40.'],
     ];
     return (

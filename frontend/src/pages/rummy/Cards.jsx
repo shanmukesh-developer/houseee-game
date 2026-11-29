@@ -53,6 +53,11 @@ export function CardDefs() {
                     <stop offset="0" stopColor="#f4f7ff" />
                     <stop offset="1" stopColor="#b8c5e6" />
                 </radialGradient>
+                <linearGradient id="rmy-sheen" x1="0" y1="0" x2="0.9" y2="0.9">
+                    <stop offset="0" stopColor="#ffffff" stopOpacity="0.9" />
+                    <stop offset="0.35" stopColor="#ffffff" stopOpacity="0" />
+                    <stop offset="1" stopColor="#d8cdb6" stopOpacity="0.35" />
+                </linearGradient>
                 <linearGradient id="rmy-jk" x1="0" y1="0" x2="1" y2="1">
                     <stop offset="0" stopColor="#7c3aed" />
                     <stop offset="1" stopColor="#db2777" />
@@ -137,7 +142,7 @@ function JokerFace({ w, h }) {
     );
 }
 
-export function CardBack({ w = 50 }) {
+export const CardBack = React.memo(function CardBack({ w = 50 }) {
     const h = Math.round(w * 1.4);
     return (
         <svg width={w} height={h} viewBox="0 0 100 140" style={{ display: 'block' }}>
@@ -149,9 +154,19 @@ export function CardBack({ w = 50 }) {
             <ellipse cx="32" cy="24" rx="28" ry="10" fill="#fff" opacity="0.12" transform="rotate(-22 32 24)" />
         </svg>
     );
+});
+
+function BountyBadge() {
+    return (
+        <g>
+            <rect x="3.5" y="3.5" width="93" height="133" rx="8" fill="none" stroke="#f59e0b" strokeWidth="3.2" />
+            <circle cx="80" cy="19" r="13" fill="url(#rmy-gold)" stroke="#8a5a00" strokeWidth="1.4" />
+            <path d="M80 9.5l2.9 6 6.5.9-4.7 4.5 1.1 6.4-5.8-3.1-5.8 3.1 1.1-6.4-4.7-4.5 6.5-.9z" fill="#fffbe8" stroke="#8a5a00" strokeWidth="0.8" />
+        </g>
+    );
 }
 
-export function PlayingCard({ card, wr, w = 50 }) {
+export const PlayingCard = React.memo(function PlayingCard({ card, wr, w = 50, bounty = false }) {
     const h = Math.round(w * 1.4);
     if (!card) return <CardBack w={w} />;
     if (card.joker) return <JokerFace w={w} h={h} />;
@@ -177,6 +192,7 @@ export function PlayingCard({ card, wr, w = 50 }) {
     return (
         <svg width={w} height={h} viewBox="0 0 100 140" style={{ display: 'block' }}>
             <rect x="1" y="1" width="98" height="138" rx="10" fill="url(#rmy-face)" stroke="#c9c0ae" strokeWidth="1.5" />
+            <rect x="1.5" y="1.5" width="97" height="137" rx="9.5" fill="url(#rmy-sheen)" opacity="0.5" />
             {wild && <rect x="4.5" y="4.5" width="91" height="131" rx="7.5" fill="none" stroke="#e0a91b" strokeWidth="2.4" />}
             {corner}
             <g transform="rotate(180 50 70)">{corner}</g>
@@ -187,6 +203,7 @@ export function PlayingCard({ card, wr, w = 50 }) {
                     <text x="16" y="75.5" textAnchor="middle" fontSize="15" fontWeight="900" fill="#4a2a00" fontFamily={SERIF}>J</text>
                 </g>
             )}
+            {bounty && <BountyBadge />}
         </svg>
     );
-}
+});
