@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, RotateCcw, Crown } from 'lucide-react';
 import { playSound } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
+import { comboSound, burst, popText, praise } from '../utils/rush';
 
 // Glossy jewel look shared by board, tray and dragged piece.
 const jewel = (color, size) => {
@@ -60,8 +61,9 @@ const createStartBoard = () => {
             while (placed < want && guard++ < 50) {
                 const len = 1 + Math.floor(Math.random() * 3);
                 const c0 = Math.floor(Math.random() * BOARD_SIZE);
+                const runColor = Math.random() < 0.3 ? (Math.random() < 0.5 ? main : accent) : START_COLORS[Math.floor(Math.random() * START_COLORS.length)];
                 for (let c = c0; c < Math.min(BOARD_SIZE, c0 + len) && placed < want; c++) {
-                    if (!b[r][c]) { b[r][c] = Math.random() < 0.85 ? main : accent; placed++; }
+                    if (!b[r][c]) { b[r][c] = runColor; placed++; }
                 }
             }
         }
@@ -259,6 +261,26 @@ export default function BlockBlast() {
                 const msg = lines >= 4 ? 'UNBELIEVABLE!' : lines === 3 ? 'AMAZING!' : lines === 2 ? 'EXCELLENT!' : streak > 1 ? 'NICE!' : 'GOOD!';
                 setComboMsg({ text: msg, streak, id: Date.now() });
                 playSound(lines >= 2 || streak >= 3 ? 'combo' : 'clear', { shakeScreen: false });
+                comboSound(streak + lines - 1);
+                {
+                    const br = boardRef.current?.getBoundingClientRect();
+                    if (br) {
+                        const cs = br.width / BOARD_SIZE;
+                        rowsToClear.forEach(r => burst(br.left + br.width / 2, br.top + (r + 0.5) * cs, { count: 14 + lines * 4, spread: br.width * 0.55, colors: [block.color, '#fde047', '#fff'] }));
+                        colsToClear.forEach(c => burst(br.left + (c + 0.5) * cs, br.top + br.height / 2, { count: 14 + lines * 4, spread: br.height * 0.55, colors: [block.color, '#fde047', '#fff'] }));
+                        if (streak >= 3) popText(`${praise(streak)} ×${streak}`, { y: br.top - 10, size: 34, tone: streak >= 5 ? 'pink' : 'gold' });
+                    }
+                }
+                // ALL CLEAR: nothing left on the board after this clear
+                {
+                    const after = nb.map(r => [...r]);
+                    rowsToClear.forEach(r => { for (let c = 0; c < BOARD_SIZE; c++) after[r][c] = null; });
+                    colsToClear.forEach(c => { for (let r = 0; r < BOARD_SIZE; r++) after[r][c] = null; });
+                    if (after.every(row => row.every(v => v === null))) {
+                        pts += 1000;
+                        setTimeout(() => { popText('ALL CLEAR! +1000', { size: 44, tone: 'cyan', duration: 1.6 }); burst(window.innerWidth / 2, window.innerHeight * 0.45, { count: 40, spread: 220 }); comboSound(10); }, 300);
+                    }
+                }
                 if (lines >= 3) setShake(true);
                 setTimeout(() => { setShake(false); setComboMsg(null); }, 1300);
 
@@ -286,7 +308,10 @@ export default function BlockBlast() {
                 setScore(prev => {
                     const next = prev + pts;
                     const hs = parseInt(localStorage.getItem(HS_KEY) || '0', 10);
-                    if (next > hs) { localStorage.setItem(HS_KEY, String(next)); setHighScore(next); }
+                    if (next > hs) {
+                        if (prev <= startBestRef.current && next > startBestRef.current && startBestRef.current > 0) setTimeout(() => { popText('NEW BEST!', { size: 48, tone: 'pink', duration: 1.5 }); burst(window.innerWidth / 2, 110, { count: 30 }); }, 450);
+                        localStorage.setItem(HS_KEY, String(next)); setHighScore(next);
+                    }
                     return next;
                 });
 
@@ -306,6 +331,12 @@ export default function BlockBlast() {
 
             streakRef.current = 0;
             playSound('place', { shakeScreen: false });
+            // near-miss: a row or column now needs just one more block
+            {
+                const oneLeft = nb.some(row => row.filter(v => v === null).length === 1) || Array.from({ length: BOARD_SIZE }, (_, c) => nb.filter(row => row[c] === null).length).some(n => n === 1);
+                const br = boardRef.current?.getBoundingClientRect();
+                if (oneLeft && br && Math.random() < 0.35) popText('1 more block!', { y: br.top - 6, size: 22, tone: 'cyan', duration: 0.9 });
+            }
             setPopups(p => [...p, { id: Date.now() + Math.random(), ...popAt, text: `+${pts}`, big: false }]);
 
             // No lines cleared
