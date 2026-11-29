@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppContext } from '../context/AppContext';
 import { CardDefs } from './rummy/Cards';
@@ -36,6 +36,29 @@ export default function Rummy() {
     const [profile, setProfile] = useState(loadProfile);
     const [prefs, setPrefs] = useState(readPrefs);
     const [table, setTable] = useState(null);
+    // play with friends straight from the Rummy screen: the server answers 'roomCreated' /
+    // 'joinedRoom' and App switches this page to the online table
+    const [friendsBusy, setFriendsBusy] = useState(false);
+    useEffect(() => {
+        const s = ctx.socket;
+        if (!s) return undefined;
+        const off = () => setFriendsBusy(false);
+        s.on('errorMsg', off);
+        return () => s.off('errorMsg', off);
+    }, [ctx.socket]);
+    const needPlayer = () => { navigate('/'); };
+    const createRoom = () => {
+        if (!user) { needPlayer(); return; }
+        setFriendsBusy(true);
+        ctx.socket.emit('createRoom', { userId: user.id, userFallback: user, gameType: 'rummy' });
+        setTimeout(() => setFriendsBusy(false), 12000);
+    };
+    const joinRoom = (code) => {
+        if (!user) { needPlayer(); return; }
+        setFriendsBusy(true);
+        ctx.socket.emit('joinRoom', { userId: user.id, roomCode: code, userFallback: user });
+        setTimeout(() => setFriendsBusy(false), 12000);
+    };
     const updatePrefs = (patch) => setPrefs((p) => {
         const next = { ...p, ...patch };
         try { localStorage.setItem(PREFS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
@@ -83,7 +106,8 @@ export default function Rummy() {
                 mode={prefs.mode} setMode={(m) => updatePrefs({ mode: m })}
                 players={prefs.players} setPlayers={(k) => updatePrefs({ players: k })}
                 onPlay={(tier) => setTable({ mode: prefs.mode, players: prefs.players, tier, key: Date.now() })}
-                onBack={() => navigate('/')} />
+                onBack={() => navigate('/')}
+                onCreateRoom={createRoom} onJoinRoom={joinRoom} friendsBusy={friendsBusy} />
         </>
     );
 }

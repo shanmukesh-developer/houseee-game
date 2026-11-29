@@ -383,3 +383,116 @@ export function botAfterDraw(hand, wr, drawnOpenId, skill = 0.9) {
     }
     return { discard: pick.card.id };
 }
+
+// ── auto-arrange for the player's hand (display, not scoring) ─────
+// Finds the arrangement a human expects to see: every real meld grouped (pure sequences
+// first), then "almost" groups (2 cards that need one more), then loose cards by suit.
+function displayScore(melds, hand, used, wr) {
+    const { pure, seqs } = meldCounts(melds);
+    let s = handPoints(hand.filter((c) => !used.has(c.id)), wr);
+    if (!pure) s += 40;
+    if (seqs < 2) s += 15;
+    return s - melds.reduce((t, m) => t + m.cards.length, 0) * 0.01; // tie-break: more cards melded
+}
+const pairKind = (a, b, wr) => {
+    if (isJoker(a, wr) || isJoker(b, wr)) return null;
+    if (a.s === b.s && a.r !== b.r) {
+        const d = Math.abs(a.r - b.r);
+        if (d <= 2 || (a.r === 1 && b.r >= 12) || (b.r === 1 && a.r >= 12)) return 'almostSeq';
+    }
+    if (a.r === b.r && a.s !== b.s) return 'almostSet';
+    return null;
+};
+const arrangeMemo = new Map();
+export function autoArrange(hand, wr) {
+    const key = wr + ':' + hand.map((c) => c.id).sort().join(',');
+    const hit = arrangeMemo.get(key);
+    if (hit) return hit.map((g) => g.slice());
+    const out = autoArrangeRaw(hand, wr);
+    if (arrangeMemo.size > 200) arrangeMemo.clear();
+    arrangeMemo.set(key, out);
+    return out.map((g) => g.slice());
+}
+function autoArrangeRaw(hand, wr) {
+    const cands = genCandidates(hand, wr);
+    const byKey = {};
+    for (const c of cands) for (const n of c.needs) (byKey[n.s + n.r] ||= []).push(c);
+    Object.values(byKey).forEach((arr) => arr.sort((a, b) => (a.type === 'pure' ? -1 : 0) - (b.type === 'pure' ? -1 : 0) || (b.needs.length - a.needs.length) || (a.jokers - b.jokers)));
+    const nat = hand.filter((c) => !isJoker(c, wr)).sort((a, b) => cardPoints(b, wr) - cardPoints(a, wr));
+    const used = new Set();
+    const melds = [];
+    let best = [], bestScore = Infinity, nodes = 0;
+    const dfs = (i) => {
+        if (nodes++ > 1500) return;
+        while (i < nat.length && used.has(nat[i].id)) i++;
+        if (i >= nat.length) {
+            const s = displayScore(melds, hand, used, wr);
+            if (s < bestScore) { bestScore = s; best = melds.map((m) => m.cards.slice()); }
+            return;
+        }
+        const c = nat[i];
+        for (const cand of byKey[c.s + c.r] || []) {
+            const cards = resolve(cand, c, used, hand, wr);
+            if (!cards) continue;
+            cards.forEach((x) => used.add(x.id));
+            melds.push({ type: cand.type, cards });
+            dfs(i + 1);
+            melds.pop();
+            cards.forEach((x) => used.delete(x.id));
+            if (nodes > 1500) return;
+        }
+        dfs(i + 1);
+    };
+    dfs(0);
+    const rank = { pure: 0, seq: 1, set: 2, invalid: 3 };
+    const groups = best.map((g) => orderGroup(g, wr)).sort((a, b) => rank[classify(a, wr)] - rank[classify(b, wr)]);
+    const taken = new Set(groups.flat().map((c) => c.id));
+    let rest = hand.filter((c) => !taken.has(c.id));
+    // pair up cards that are one card away from a meld
+    const partials = [];
+    const restNat = rest.filter((c) => !isJoker(c, wr)).sort((a, b) => SUITS.indexOf(a.s) - SUITS.indexOf(b.s) || a.r - b.r);
+    const paired = new Set();
+    for (const kind of ['almostSeq', 'almostSet']) {
+        for (let i = 0; i < restNat.length; i++) {
+            if (paired.has(restNat[i].id)) continue;
+            for (let j = i + 1; j < restNat.length; j++) {
+                if (paired.has(restNat[j].id)) continue;
+                if (pairKind(restNat[i], restNat[j], wr) === kind) {
+                    partials.push([restNat[i], restNat[j]].sort((a, b) => a.r - b.r));
+                    paired.add(restNat[i].id); paired.add(restNat[j].id);
+                    break;
+                }
+            }
+        }
+    }
+    rest = rest.filter((c) => !paired.has(c.id));
+    const loose = [];
+    for (const s of SUITS) {
+        const g = rest.filter((c) => !isJoker(c, wr) && c.s === s).sort((a, b) => a.r - b.r);
+        if (g.length) loose.push(g);
+    }
+    const jk = rest.filter((c) => isJoker(c, wr));
+    if (jk.length) loose.push(jk);
+    return [...groups, ...partials, ...loose].map((g) => g.map((c) => c.id));
+}
+
+// what a group is, for friendly labels: full melds, "one card away", or loose
+export function groupKind(cards, wr) {
+    const k = classify(cards, wr);
+    if (k !== 'invalid') return k;
+    if (cards.length === 2) {
+        const pk = pairKind(cards[0], cards[1], wr);
+        if (pk) return pk;
+        if (cards.some((c) => isJoker(c, wr))) return 'almostSeq';
+    }
+    return cards.length >= 3 ? 'invalid' : 'loose';
+}
+
+// progress toward a valid declaration, for the coach bar
+export function declareProgress(groups, wr) {
+    const kinds = groups.map((g) => classify(g, wr));
+    const pure = kinds.filter((k) => k === 'pure').length;
+    const seqs = pure + kinds.filter((k) => k === 'seq').length;
+    const loose = groups.reduce((t, g, i) => t + (kinds[i] === 'invalid' ? g.length : 0), 0);
+    return { pure, seqs, loose };
+}

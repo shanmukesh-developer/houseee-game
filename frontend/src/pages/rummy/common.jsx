@@ -445,3 +445,25 @@ export function RoundEndCard({ open, won, winner, title, subtitle, delta, xp, tr
         </AnimatePresence>
     );
 }
+
+// ── coach bar: what you still need before you can declare ───────
+export function CoachBar({ groups, progress }) {
+    if (!groups || !groups.length) return null;
+    const { pure, seqs, loose } = progress;
+    const ready = pure >= 1 && seqs >= 2 && loose <= 1;
+    const chip = (ok, text) => (
+        <span className={`inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[10px] font-black whitespace-nowrap ${ok ? 'bg-emerald-400/90 text-emerald-950' : 'bg-black/45 text-white/75 border border-white/15'}`}>
+            {ok ? '✓ ' : 'Need '}{text}
+        </span>
+    );
+    if (ready) {
+        return <span className="rummy-glowb inline-flex px-2.5 py-[2px] rounded-full text-[11px] font-black bg-gradient-to-b from-amber-200 to-amber-400 text-amber-950">Ready to declare! Discard your last card with Declare</span>;
+    }
+    return (
+        <span className="inline-flex items-center gap-1">
+            {chip(pure >= 1, 'Pure sequence')}
+            {chip(seqs >= 2, '2nd sequence')}
+            <span className="text-[10px] font-bold text-white/70 whitespace-nowrap">{loose} loose</span>
+        </span>
+    );
+}

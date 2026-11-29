@@ -4,14 +4,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../../utils/audio';
 import { reportGame } from '../../utils/rewards';
 import {
-    buildDeck, shuffle, isJoker, classify, checkDeclaration, groupsDeadwood, orderGroup, sortGroups,
-    deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel, meldedIds, smartSortGroups, SUITS,
+    buildDeck, shuffle, isJoker, checkDeclaration, groupsDeadwood, orderGroup, sortGroups,
+    deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel, meldedIds, SUITS, autoArrange, groupKind, declareProgress,
 } from './engine';
 import { thinkDraw, thinkAfterDraw } from './botThink';
 import { PlayingCard, CardBack } from './Cards';
 import { adaptiveSkill } from '../../utils/difficulty';
 import {
-    LandscapeStage, FlightLayer, FxLayer, TimerRing, TurnClock, Avatar, HandFan, MiniGroups, ChipBadge, BountyPill, HowToCard, RoundEndCard,
+    LandscapeStage, FlightLayer, FxLayer, TimerRing, TurnClock, Avatar, HandFan, MiniGroups, ChipBadge, BountyPill, HowToCard, RoundEndCard, CoachBar,
 } from './common';
 import {
     useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, readSeen, markSeen, usePauseOnHide,
@@ -35,7 +35,10 @@ const LABEL = {
     pure: { long: 'Pure sequence ✓', short: 'Pure seq ✓', cls: 'bg-emerald-400/90 text-emerald-950' },
     seq: { long: 'Sequence', short: 'Sequence', cls: 'bg-sky-400/90 text-sky-950' },
     set: { long: 'Set', short: 'Set', cls: 'bg-amber-300/90 text-amber-950' },
-    invalid: { long: 'Invalid', short: 'Invalid', cls: 'bg-black/55 text-rose-200 border border-rose-300/30' },
+    invalid: { long: 'Not a meld', short: 'Not a meld', cls: 'bg-black/55 text-rose-200 border border-rose-300/30' },
+    almostSeq: { long: '1 card to sequence', short: '+1 → seq', cls: 'bg-sky-950/80 text-sky-200 border border-sky-300/40' },
+    almostSet: { long: '1 card to set', short: '+1 → set', cls: 'bg-amber-950/80 text-amber-200 border border-amber-300/40' },
+    loose: { long: 'Loose', short: 'Loose', cls: 'bg-black/45 text-white/70 border border-white/15' },
 };
 
 
@@ -126,7 +129,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (!card) return null;
         g.players[pi].hand.push(card);
         g.drawnOpenId = src === 'open' ? card.id : null;
-        if (pi === 0) { g.myGroups = [...g.myGroups, [card.id]]; g.lastDrawnId = card.id; }
+        if (pi === 0) { g.myGroups = g.autoOn !== false ? autoArrange(g.players[0].hand, g.wr) : [...g.myGroups, [card.id]]; g.lastDrawnId = card.id; }
         g.phase = 'discard';
         return card;
     };
@@ -135,7 +138,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const idx = p.hand.findIndex((c) => c.id === id);
         if (idx < 0) return null;
         const [card] = p.hand.splice(idx, 1);
-        if (pi === 0) { g.myGroups = g.myGroups.map((gr) => gr.filter((x) => x !== id)).filter((gr) => gr.length); g.lastDrawnId = null; }
+        if (pi === 0) { g.myGroups = g.autoOn !== false ? autoArrange(p.hand, g.wr) : g.myGroups.map((gr) => gr.filter((x) => x !== id)).filter((gr) => gr.length); g.lastDrawnId = null; }
         g.open.push(card);
         p.turns++;
         g.phase = 'passing';
@@ -419,7 +422,8 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         await last;
         await sleep(300);
         if (stale(rid)) return;
-        g.myGroups = sortGroups(g.players[0].hand, wr);
+        g.autoOn = true;
+        g.myGroups = autoArrange(g.players[0].hand, wr);
         playSound('mark', { haptic: false, shakeScreen: false });
         rerender();
         const top = g.deck.pop();
@@ -565,13 +569,22 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     const sortHand = () => {
         const g = G.current;
         if (!g || g.phase === 'deal') return;
-        g.myGroups = smartNext ? smartSortGroups(g.players[0].hand, g.wr) : sortGroups(g.players[0].hand, g.wr);
-        if (smartNext) showToast('Auto-grouped: melds first');
+        if (g.autoOn !== false && smartNext) {
+            // already auto: second tap shows the plain suit sort (and pauses auto)
+            g.autoOn = false;
+            g.myGroups = sortGroups(g.players[0].hand, g.wr);
+            showToast('Sorted by suit · tap ✨ again to auto-arrange');
+        } else {
+            g.autoOn = true;
+            g.myGroups = autoArrange(g.players[0].hand, g.wr);
+            showToast('Auto-arrange on: melds grouped for you');
+        }
         setSmartNext((v) => !v);
         setSelected([]);
         playSound('mark', { shakeScreen: false });
         rerender();
     };
+    const pauseAuto = (g) => { if (g.autoOn !== false) { g.autoOn = false; showToast('Auto-arrange paused · tap ✨ to turn it back on'); } };
     const groupSelected = () => {
         const g = G.current;
         if (!g || selected.length < 2) { showToast('Tap 2 or more cards, then Group'); return; }
@@ -582,6 +595,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const ordered = orderGroup(picked.map((id) => m[id]), g.wr).map((c) => c.id);
         const rest = g.myGroups.map((gr) => gr.filter((id) => !sel.has(id)));
         rest.splice(Math.max(0, firstGi), 0, ordered);
+        pauseAuto(g);
         g.myGroups = rest.filter((gr) => gr.length);
         setSelected([]);
         playSound('mark', { shakeScreen: false });
@@ -602,6 +616,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             if (k < groups[gi].length - 1) [groups[gi][k + 1], groups[gi][k]] = [groups[gi][k], groups[gi][k + 1]];
             else if (gi < groups.length - 1) { groups[gi].splice(k, 1); groups[gi + 1].unshift(id); } else return;
         }
+        pauseAuto(g);
         g.myGroups = groups.filter((gr) => gr.length);
         playSound('move', { haptic: false, shakeScreen: false });
         rerender();
@@ -616,7 +631,9 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const hr = geom.rect(handElRef.current);
         if (!hr) return;
         const L = handLayout(g.myGroups, handSize.w || 400, cw);
-        g.myGroups = reorderDrop(g.myGroups, id, p.x - hr.left, L);
+        const next = reorderDrop(g.myGroups, id, p.x - hr.left, L);
+        if (JSON.stringify(next) !== JSON.stringify(g.myGroups)) pauseAuto(g);
+        g.myGroups = next;
         playSound('move', { haptic: false, shakeScreen: false });
         rerender();
     };
@@ -738,7 +755,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             {label}
         </button>
     );
-    const labelOf = (gr, w) => { const k = classify(gr, w); return <span className={`mt-0.5 px-1 rounded text-[7px] font-black ${LABEL[k].cls}`}>{LABEL[k].short}</span>; };
+    const labelOf = (gr, w) => { const k = groupKind(gr, w); return <span className={`mt-0.5 px-1 rounded text-[7px] font-black ${LABEL[k].cls}`}>{LABEL[k].short}</span>; };
 
     return (
         <div className="relative w-full h-full flex flex-col">
@@ -755,6 +772,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                         <BountyPill card={bountyCard} bonus={BONUS} wr={wr} />
                     </div>
                     <div className="text-[11px] font-semibold text-emerald-50/85 truncate max-w-full">{status}</div>
+                    {!meOut && g.phase !== 'deal' && <div className="mt-1"><CoachBar groups={groupsCards} progress={declareProgress(groupsCards, wr)} /></div>}
                 </div>
                 <div className="flex items-center gap-3">{rightOpps.map(({ p, i }) => <React.Fragment key={i}>{seat({ p, i, flip: true })}</React.Fragment>)}</div>
                 {rightOpps.length === 0 && <ChipBadge chips={chips} small />}
@@ -842,7 +860,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                         lift={LIFT} selected={selected} hidden={g.hidden} glowId={g.lastDrawnId} drag={drag} onCardDown={onCardDown} isBounty={isBounty}
                         footer={(gr, gi, sp) => {
                             if (g.phase === 'deal' || gr.length < 2) return null;
-                            const k = classify(gr.map((id) => cmap[id]).filter(Boolean), wr);
+                            const k = groupKind(gr.map((id) => cmap[id]).filter(Boolean), wr);
                             const wdt = sp.x1 - sp.x0;
                             return (
                                 <div className="absolute flex justify-center pointer-events-none" style={{ left: sp.x0, width: wdt, top: L.ch + LIFT + 4 }}>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Lock, Trophy, Target, Info, BookOpen, Users, X, Gift, Check } from 'lucide-react';
+import { ArrowLeft, Lock, Trophy, Target, Info, BookOpen, Users, X, Gift, Check, UserPlus, LogIn, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../../utils/audio';
 import { PlayingCard } from './Cards';
@@ -19,8 +19,9 @@ const fmtTime = (ms) => {
     return `${Math.floor(m / 60)}h ${m % 60}m`;
 };
 
-export default function Lobby({ me, chips, setChips, profile, mode, setMode, players, setPlayers, onPlay, onBack }) {
+export default function Lobby({ me, chips, setChips, profile, mode, setMode, players, setPlayers, onPlay, onBack, onCreateRoom, onJoinRoom, friendsBusy }) {
     const [sheet, setSheet] = useState(null);
+    const [code, setCode] = useState('');
     const [missions, setMissions] = useState(loadMissions);
     const [spinOk, setSpinOk] = useState(canSpinToday);
     const [, setNow] = useState(0);
@@ -62,7 +63,7 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
                 <div className="max-w-md mx-auto">
                     {/* hero */}
                     <div className="relative h-[132px] mt-2">
-                        <div className="absolute inset-x-10 bottom-2 h-8 rounded-[50%] bg-black/40 blur-xl" />
+                        <div className="absolute inset-x-6 bottom-0 h-12 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(0,0,0,0.5),transparent_70%)]" />
                         {HERO.map((c, i) => (
                             <motion.div key={c.id} className="absolute left-1/2 top-3 drop-shadow-[0_10px_14px_rgba(0,0,0,0.5)]"
                                 initial={{ rotate: 0, y: 26, opacity: 0 }} animate={{ rotate: (i - 2) * 13, y: Math.abs(i - 2) * 6, opacity: 1 }}
@@ -78,6 +79,32 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
                             <Info size={12} /> Practice game — play chips only, no real money
                         </div>
                     </div>
+
+                    {/* play with friends (online, room code) */}
+                    {onCreateRoom && (
+                        <div className="mt-4 rounded-2xl p-[1.5px] bg-gradient-to-br from-emerald-300 via-emerald-500/60 to-sky-400/70 shadow-[0_10px_24px_-10px_rgba(16,185,129,0.7)]">
+                            <div className="rounded-[15px] bg-gradient-to-b from-[#0f3d29] to-[#082417] px-3.5 py-3">
+                                <div className="flex items-center gap-2">
+                                    <Users size={18} className="text-emerald-300" />
+                                    <div className="flex-1 min-w-0">
+                                        <div className="font-display font-extrabold text-[16px] leading-tight">Play with friends</div>
+                                        <div className="text-[11px] font-semibold text-emerald-100/70">13-Card Rummy online · voice chat · any city</div>
+                                    </div>
+                                </div>
+                                <button onClick={onCreateRoom} disabled={friendsBusy}
+                                    className="mt-2.5 w-full min-h-[48px] rounded-xl font-display font-black text-[16px] text-emerald-950 bg-gradient-to-b from-emerald-200 to-emerald-400 shadow-[0_4px_0_#065f46] flex items-center justify-center gap-2 active:translate-y-[2px] disabled:opacity-60">
+                                    {friendsBusy ? <Loader2 size={18} className="animate-spin" /> : <UserPlus size={18} />} {friendsBusy ? 'Connecting…' : 'Create a room'}
+                                </button>
+                                <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (code.trim().length === 5) onJoinRoom(code.trim().toUpperCase()); }}>
+                                    <input value={code} onChange={(e) => setCode(e.target.value.replace(/[^a-z0-9]/gi, '').slice(0, 5).toUpperCase())}
+                                        placeholder="Friend's code" inputMode="text" autoCapitalize="characters" spellCheck={false}
+                                        className="flex-1 min-w-0 h-[46px] px-3 rounded-xl bg-black/40 border border-white/15 font-mono font-black tracking-[0.35em] text-[16px] text-amber-100 placeholder:tracking-normal placeholder:font-sans placeholder:font-semibold placeholder:text-white/40 outline-none focus:border-emerald-300" />
+                                    <button type="submit" disabled={code.trim().length !== 5 || friendsBusy}
+                                        className="h-[46px] px-4 rounded-xl font-black bg-white/12 border border-white/25 flex items-center gap-1.5 disabled:opacity-40"><LogIn size={16} /> Join</button>
+                                </form>
+                            </div>
+                        </div>
+                    )}
 
                     {/* mode */}
                     <div className="mt-4 grid grid-cols-2 gap-1 p-1 rounded-2xl bg-black/30 border border-white/10">

@@ -3,10 +3,10 @@ import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, X, Copy, Che
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../../utils/audio';
 import { reportGame } from '../../utils/rewards';
-import { isJoker, classify, checkDeclaration, groupsDeadwood, orderGroup, sortGroups, smartSortGroups, rankLabel } from './engine';
+import { isJoker, checkDeclaration, groupsDeadwood, orderGroup, sortGroups, rankLabel, autoArrange, groupKind, declareProgress } from './engine';
 import { PlayingCard, CardBack } from './Cards';
 import {
-    LandscapeStage, FlightLayer, FxLayer, TimerRing, TurnClock, Avatar, HandFan, MiniGroups, BountyPill, RoundEndCard,
+    LandscapeStage, FlightLayer, FxLayer, TimerRing, TurnClock, Avatar, HandFan, MiniGroups, BountyPill, RoundEndCard, CoachBar,
 } from './common';
 import { useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, clamp } from './stage';
 import { IndianRules } from './IndianTable';
@@ -19,7 +19,7 @@ const forgetTable = () => { try { localStorage.removeItem(ACTIVE_TABLE_KEY); } c
 
 // invite a friend anywhere: native share sheet when available, otherwise WhatsApp
 function shareInvite(code, host) {
-    const text = `${host ? `${host} invited you to` : 'Join'} a Rummy table on SV Game Zone! 🃏\n\nOpen the app → Join a room → enter code: ${code}`;
+    const text = `${host ? `${host} invited you to` : 'Join'} a Rummy table on SV Game Zone! ♠️♥️\n\nOpen the app → Join a room → enter code: ${code}`;
     if (navigator.share) { navigator.share({ title: 'SV Game Zone Rummy', text }).catch(() => {}); return; }
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
 }
@@ -32,7 +32,10 @@ const LABEL = {
     pure: { long: 'Pure sequence ✓', short: 'Pure seq ✓', cls: 'bg-emerald-400/90 text-emerald-950' },
     seq: { long: 'Sequence', short: 'Sequence', cls: 'bg-sky-400/90 text-sky-950' },
     set: { long: 'Set', short: 'Set', cls: 'bg-amber-300/90 text-amber-950' },
-    invalid: { long: 'Invalid', short: 'Invalid', cls: 'bg-black/55 text-rose-200 border border-rose-300/30' },
+    invalid: { long: 'Not a meld', short: 'Not a meld', cls: 'bg-black/55 text-rose-200 border border-rose-300/30' },
+    almostSeq: { long: '1 card to sequence', short: '+1 → seq', cls: 'bg-sky-950/80 text-sky-200 border border-sky-300/40' },
+    almostSet: { long: '1 card to set', short: '+1 → set', cls: 'bg-amber-950/80 text-amber-200 border border-amber-300/40' },
+    loose: { long: 'Loose', short: 'Loose', cls: 'bg-black/45 text-white/70 border border-white/15' },
 };
 const face = (s) => {
     const a = s?.avatar;
@@ -80,6 +83,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     const [banner, setBanner] = useState(null);
     const [copied, setCopied] = useState(false);
     const [smartNext, setSmartNext] = useState(true);
+    const autoRef = useRef(true);
     const voiceErr = useRef(null);
     const voice = useVoiceRelay(socket, roomCode, myId, (m) => voiceErr.current?.(m));
     const { flights, fly, clearFlights } = useFlights();
@@ -187,12 +191,15 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         const prev = vRef.current;
         vv.localStart = Date.now() - Math.max(0, vv.turnSecs * 1000 - vv.turnLeft);
         vRef.current = vv;
-        // keep my own arrangement; new cards join as their own group
+        // auto-arrange (default): hand is always grouped into melds; manual arranging pauses it
         const ids = new Set(vv.hand.map((c) => c.id));
         let g;
         if (vv.round !== lastRound.current || !prev || !groupsRef.current.length) {
             lastRound.current = vv.round;
-            g = vv.hand.length ? sortGroups(vv.hand, vv.wr) : [];
+            autoRef.current = true;
+            g = vv.hand.length ? autoArrange(vv.hand, vv.wr) : [];
+        } else if (autoRef.current) {
+            g = vv.hand.length ? autoArrange(vv.hand, vv.wr) : [];
         } else {
             g = groupsRef.current.map((gr) => gr.filter((id) => ids.has(id))).filter((gr) => gr.length);
             const known = new Set(g.flat());
@@ -311,12 +318,20 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     const toggleSelect = (id) => { setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id])); playSound('tap', quiet); };
     const sortHand = () => {
         if (!v || !v.hand.length) return;
-        setG(smartNext ? smartSortGroups(v.hand, v.wr) : sortGroups(v.hand, v.wr));
-        if (smartNext) showToast('Auto-grouped: melds first');
+        if (autoRef.current && smartNext) {
+            autoRef.current = false;
+            setG(sortGroups(v.hand, v.wr));
+            showToast('Sorted by suit · tap ✨ again to auto-arrange');
+        } else {
+            autoRef.current = true;
+            setG(autoArrange(v.hand, v.wr));
+            showToast('Auto-arrange on: melds grouped for you');
+        }
         setSmartNext((x) => !x);
         setSelected([]);
         playSound('mark', { shakeScreen: false });
     };
+    const pauseAuto = () => { if (autoRef.current) { autoRef.current = false; showToast('Auto-arrange paused · tap ✨ to turn it back on'); } };
     const groupSelected = () => {
         if (selected.length < 2) { showToast('Tap 2 or more cards, then Group'); return; }
         const sel = new Set(selected);
@@ -326,6 +341,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         const ordered = orderGroup(picked.map((id) => m[id]), v.wr).map((c) => c.id);
         const rest = groups.map((gr) => gr.filter((id) => !sel.has(id)));
         rest.splice(Math.max(0, firstGi), 0, ordered);
+        pauseAuto();
         setG(rest.filter((gr) => gr.length));
         setSelected([]);
         playSound('mark', { shakeScreen: false });
@@ -342,6 +358,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             else if (gi > 0) { gs[gi].splice(k, 1); gs[gi - 1].push(id); } else return;
         } else if (k < gs[gi].length - 1) [gs[gi][k + 1], gs[gi][k]] = [gs[gi][k], gs[gi][k + 1]];
         else if (gi < gs.length - 1) { gs[gi].splice(k, 1); gs[gi + 1].unshift(id); } else return;
+        pauseAuto();
         setG(gs.filter((gr) => gr.length));
         playSound('move', quiet);
     };
@@ -356,7 +373,9 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             const hr = geom.rect(handElRef.current);
             if (!hr) return;
             const L = handLayout(groupsRef.current, handSize.w || 400, cw);
-            setG(reorderDrop(groupsRef.current, id, p.x - hr.left, L));
+            const next = reorderDrop(groupsRef.current, id, p.x - hr.left, L);
+            if (JSON.stringify(next) !== JSON.stringify(groupsRef.current)) pauseAuto();
+            setG(next);
             playSound('move', quiet);
         },
     });
@@ -508,7 +527,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             </div>
         );
     };
-    const labelOf = (gr) => { const k = classify(gr, wr); return <span className={`mt-0.5 px-1 rounded text-[8px] font-black ${LABEL[k].cls}`}>{LABEL[k].short}</span>; };
+    const labelOf = (gr) => { const k = groupKind(gr, wr); return <span className={`mt-0.5 px-1 rounded text-[8px] font-black ${LABEL[k].cls}`}>{LABEL[k].short}</span>; };
     const R = v.results;
     const myRow = R ? R.rows.find((r) => r.id === myId) : null;
 
@@ -560,7 +579,10 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                     </button>
                     <span className="mt-2 px-2 py-0.5 rounded-full bg-black/40 text-[10px] font-black tracking-wider text-emerald-100/80">OPEN PILE</span>
                 </div>
-                <div className="absolute inset-x-0 bottom-1 text-center text-[12px] font-semibold text-emerald-50/90 drop-shadow pointer-events-none">{status}</div>
+                <div className="absolute inset-x-0 bottom-1 text-center text-[12px] font-semibold text-emerald-50/90 drop-shadow pointer-events-none">
+                    {!meOut && v.phase === 'play' && !dealing && <div className="mb-1"><CoachBar groups={groupsCards} progress={declareProgress(groupsCards, wr)} /></div>}
+                    {status}
+                </div>
                 <AnimatePresence>
                     {banner && (
                         <motion.div key={banner.id} initial={{ opacity: 0, scaleX: 0.6 }} animate={{ opacity: 1, scaleX: 1 }} exit={{ opacity: 0 }}
@@ -597,7 +619,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                         lift={LIFT} selected={selected} hidden={hidden} glowId={null} drag={drag} onCardDown={onCardDown} isBounty={isBounty}
                         footer={(gr, gi, sp) => {
                             if (gr.length < 2) return null;
-                            const k = classify(gr.map((id) => cmap[id]).filter(Boolean), wr);
+                            const k = groupKind(gr.map((id) => cmap[id]).filter(Boolean), wr);
                             const wdt = sp.x1 - sp.x0;
                             return (
                                 <div className="absolute flex justify-center pointer-events-none" style={{ left: sp.x0, width: wdt, top: L.ch + LIFT + 4 }}>
