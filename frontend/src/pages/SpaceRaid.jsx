@@ -1,22 +1,58 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Pause, Play, RotateCcw, Home, Trophy, Crosshair, Rocket } from 'lucide-react';
+import { ArrowLeft, Pause, Play, RotateCcw, Home, Crown, Rocket, HelpCircle } from 'lucide-react';
 import { playSound, shake } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 // ── Space Raid ────────────────────────────────────────────────────
 // Side-scrolling shooter: waves, power-ups and a boss every third level.
+// Auto-fire; steer with the joystick or by dragging on the screen.
+// Twist: CHAIN NOVA — every 8 kills in a quick chain releases a nova ring
+// that wipes enemy bullets and blasts nearby enemies.
 const W = 240;
 const H = 250;
 const HUD = 18;
 const BEST_KEY = 'sv_spaceraid_best';
+const SEEN_KEY = 'sv_seen_spaceraid';
 const MAX_LIVES = 5;
+const CHAIN_WINDOW = 2.2;
+const NOVA_EVERY = 8;
+const NOVA_R = 95;
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const mod = (a, n) => ((a % n) + n) % n;
+const easeOutBack = (t) => { const c = 1.9; const u = t - 1; return 1 + (c + 1) * u * u * u + c * u * u; };
 const loadBest = () => { try { return parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; } catch { return 0; } };
 const saveBest = (v) => { try { localStorage.setItem(BEST_KEY, String(v)); } catch { /* storage blocked */ } };
+const loadSeen = () => { try { return localStorage.getItem(SEEN_KEY) === '1'; } catch { return true; } };
+const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* storage blocked */ } };
+
+function compact(arr, keep) {
+    let j = 0;
+    for (let i = 0; i < arr.length; i++) { const p = arr[i]; if (keep(p)) arr[j++] = p; }
+    arr.length = j;
+}
+function seeded(seed) {
+    let s = seed >>> 0;
+    return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+// ── offscreen sprite helpers ──
+function makeSprite(w, h, res, draw) {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil(w * res));
+    c.height = Math.max(1, Math.ceil(h * res));
+    const x = c.getContext('2d');
+    x.setTransform(res, 0, 0, res, 0, 0);
+    draw(x);
+    return { c, w, h, res };
+}
+// sprite drawn around its centre
+const centred = (w, h, res, draw) => makeSprite(w, h, res, (x) => { x.translate(w / 2, h / 2); draw(x); });
+const blit = (ctx, s, cx, cy, k = 1) => ctx.drawImage(s.c, cx - (s.w * k) / 2, cy - (s.h * k) / 2, s.w * k, s.h * k);
 
 function rrect(ctx, x, y, w, h, r) {
     ctx.beginPath();
@@ -28,6 +64,13 @@ function heartPath(ctx, x, y, s) {
     ctx.bezierCurveTo(x - s * 1.05, y - s * 0.05, x - s * 0.55, y - s * 0.95, x, y - s * 0.35);
     ctx.bezierCurveTo(x + s * 0.55, y - s * 0.95, x + s * 1.05, y - s * 0.05, x, y + s * 0.6);
     ctx.closePath();
+}
+function glow(res, size, stops) {
+    return makeSprite(size, size, res, (x) => {
+        const g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+        for (const [o, c] of stops) g.addColorStop(o, c);
+        x.fillStyle = g; x.fillRect(0, 0, size, size);
+    });
 }
 
 const ENEMY = {
@@ -42,46 +85,245 @@ const POWER = {
     S: { color: '#5dfcd2', label: 'Shield' },
     L: { color: '#ff5c9a', label: '+1 life' },
 };
+const DOT_COLORS = ['#ffffff', '#5ef2ff', '#ffd166', '#ff6b6b', '#ff5c8a', '#ffb84d', '#6dff9e', '#b38bff', '#c58bff', '#ffb36b', '#5dfcd2', '#ff9f43', '#ff5c9a'];
+
+function buildSprites(res) {
+    const S = {};
+    const rnd = seeded(11);
+    S.bg = makeSprite(W, H, res, (x) => {
+        const bg = x.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0, '#0e1650'); bg.addColorStop(0.6, '#070b28'); bg.addColorStop(1, '#03040f');
+        x.fillStyle = bg; x.fillRect(0, 0, W, H);
+    });
+    // nebula tile (2 screens wide) — slow parallax
+    S.nebula = makeSprite(W * 2, H, res, (x) => {
+        const blobs = [[60, 80, 90, '150,80,255', 0.2], [210, 170, 110, '60,140,255', 0.16], [330, 60, 80, '255,80,170', 0.13], [420, 190, 90, '120,90,255', 0.15], [470, 100, 60, '60,200,255', 0.1]];
+        for (const [bx, by, r, c, a] of blobs) {
+            for (const ox of [0, W * 2]) {
+                const g = x.createRadialGradient(bx - ox, by, 2, bx - ox, by, r);
+                g.addColorStop(0, `rgba(${c},${a})`); g.addColorStop(0.55, `rgba(${c},${a * 0.45})`); g.addColorStop(1, `rgba(${c},0)`);
+                x.fillStyle = g; x.fillRect(0, 0, W * 2, H);
+            }
+        }
+    });
+    // three star layers, each a W-wide tile
+    S.stars = [0, 1, 2].map((l) => makeSprite(W, H, res, (x) => {
+        const n = [70, 40, 18][l];
+        for (let i = 0; i < n; i++) {
+            const sx = rnd() * W, sy = rnd() * H;
+            const a = [0.35, 0.6, 0.95][l];
+            const tint = rnd() < 0.2 ? '180,210,255' : rnd() < 0.1 ? '255,220,180' : '255,255,255';
+            x.fillStyle = `rgba(${tint},${a})`;
+            if (l === 2) {
+                const g = x.createRadialGradient(sx, sy, 0, sx, sy, 2.4);
+                g.addColorStop(0, `rgba(${tint},1)`); g.addColorStop(1, `rgba(${tint},0)`);
+                x.fillStyle = g; x.fillRect(sx - 2.4, sy - 2.4, 4.8, 4.8);
+                x.fillStyle = 'rgba(255,255,255,0.9)'; x.fillRect(sx - 0.5, sy - 0.5, 1, 1);
+            } else x.fillRect(sx, sy, [0.6, 0.9][l], [0.6, 0.9][l]);
+        }
+    }));
+    S.planet = centred(70, 40, res, (x) => {
+        const pg = x.createRadialGradient(-6, -6, 2, 0, 0, 18);
+        pg.addColorStop(0, '#ffd8ad'); pg.addColorStop(0.55, '#d9673b'); pg.addColorStop(1, '#4a160f');
+        x.fillStyle = pg; x.beginPath(); x.arc(0, 0, 18, 0, 6.29); x.fill();
+        x.fillStyle = 'rgba(255,255,255,0.08)';
+        x.fillRect(-18, -5, 36, 2.5); x.fillRect(-17, 3, 34, 2);
+        x.strokeStyle = 'rgba(255,220,180,0.4)'; x.lineWidth = 1.6;
+        x.beginPath(); x.ellipse(0, 0, 31, 6.5, -0.3, 0, 6.29); x.stroke();
+        x.strokeStyle = 'rgba(255,220,180,0.18)'; x.lineWidth = 3;
+        x.beginPath(); x.ellipse(0, 0, 27, 5.2, -0.3, 0, 6.29); x.stroke();
+    });
+    S.ship = centred(30, 22, res, (x) => {
+        const wg = x.createLinearGradient(0, -9, 0, 9);
+        wg.addColorStop(0, '#c3ceff'); wg.addColorStop(0.5, '#5266e8'); wg.addColorStop(1, '#232d86');
+        x.fillStyle = wg;
+        x.beginPath(); x.moveTo(-11, -9); x.lineTo(3, -3); x.lineTo(3, 3); x.lineTo(-11, 9); x.lineTo(-7, 0); x.closePath(); x.fill();
+        x.fillStyle = '#ff4d8d'; x.fillRect(-10, -8.2, 3, 1.4); x.fillRect(-10, 6.8, 3, 1.4);
+        const hg = x.createLinearGradient(0, -5, 0, 5);
+        hg.addColorStop(0, '#f6fcff'); hg.addColorStop(0.5, '#86dcff'); hg.addColorStop(1, '#1a63c8');
+        x.fillStyle = hg;
+        x.beginPath(); x.moveTo(14, 0); x.lineTo(4, -4.5); x.lineTo(-10, -4); x.lineTo(-12, 0); x.lineTo(-10, 4); x.lineTo(4, 4.5); x.closePath(); x.fill();
+        x.fillStyle = 'rgba(0,20,70,0.3)';
+        x.beginPath(); x.moveTo(14, 0); x.lineTo(4, 4.5); x.lineTo(-10, 4); x.lineTo(-12, 0); x.closePath(); x.fill();
+        const cg = x.createRadialGradient(4, -1.5, 0.5, 3, -1, 5);
+        cg.addColorStop(0, '#ffffff'); cg.addColorStop(0.5, '#7af0ff'); cg.addColorStop(1, '#0b5f9e');
+        x.fillStyle = cg; x.beginPath(); x.ellipse(3, -1, 4.5, 2.2, 0, 0, 6.29); x.fill();
+        x.fillStyle = 'rgba(255,255,255,0.8)'; x.beginPath(); x.ellipse(2.5, -2, 1.8, 0.7, 0, 0, 6.29); x.fill();
+        x.fillStyle = '#ff4d8d'; x.fillRect(-8, -1, 6, 2);
+    });
+    S.flame = makeSprite(20, 10, res, (x) => {
+        const g = x.createLinearGradient(20, 0, 0, 0);
+        g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, '#5ef2ff'); g.addColorStop(1, 'rgba(94,242,255,0)');
+        x.fillStyle = g;
+        x.beginPath(); x.moveTo(20, 2); x.quadraticCurveTo(6, 3, 0, 5); x.quadraticCurveTo(6, 7, 20, 8); x.closePath(); x.fill();
+    });
+    S.drone = centred(22, 16, res, (x) => {
+        const c = ENEMY.drone.color;
+        x.fillStyle = 'rgba(0,0,0,0.3)'; x.beginPath(); x.ellipse(1, 3, 9, 4, 0, 0, 6.29); x.fill();
+        const g = x.createLinearGradient(0, -6, 0, 6);
+        g.addColorStop(0, '#ffd1df'); g.addColorStop(0.5, c); g.addColorStop(1, '#7a1238');
+        x.fillStyle = g; x.beginPath(); x.ellipse(0, 1, 9, 4.2, 0, 0, 6.29); x.fill();
+        const dg = x.createLinearGradient(0, -5, 0, 0);
+        dg.addColorStop(0, 'rgba(230,252,255,0.95)'); dg.addColorStop(1, 'rgba(90,190,240,0.9)');
+        x.fillStyle = dg; x.beginPath(); x.ellipse(-1, -1.5, 4.5, 3.5, 0, Math.PI, 0); x.fill();
+        x.fillStyle = 'rgba(255,255,255,0.8)'; x.beginPath(); x.ellipse(-2.5, -3, 1.4, 0.7, 0, 0, 6.29); x.fill();
+        x.fillStyle = '#fff7a8';
+        for (const lx of [-5, 0, 5]) { x.beginPath(); x.arc(lx, 2, 0.9, 0, 6.29); x.fill(); }
+    });
+    S.waveBody = centred(14, 14, res, (x) => {
+        const c = ENEMY.wave.color;
+        const g = x.createRadialGradient(-2, -2, 0.5, 0, 0, 6);
+        g.addColorStop(0, '#fff1c9'); g.addColorStop(0.6, c); g.addColorStop(1, '#a5520c');
+        x.fillStyle = g; x.beginPath(); x.arc(-1, 0, 5.5, 0, 6.29); x.fill();
+        x.fillStyle = '#2a0f00'; x.beginPath(); x.arc(-3.5, -1.5, 1.2, 0, 6.29); x.fill();
+        x.fillStyle = '#ffffff'; x.beginPath(); x.arc(-3.8, -1.9, 0.4, 0, 6.29); x.fill();
+    });
+    S.waveWing = centred(14, 18, res, (x) => {
+        const g = x.createLinearGradient(-3, 0, 7, 0);
+        g.addColorStop(0, '#ffcf7a'); g.addColorStop(1, '#c76a10');
+        x.fillStyle = g;
+        x.beginPath(); x.moveTo(-3, 0); x.lineTo(7, -8); x.lineTo(5, 0); x.lineTo(7, 8); x.closePath(); x.fill();
+    });
+    S.diver = centred(24, 16, res, (x) => {
+        const c = ENEMY.diver.color;
+        const g = x.createLinearGradient(0, -7, 0, 7);
+        g.addColorStop(0, '#d8ffe5'); g.addColorStop(0.5, c); g.addColorStop(1, '#14703a');
+        x.fillStyle = g;
+        x.beginPath(); x.moveTo(-11, 0); x.lineTo(7, -7); x.lineTo(3, 0); x.lineTo(7, 7); x.closePath(); x.fill();
+        x.fillStyle = 'rgba(255,255,255,0.45)';
+        x.beginPath(); x.moveTo(-11, 0); x.lineTo(7, -7); x.lineTo(4, -3.5); x.closePath(); x.fill();
+        const eg = x.createRadialGradient(4, 0, 0, 4, 0, 3);
+        eg.addColorStop(0, '#ffffff'); eg.addColorStop(1, 'rgba(160,255,190,0)');
+        x.fillStyle = eg; x.beginPath(); x.arc(4, 0, 3, 0, 6.29); x.fill();
+    });
+    S.shooter = centred(32, 24, res, (x) => {
+        const c = ENEMY.shooter.color;
+        x.fillStyle = 'rgba(0,0,0,0.3)'; rrect(x, -8, -7, 19, 18, 7); x.fill();
+        x.fillStyle = '#5b4a85'; rrect(x, -15, -2, 8, 4, 1.5); x.fill();
+        x.fillStyle = '#8d7bc0'; x.fillRect(-15, -2, 8, 1);
+        const g = x.createLinearGradient(0, -10, 0, 10);
+        g.addColorStop(0, '#ece3ff'); g.addColorStop(0.5, c); g.addColorStop(1, '#3f2380');
+        x.fillStyle = g; rrect(x, -9, -9, 19, 18, 7); x.fill();
+        x.fillStyle = 'rgba(255,255,255,0.35)'; rrect(x, -7, -8, 8, 4, 2); x.fill();
+        x.fillStyle = '#2a1650'; x.beginPath(); x.arc(0, 0, 4.4, 0, 6.29); x.fill();
+    });
+    S.redGlow = glow(res, 16, [[0, 'rgba(255,255,255,1)'], [0.3, 'rgba(255,80,110,0.9)'], [1, 'rgba(255,80,110,0)']]);
+    S.boss = centred(84, 66, res, (x) => {
+        x.fillStyle = '#3d2f66';
+        rrect(x, -38, -19, 16, 6, 2); x.fill();
+        rrect(x, -38, 13, 16, 6, 2); x.fill();
+        x.fillStyle = '#ffb36b'; x.fillRect(-39, -17.5, 2, 3); x.fillRect(-39, 14.5, 2, 3);
+        const fg = x.createLinearGradient(10, -30, 30, -10);
+        fg.addColorStop(0, '#a58bf0'); fg.addColorStop(1, '#4b318f');
+        x.fillStyle = fg;
+        x.beginPath(); x.moveTo(10, -18); x.lineTo(30, -30); x.lineTo(22, -10); x.closePath(); x.fill();
+        x.beginPath(); x.moveTo(10, 18); x.lineTo(30, 30); x.lineTo(22, 10); x.closePath(); x.fill();
+        x.fillStyle = 'rgba(0,0,0,0.35)'; x.beginPath(); x.ellipse(3, 4, 30, 24, 0, 0, 6.29); x.fill();
+        const g = x.createRadialGradient(-8, -10, 3, 0, 0, 32);
+        g.addColorStop(0, '#f4ebff'); g.addColorStop(0.35, '#b088ff'); g.addColorStop(0.8, '#5a35b8'); g.addColorStop(1, '#22114f');
+        x.fillStyle = g; x.beginPath(); x.ellipse(0, 0, 30, 24, 0, 0, 6.29); x.fill();
+        x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 1.2;
+        x.beginPath(); x.ellipse(0, 0, 22, 17, 0, 0, 6.29); x.stroke();
+        x.strokeStyle = 'rgba(30,10,70,0.5)'; x.lineWidth = 1;
+        for (const a of [0.6, 1.4, 4.9, 5.7]) { x.beginPath(); x.moveTo(Math.cos(a) * 22, Math.sin(a) * 17); x.lineTo(Math.cos(a) * 29, Math.sin(a) * 23); x.stroke(); }
+        x.fillStyle = 'rgba(255,255,255,0.35)'; x.beginPath(); x.ellipse(-12, -14, 9, 4, -0.4, 0, 6.29); x.fill();
+        x.fillStyle = 'rgba(255,60,110,0.3)'; x.beginPath(); x.arc(-8, 0, 12, 0, 6.29); x.fill();
+        const eg = x.createRadialGradient(-8, 0, 1, -8, 0, 9);
+        eg.addColorStop(0, '#ffffff'); eg.addColorStop(0.35, '#ff8fa3'); eg.addColorStop(1, '#a1123a');
+        x.fillStyle = eg; x.beginPath(); x.arc(-8, 0, 8, 0, 6.29); x.fill();
+    });
+    S.bossFlash = centred(64, 52, res, (x) => { x.fillStyle = 'rgba(255,255,255,0.5)'; x.beginPath(); x.ellipse(0, 0, 30, 24, 0, 0, 6.29); x.fill(); });
+    S.bullet = makeSprite(14, 6, res, (x) => {
+        x.fillStyle = 'rgba(94,242,255,0.4)'; rrect(x, 0, 0.5, 14, 5, 2.5); x.fill();
+        x.fillStyle = '#e9fdff'; rrect(x, 3, 2, 9, 2, 1); x.fill();
+    });
+    S.ebullet = glow(res, 12, [[0, '#ffffff'], [0.3, '#ffd08a'], [0.55, 'rgba(255,120,40,0.85)'], [1, 'rgba(255,90,40,0)']]);
+    S.missile = centred(14, 6, res, (x) => {
+        x.fillStyle = '#e8ecf5'; rrect(x, -4, -1.6, 8, 3.2, 1.5); x.fill();
+        x.fillStyle = '#9aa3b8'; x.fillRect(-4, 0.4, 8, 1.2);
+        x.fillStyle = '#ff6b3d'; x.beginPath(); x.moveTo(4, -1.6); x.lineTo(7, 0); x.lineTo(4, 1.6); x.closePath(); x.fill();
+        x.fillStyle = '#ff6b3d'; x.beginPath(); x.moveTo(-4, -1.6); x.lineTo(-6, -3); x.lineTo(-3, -1.6); x.closePath(); x.fill();
+        x.beginPath(); x.moveTo(-4, 1.6); x.lineTo(-6, 3); x.lineTo(-3, 1.6); x.closePath(); x.fill();
+    });
+    S.powers = {};
+    for (const [k, def] of Object.entries(POWER)) {
+        S.powers[k] = centred(16, 16, res, (x) => {
+            const g = x.createRadialGradient(-2, -2, 0.5, 0, 0, 7);
+            g.addColorStop(0, '#ffffff'); g.addColorStop(0.45, def.color); g.addColorStop(1, 'rgba(20,20,60,0.95)');
+            x.fillStyle = g; x.beginPath(); x.arc(0, 0, 7, 0, 6.29); x.fill();
+            x.strokeStyle = 'rgba(255,255,255,0.7)'; x.lineWidth = 0.8; x.beginPath(); x.arc(0, 0, 7, 0, 6.29); x.stroke();
+            if (k === 'L') { x.fillStyle = '#ffffff'; heartPath(x, 0, 0.5, 4); x.fill(); }
+            else {
+                x.fillStyle = '#ffffff'; x.font = '900 8px Outfit, system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+                x.fillText(k, 0, 0.6);
+            }
+        });
+    }
+    S.shield = glow(res, 36, [[0, 'rgba(93,252,210,0)'], [0.62, 'rgba(93,252,210,0.05)'], [0.9, 'rgba(93,252,210,0.4)'], [1, 'rgba(93,252,210,0)']]);
+    S.dots = {};
+    for (const c of DOT_COLORS) S.dots[c] = glow(res, 16, [[0, '#ffffff'], [0.25, c], [1, 'rgba(0,0,0,0)']]);
+    S.hudBar = makeSprite(W, HUD, res, (x) => {
+        const hg = x.createLinearGradient(0, 0, 0, HUD);
+        hg.addColorStop(0, 'rgba(0,0,0,0.65)'); hg.addColorStop(1, 'rgba(0,0,0,0.15)');
+        x.fillStyle = hg; x.fillRect(0, 0, W, HUD);
+        x.fillStyle = 'rgba(120,160,255,0.35)'; x.fillRect(0, HUD - 0.6, W, 0.6);
+    });
+    S.life = centred(12, 10, res, (x) => {
+        x.fillStyle = '#7fd8ff';
+        x.beginPath(); x.moveTo(5, 0); x.lineTo(-4, -4.5); x.lineTo(-2, 0); x.lineTo(-4, 4.5); x.closePath(); x.fill();
+    });
+    return S;
+}
 
 class SpaceRaidGame {
     constructor() {
         this.best = loadBest();
         this.state = 'title';
         this.onUi = null;
-        this.keys = { up: false, down: false, left: false, right: false, fire: false };
+        this.keys = { up: false, down: false, left: false, right: false };
         this.stick = { x: 0, y: 0 };
         this.t = 0;
         this.overAt = 0;
-        this.stars = Array.from({ length: 70 }, (_, i) => ({ x: rand(0, W), y: rand(0, H), l: i % 3 }));
+        this.scroll = 0;
+        this.S = null;
         this.reset();
     }
 
+    build(res) { this.S = buildSprites(res); }
+
     reset() {
-        this.score = 0; this.lives = 3; this.level = 1; this.bossNo = 0;
-        this.ship = { x: 40, y: (H + HUD) / 2 };
+        this.score = 0; this.lives = 3; this.level = 1; this.bossNo = 0; this.bossesBeaten = 0;
+        this.ship = { x: 40, y: (H + HUD) / 2, bank: 0 };
         this.bullets = []; this.ebullets = []; this.missiles = []; this.enemies = []; this.powers = [];
         this.parts = []; this.rings = []; this.pops = [];
         this.boss = null; this.bossDone = false;
-        this.fireT = 0; this.double = 0; this.shield = 0; this.missilesLeft = 2;
-        this.invuln = 0; this.deadT = 0;
+        this.fireT = 0; this.shotN = 0; this.double = 0; this.shield = 0; this.missilesLeft = 2;
+        this.invuln = 0; this.deadT = 0; this.freeze = 0; this.resumeT = 0;
+        this.chain = 0; this.chainT = 0; this.bestChain = 0; this.nova = null; this.novaId = 0;
         this.waveId = 0; this.wave = null; this.wavesLeft = this.wavesFor(1); this.waveTimer = 0;
-        this.banner = { text: 'LEVEL 1', sub: 'Get ready', t: 1.8 };
+        this.banner = { text: 'LEVEL 1', sub: 'Get ready', t: 1.8, max: 1.8 };
     }
 
     wavesFor(level) { return Math.min(4 + level, 10); }
     ui(p) { this.onUi?.(p); }
-    start() { this.reset(); this.state = 'play'; this.ui({ phase: 'play', missiles: this.missilesLeft }); }
-    pause() { if (this.state === 'play') { this.state = 'paused'; this.releaseAll(); this.ui({ phase: 'paused' }); } }
-    resume() { if (this.state === 'paused') { this.state = 'play'; this.ui({ phase: 'play' }); } }
+    start() { this.reset(); this.state = 'play'; this.ui({ phase: 'play', missiles: this.missilesLeft, newBest: false }); }
+    pause() { if (this.state === 'play') { this.state = 'paused'; this.releaseAll(); this.ui({ phase: 'paused', score: this.score }); } }
+    resume() { if (this.state === 'paused') { this.state = 'play'; this.resumeT = 0.75; this.ui({ phase: 'play' }); } }
     releaseAll() { for (const k of Object.keys(this.keys)) this.keys[k] = false; this.stick = { x: 0, y: 0 }; }
     setStick(x, y) { this.stick = { x, y }; }
+    setBanner(text, sub, t = 1.8) { this.banner = { text, sub, t, max: t }; }
+
+    // relative drag steering on the play field
+    drag(dx, dy) {
+        if (this.state !== 'play' || this.deadT > 0 || this.resumeT > 0) return;
+        const s = this.ship;
+        s.x = clamp(s.x + dx, 14, W - 16);
+        s.y = clamp(s.y + dy, HUD + 10, H - 10);
+        s.bank = clamp(s.bank + dy * 0.08, -1, 1);
+    }
 
     key(name, down) {
-        if (name in this.keys) {
-            this.keys[name] = down;
-            if (name === 'fire' && down && this.state === 'play') this.fireT = Math.min(this.fireT, 0);
-            return;
-        }
+        if (name in this.keys) { this.keys[name] = down; return; }
         if (!down) return;
         if (name === 'missile') this.fireMissile();
         else if (name === 'start') {
@@ -96,7 +338,7 @@ class SpaceRaidGame {
     mk(kind, x, y) {
         const d = ENEMY[kind];
         const hp = d.hp + (this.level >= 5 && kind !== 'drone' ? 1 : 0);
-        return { kind, x, y, baseY: y, hp, hw: d.hw, hh: d.hh, score: d.score, color: d.color, t: 0, phase: 0, amp: 0, flash: 0, fireT: rand(1.2, 2.6), speed: 52 + this.level * 5, wave: this.waveId, stay: 0 };
+        return { kind, x, y, baseY: y, hp, hw: d.hw, hh: d.hh, score: d.score, color: d.color, t: 0, phase: 0, amp: 0, flash: 0, fireT: rand(1.4, 2.8), speed: 50 + Math.min(8, this.level) * 4.5, wave: this.waveId, stay: 0, nova: 0 };
     }
 
     spawnWave() {
@@ -123,9 +365,9 @@ class SpaceRaidGame {
     spawnBoss() {
         this.bossNo += 1;
         const hp = 45 + this.bossNo * 22;
-        this.boss = { x: W + 50, y: (H + HUD) / 2, hw: 30, hh: 24, hp, maxHp: hp, t: 0, fireT: 2.2, pat: 0, flash: 0, no: this.bossNo };
-        this.banner = { text: 'WARNING', sub: 'Boss approaching', t: 1.6 };
-        playSound('boost');
+        this.boss = { x: W + 50, y: (H + HUD) / 2, hw: 30, hh: 24, hp, maxHp: hp, t: 0, fireT: 2.2, pat: 0, flash: 0, no: this.bossNo, nova: 0 };
+        this.setBanner('WARNING', 'Boss approaching', 1.6);
+        playSound('boost', { shakeScreen: false });
         this.ui({ boss: true });
     }
 
@@ -135,53 +377,65 @@ class SpaceRaidGame {
         this.wavesLeft = this.wavesFor(this.level);
         this.bossDone = false;
         this.waveTimer = 0;
-        this.banner = { text: `LEVEL ${this.level}`, sub: this.level % 3 === 0 ? 'Boss ahead' : `+${100 * (this.level - 1)} bonus`, t: 1.8 };
-        playSound('turn');
+        this.setBanner(`LEVEL ${this.level}`, this.level % 3 === 0 ? 'Boss ahead' : `+${100 * (this.level - 1)} bonus`);
+        playSound('turn', { shakeScreen: false });
     }
 
     // ── combat ──
     shoot() {
         const s = this.ship;
-        if (this.double > 0) {
-            this.bullets.push({ x: s.x + 10, y: s.y - 4 }, { x: s.x + 10, y: s.y + 4 });
-        } else this.bullets.push({ x: s.x + 12, y: s.y });
-        playSound('shoot', { haptic: false, shakeScreen: false });
+        if (this.double > 0) this.bullets.push({ x: s.x + 10, y: s.y - 4, dead: false }, { x: s.x + 10, y: s.y + 4, dead: false });
+        else this.bullets.push({ x: s.x + 12, y: s.y, dead: false });
+        this.shotN += 1;
+        if (this.shotN % 2 === 0) playSound('shoot', { haptic: false, shakeScreen: false });
     }
 
     fireMissile() {
-        if (this.state !== 'play' || this.deadT > 0 || this.missilesLeft <= 0) return;
+        if (this.state !== 'play' || this.deadT > 0 || this.resumeT > 0 || this.missilesLeft <= 0) return;
         this.missilesLeft -= 1;
-        this.missiles.push({ x: this.ship.x + 4, y: this.ship.y + 5, a: 0, life: 3 });
-        playSound('boost');
+        this.missiles.push({ x: this.ship.x + 4, y: this.ship.y + 5, a: 0, life: 3, dead: false });
+        playSound('boost', { shakeScreen: false });
         this.ui({ missiles: this.missilesLeft });
     }
 
     aimed(x, y, speed, spread = 0) {
         const a = Math.atan2(this.ship.y - y, this.ship.x - x) + spread;
-        this.ebullets.push({ x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed });
+        this.ebullets.push({ x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, dead: false });
     }
 
     burst(x, y, n, colors, spd = 90, r = 2.2) {
         for (let i = 0; i < n; i++) {
             const a = rand(0, Math.PI * 2), s = rand(spd * 0.25, spd);
-            this.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.3, 0.8), max: 0.8, r: rand(r * 0.5, r), c: colors[i % colors.length] });
+            const life = rand(0.3, 0.8);
+            this.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, r: rand(r * 0.5, r), c: colors[i % colors.length] });
         }
+    }
+
+    pop(x, y, text, c = '#fff3b0', big = false) {
+        const m = big ? 40 : 14;
+        this.pops.push({ x: clamp(x, m, W - m), y: clamp(y, HUD + 10, H - 6), text, t: big ? 1 : 0.7, max: big ? 1 : 0.7, c, big });
     }
 
     dropPower(x, y) {
         const r = Math.random();
         let type = r < 0.34 ? 'D' : r < 0.64 ? 'M' : r < 0.88 ? 'S' : 'L';
         if (type === 'L' && this.lives >= MAX_LIVES) type = 'D';
-        this.powers.push({ x, y, baseY: y, type, t: 0 });
+        this.powers.push({ x, y, baseY: y, type, t: 0, taken: false });
     }
 
     killEnemy(e) {
         e.dead = true;
-        this.score += e.score;
+        // chain
+        this.chain = this.chainT > 0 ? this.chain + 1 : 1;
+        this.chainT = CHAIN_WINDOW;
+        this.bestChain = Math.max(this.bestChain, this.chain);
+        const bonus = this.chain >= 3 ? Math.min(30, this.chain * 2) : 0;
+        this.score += e.score + bonus;
         this.burst(e.x, e.y, 14, [e.color, '#ffffff', '#ffd166']);
-        this.rings.push({ x: e.x, y: e.y, r: 2, max: 16, t: 0.3, c: e.color });
-        this.pops.push({ x: e.x, y: e.y - 6, text: `+${e.score}`, t: 0.6 });
+        this.rings.push({ x: e.x, y: e.y, r: 2, max: 16, t: 0.3, c: e.color, w: 1.5 });
+        this.pop(e.x, e.y - 6, bonus ? `+${e.score + bonus}` : `+${e.score}`, bonus ? '#ffd166' : '#fff3b0');
         playSound('explode', { haptic: false, shakeScreen: false });
+        if (this.chain % NOVA_EVERY === 0) this.triggerNova();
         if (this.wave && e.wave === this.wave.id) {
             this.wave.killed += 1;
             if (this.wave.killed === this.wave.total) { this.dropPower(e.x, e.y); return; }
@@ -189,22 +443,36 @@ class SpaceRaidGame {
         if (Math.random() < 0.07) this.dropPower(e.x, e.y);
     }
 
+    triggerNova() {
+        if (this.deadT > 0) return;
+        this.novaId += 1;
+        this.nova = { x: this.ship.x, y: this.ship.y, r: 4, t: 0, id: this.novaId };
+        this.pop(this.ship.x + 20, this.ship.y - 16, `NOVA ×${this.chain}`, '#c58bff', true);
+        playSound('combo', { shakeScreen: false });
+        shake('soft');
+    }
+
     hitEnemy(e, dmg) {
         e.hp -= dmg; e.flash = 0.08;
-        if (e.hp <= 0) this.killEnemy(e);
+        if (e.hp <= 0 && !e.dead) this.killEnemy(e);
     }
 
     hitBoss(dmg) {
         const b = this.boss;
+        if (!b) return;
         b.hp -= dmg; b.flash = 0.06;
         if (b.hp <= 0) {
-            this.boss = null; this.bossDone = true; this.ebullets = [];
+            this.boss = null; this.bossDone = true; this.ebullets.length = 0;
+            this.bossesBeaten += 1;
             const bonus = 500 * b.no;
             this.score += bonus;
-            for (let i = 0; i < 6; i++) this.rings.push({ x: b.x + rand(-20, 20), y: b.y + rand(-16, 16), r: 2, max: rand(18, 40), t: 0.5 + i * 0.08, c: i % 2 ? '#ffd166' : '#c58bff' });
+            for (let i = 0; i < 6; i++) this.rings.push({ x: b.x + rand(-20, 20), y: b.y + rand(-16, 16), r: 2, max: rand(18, 40), t: 0.5 + i * 0.08, c: i % 2 ? '#ffd166' : '#c58bff', w: 2 });
             this.burst(b.x, b.y, 70, ['#ffffff', '#ffd166', '#ff6b6b', '#c58bff'], 160, 3.5);
-            playSound('win');
-            this.banner = { text: 'BOSS DOWN', sub: `+${bonus}`, t: 2.2 };
+            playSound('explode', { shakeScreen: false });
+            playSound('clear', { haptic: false, shakeScreen: false });
+            shake('hard');
+            this.freeze = 0.15;
+            this.setBanner('BOSS DOWN', `+${bonus}`, 2.2);
             this.ui({ boss: false });
         }
     }
@@ -213,18 +481,19 @@ class SpaceRaidGame {
         const s = this.ship;
         this.lives -= 1;
         this.deadT = 1.3;
-        this.double = 0; this.shield = 0;
+        this.double = 0; this.shield = 0; this.chain = 0; this.chainT = 0;
         this.burst(s.x, s.y, 36, ['#5ef2ff', '#ffffff', '#ffd166', '#ff6b6b'], 130, 3);
-        this.rings.push({ x: s.x, y: s.y, r: 2, max: 28, t: 0.5, c: '#5ef2ff' });
+        this.rings.push({ x: s.x, y: s.y, r: 2, max: 28, t: 0.5, c: '#5ef2ff', w: 2 });
         playSound('hit', { shakeScreen: false });
         playSound('explode', { haptic: false, shakeScreen: false });
-        shake('soft');
+        shake('medium');
+        this.freeze = 0.1;
     }
 
     respawn() {
-        this.ship = { x: 40, y: (H + HUD) / 2 };
+        this.ship = { x: 40, y: (H + HUD) / 2, bank: 0 };
         this.invuln = 2.2;
-        this.ebullets = [];
+        this.ebullets.length = 0;
     }
 
     gameOver() {
@@ -232,8 +501,9 @@ class SpaceRaidGame {
         this.overAt = this.t;
         const newBest = this.score > this.best;
         if (newBest) { this.best = this.score; saveBest(this.best); }
-        playSound('lose');
-        this.ui({ phase: 'over', score: this.score, best: this.best, newBest, boss: false });
+        reportGame(newBest ? 'best' : 'lose', { bonus: Math.min(90, (this.level - 1) * 8 + this.bossesBeaten * 20) });
+        playSound(newBest ? 'win' : 'lose', { shakeScreen: false });
+        this.ui({ phase: 'over', score: this.score, best: this.best, newBest, boss: false, level: this.level, chain: this.bestChain, bosses: this.bossesBeaten });
     }
 
     // ── update ──
@@ -244,17 +514,17 @@ class SpaceRaidGame {
         else if (e.kind === 'wave') { e.x -= e.speed * 0.9 * dt; e.y = e.baseY + Math.sin(e.t * 2.4 + e.phase) * e.amp; }
         else if (e.kind === 'diver') {
             e.x -= e.speed * 1.35 * dt;
-            if (e.x < W * 0.78 && this.deadT <= 0) e.y += clamp(s.y - e.y, -1, 1) * 52 * dt;
+            if (e.x < W * 0.78 && this.deadT <= 0) e.y += clamp(s.y - e.y, -1, 1) * 50 * dt;
         } else if (e.kind === 'shooter') {
             if (e.stay < 5) {
                 if (e.x > e.stopX) e.x -= e.speed * dt; else e.stay += dt;
                 e.y = e.baseY + Math.sin(e.t * 1.3) * 10;
                 e.fireT -= dt;
-                if (e.fireT <= 0 && e.x < W - 8 && this.deadT <= 0) { this.aimed(e.x - 10, e.y, 85 + this.level * 3); e.fireT = Math.max(0.8, 1.7 - this.level * 0.08); }
+                if (e.fireT <= 0 && e.x < W - 8 && this.deadT <= 0) { this.aimed(e.x - 10, e.y, 82 + Math.min(8, this.level) * 3); e.fireT = Math.max(0.85, 1.8 - this.level * 0.08); }
             } else e.x -= e.speed * 1.7 * dt;
         }
         if (e.kind !== 'shooter' && this.level >= 2 && e.x < W - 10 && e.x > s.x + 30 && this.deadT <= 0
-            && Math.random() < dt * 0.22 * Math.min(1, (this.level - 1) / 3)) this.aimed(e.x - 6, e.y, 80);
+            && Math.random() < dt * 0.2 * Math.min(1, (this.level - 1) / 3)) this.aimed(e.x - 6, e.y, 78);
         e.y = clamp(e.y, HUD + 8, H - 8);
     }
 
@@ -273,34 +543,38 @@ class SpaceRaidGame {
             const n = 5 + Math.min(4, b.no);
             for (let i = 0; i < n; i++) {
                 const a = Math.PI + (i / (n - 1) - 0.5) * 1.3;
-                this.ebullets.push({ x: b.x - 26, y: b.y, vx: Math.cos(a) * 80, vy: Math.sin(a) * 80 });
+                this.ebullets.push({ x: b.x - 26, y: b.y, vx: Math.cos(a) * 78, vy: Math.sin(a) * 78, dead: false });
             }
         } else if (pat === 1) {
-            for (const dy of [-16, 16]) for (const sp of [-0.12, 0, 0.12]) this.aimed(b.x - 24, b.y + dy, 95, sp);
+            for (const dy of [-16, 16]) for (const sp of [-0.12, 0, 0.12]) this.aimed(b.x - 24, b.y + dy, 92, sp);
         } else {
             for (const dy of [-20, 20]) { const e = this.mk('drone', b.x - 22, b.y + dy); e.wave = -1; e.speed = 70; this.enemies.push(e); }
         }
         b.pat += 1;
-        b.fireT = Math.max(0.75, 1.5 - b.no * 0.15);
+        b.fireT = Math.max(0.8, 1.55 - b.no * 0.15);
     }
 
-    update(dt) {
+    update(rawDt) {
+        let dt = rawDt;
         this.t += dt;
-        const starSp = [10, 26, 55];
-        for (const st of this.stars) { st.x -= starSp[st.l] * dt; if (st.x < 0) { st.x += W; st.y = rand(0, H); } }
-        for (const p of this.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.97; p.vy *= 0.97; p.life -= dt; }
-        this.parts = this.parts.filter(p => p.life > 0);
+        if (this.freeze > 0) { this.freeze -= dt; dt *= 0.08; }
+        const moving = this.state !== 'play' || this.resumeT <= 0;
+        if (moving) this.scroll += dt;
+        for (const p of this.parts) { p.x += p.vx * dt; p.y += p.vy * dt; const d = Math.pow(0.16, dt); p.vx *= d; p.vy *= d; p.life -= dt; }
+        compact(this.parts, p => p.life > 0);
         for (const r of this.rings) { r.t -= dt; r.r += (r.max - r.r) * Math.min(1, dt * 9); }
-        this.rings = this.rings.filter(r => r.t > 0);
+        compact(this.rings, r => r.t > 0);
         for (const p of this.pops) { p.y -= 20 * dt; p.t -= dt; }
-        this.pops = this.pops.filter(p => p.t > 0);
-        if (this.state === 'title') { this.ship.y = (H + HUD) / 2 + Math.sin(this.t * 1.6) * 14; this.ship.x = 60; return; }
+        compact(this.pops, p => p.t > 0);
+        if (this.state === 'title') { this.ship.y = (H + HUD) / 2 + Math.sin(this.t * 1.6) * 14; this.ship.x = 60; this.ship.bank = Math.cos(this.t * 1.6) * 0.4; return; }
         if (this.state !== 'play') return;
+        if (this.resumeT > 0) { this.resumeT -= rawDt; return; }
 
         this.banner.t -= dt;
         this.invuln = Math.max(0, this.invuln - dt);
         this.shield = Math.max(0, this.shield - dt);
         this.double = Math.max(0, this.double - dt);
+        if (this.chainT > 0) { this.chainT -= dt; if (this.chainT <= 0) this.chain = 0; }
 
         const s = this.ship;
         if (this.deadT > 0) {
@@ -311,17 +585,22 @@ class SpaceRaidGame {
             let my = this.stick.y + (this.keys.down ? 1 : 0) - (this.keys.up ? 1 : 0);
             const len = Math.hypot(mx, my);
             if (len > 1) { mx /= len; my /= len; }
-            s.x = clamp(s.x + mx * 118 * dt, 14, W - 16);
-            s.y = clamp(s.y + my * 118 * dt, HUD + 10, H - 10);
+            s.x = clamp(s.x + mx * 122 * dt, 14, W - 16);
+            s.y = clamp(s.y + my * 122 * dt, HUD + 10, H - 10);
+            s.bank += (my - s.bank) * Math.min(1, dt * 10);
+            // auto-fire
             this.fireT -= dt;
-            if (this.keys.fire && this.fireT <= 0) { this.shoot(); this.fireT = 0.15; }
-            if (Math.random() < 0.6) this.parts.push({ x: s.x - 11, y: s.y + rand(-1.5, 1.5), vx: rand(-60, -30), vy: rand(-5, 5), life: 0.25, max: 0.25, r: rand(0.8, 1.6), c: Math.random() < 0.5 ? '#5ef2ff' : '#ffffff' });
+            if (this.fireT <= 0) { this.shoot(); this.fireT = 0.15; }
+            if (Math.random() < 0.5) {
+                const life = 0.25;
+                this.parts.push({ x: s.x - 12, y: s.y + rand(-1.5, 1.5), vx: rand(-60, -30), vy: rand(-5, 5), life, max: life, r: rand(0.8, 1.5), c: Math.random() < 0.5 ? '#5ef2ff' : '#ffffff' });
+            }
         }
 
-        for (const b of this.bullets) b.x += 320 * dt;
-        this.bullets = this.bullets.filter(b => b.x < W + 10 && !b.dead);
+        for (const b of this.bullets) b.x += 330 * dt;
+        compact(this.bullets, b => b.x < W + 10 && !b.dead);
         for (const e of this.ebullets) { e.x += e.vx * dt; e.y += e.vy * dt; }
-        this.ebullets = this.ebullets.filter(e => !e.dead && e.x > -6 && e.x < W + 6 && e.y > HUD - 4 && e.y < H + 6);
+        compact(this.ebullets, e => !e.dead && e.x > -6 && e.x < W + 6 && e.y > HUD - 4 && e.y < H + 6);
 
         for (const m of this.missiles) {
             let target = this.boss;
@@ -341,10 +620,10 @@ class SpaceRaidGame {
             m.x += Math.cos(m.a) * 175 * dt; m.y += Math.sin(m.a) * 175 * dt; m.life -= dt;
             this.parts.push({ x: m.x - Math.cos(m.a) * 4, y: m.y - Math.sin(m.a) * 4, vx: rand(-8, 8), vy: rand(-8, 8), life: 0.35, max: 0.35, r: rand(1, 2), c: '#ffb36b' });
         }
-        this.missiles = this.missiles.filter(m => !m.dead && m.life > 0 && m.x > -10 && m.x < W + 10 && m.y > HUD && m.y < H + 10);
+        compact(this.missiles, m => !m.dead && m.life > 0 && m.x > -10 && m.x < W + 10 && m.y > HUD && m.y < H + 10);
 
         for (const e of this.enemies) this.updateEnemy(e, dt);
-        this.enemies = this.enemies.filter(e => !e.dead && e.x > -30);
+        compact(this.enemies, e => !e.dead && e.x > -30);
 
         if (this.boss) this.updateBoss(dt);
         else if (this.banner.t <= 0) {
@@ -357,7 +636,21 @@ class SpaceRaidGame {
         }
 
         for (const p of this.powers) { p.t += dt; p.x -= 24 * dt; p.y = p.baseY + Math.sin(p.t * 3) * 4; }
-        this.powers = this.powers.filter(p => !p.taken && p.x > -10);
+        compact(this.powers, p => !p.taken && p.x > -10);
+
+        // nova ring: expands, wipes bullets, blasts enemies once
+        if (this.nova) {
+            const n = this.nova;
+            n.t += dt;
+            n.r = NOVA_R * (1 - Math.pow(1 - Math.min(1, n.t / 0.45), 3));
+            for (const b of this.ebullets) if (Math.hypot(b.x - n.x, b.y - n.y) < n.r) { b.dead = true; }
+            for (const e of this.enemies) {
+                if (e.dead || e.nova === n.id) continue;
+                if (Math.hypot(e.x - n.x, e.y - n.y) < n.r + e.hw) { e.nova = n.id; this.hitEnemy(e, 3); }
+            }
+            if (this.boss && this.boss.nova !== n.id && Math.hypot(this.boss.x - n.x, this.boss.y - n.y) < n.r + this.boss.hw) { this.boss.nova = n.id; this.hitBoss(6); }
+            if (n.t > 0.6) this.nova = null;
+        }
 
         // ── collisions ──
         for (const b of this.bullets) {
@@ -378,19 +671,19 @@ class SpaceRaidGame {
                 if (Math.abs(m.x - e.x) < e.hw + 3 && Math.abs(m.y - e.y) < e.hh + 3) { this.hitEnemy(e, 4); hit = true; break; }
             }
             if (!hit && this.boss && Math.abs(m.x - this.boss.x) < this.boss.hw && Math.abs(m.y - this.boss.y) < this.boss.hh) { hit = true; this.hitBoss(4); }
-            if (hit) { m.dead = true; this.burst(m.x, m.y, 10, ['#ffb36b', '#ffffff']); this.rings.push({ x: m.x, y: m.y, r: 2, max: 14, t: 0.25, c: '#ffb36b' }); }
+            if (hit) { m.dead = true; this.burst(m.x, m.y, 10, ['#ffb36b', '#ffffff']); this.rings.push({ x: m.x, y: m.y, r: 2, max: 14, t: 0.25, c: '#ffb36b', w: 1.5 }); }
         }
 
-        if (this.deadT <= 0) {
+        if (this.deadT <= 0 && this.state === 'play') {
             for (const p of this.powers) {
-                if (Math.hypot(p.x - s.x, p.y - s.y) < 13) {
+                if (Math.hypot(p.x - s.x, p.y - s.y) < 14) {
                     p.taken = true;
-                    playSound('coin');
+                    playSound('coin', { shakeScreen: false });
                     if (p.type === 'D') this.double = 15;
                     else if (p.type === 'M') { this.missilesLeft = Math.min(9, this.missilesLeft + 3); this.ui({ missiles: this.missilesLeft }); }
                     else if (p.type === 'S') this.shield = 8;
                     else if (p.type === 'L') this.lives = Math.min(MAX_LIVES, this.lives + 1);
-                    this.pops.push({ x: p.x, y: p.y - 8, text: POWER[p.type].label.toUpperCase(), t: 0.9 });
+                    this.pop(p.x, p.y - 8, POWER[p.type].label.toUpperCase(), POWER[p.type].color);
                     this.burst(p.x, p.y, 12, [POWER[p.type].color, '#ffffff']);
                 }
             }
@@ -398,6 +691,7 @@ class SpaceRaidGame {
             const shielded = this.shield > 0;
             let died = false;
             for (const b of this.ebullets) {
+                if (b.dead) continue;
                 if (Math.abs(b.x - s.x) < 8 && Math.abs(b.y - s.y) < 4.5) {
                     if (shielded) { b.dead = true; this.burst(b.x, b.y, 5, ['#5dfcd2']); }
                     else if (!safe) { b.dead = true; died = true; break; }
@@ -421,157 +715,92 @@ class SpaceRaidGame {
 
     // ── drawing ──
     drawShip(ctx, x, y, alpha) {
-        ctx.save();
+        const S = this.S;
         ctx.globalAlpha = alpha;
-        ctx.translate(x, y);
-        const fl = 7 + Math.sin(this.t * 40) * 2;
         ctx.globalCompositeOperation = 'lighter';
-        const fg = ctx.createLinearGradient(-9, 0, -9 - fl, 0);
-        fg.addColorStop(0, '#ffffff'); fg.addColorStop(0.4, '#5ef2ff'); fg.addColorStop(1, 'rgba(94,242,255,0)');
-        ctx.fillStyle = fg;
-        ctx.beginPath(); ctx.moveTo(-9, -3); ctx.lineTo(-9 - fl, 0); ctx.lineTo(-9, 3); ctx.closePath(); ctx.fill();
+        const fl = 1 + Math.sin(this.t * 40) * 0.2;
+        ctx.drawImage(S.flame.c, x - 10 - 20 * fl, y - 5, 20 * fl, 10);
         ctx.globalCompositeOperation = 'source-over';
-        const wg = ctx.createLinearGradient(0, -9, 0, 9);
-        wg.addColorStop(0, '#b7c3ff'); wg.addColorStop(0.5, '#5266e8'); wg.addColorStop(1, '#2a3596');
-        ctx.fillStyle = wg;
-        ctx.beginPath(); ctx.moveTo(-11, -9); ctx.lineTo(3, -3); ctx.lineTo(3, 3); ctx.lineTo(-11, 9); ctx.lineTo(-7, 0); ctx.closePath(); ctx.fill();
-        const hg = ctx.createLinearGradient(0, -5, 0, 5);
-        hg.addColorStop(0, '#f2fbff'); hg.addColorStop(0.5, '#7fd8ff'); hg.addColorStop(1, '#1f6fd6');
-        ctx.fillStyle = hg;
-        ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(4, -4.5); ctx.lineTo(-10, -4); ctx.lineTo(-12, 0); ctx.lineTo(-10, 4); ctx.lineTo(4, 4.5); ctx.closePath(); ctx.fill();
-        const cg = ctx.createRadialGradient(4, -1.5, 0.5, 3, -1, 5);
-        cg.addColorStop(0, '#ffffff'); cg.addColorStop(0.5, '#7af0ff'); cg.addColorStop(1, '#0b5f9e');
-        ctx.fillStyle = cg; ctx.beginPath(); ctx.ellipse(3, -1, 4.5, 2.2, 0, 0, 6.29); ctx.fill();
-        ctx.fillStyle = '#ff4d8d'; ctx.fillRect(-8, -1, 6, 2);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(1, 1 - Math.abs(this.ship.bank) * 0.18);
+        ctx.drawImage(S.ship.c, -S.ship.w / 2, -S.ship.h / 2, S.ship.w, S.ship.h);
         ctx.restore();
+        ctx.globalAlpha = 1;
     }
 
     drawEnemy(ctx, e) {
-        ctx.save();
-        ctx.translate(e.x, e.y);
-        const c = e.color;
-        if (e.kind === 'drone') {
-            const g = ctx.createLinearGradient(0, -6, 0, 6);
-            g.addColorStop(0, '#ffd1df'); g.addColorStop(0.5, c); g.addColorStop(1, '#8a1840');
-            ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 1, 9, 4.2, 0, 0, 6.29); ctx.fill();
-            ctx.fillStyle = 'rgba(180,240,255,0.9)'; ctx.beginPath(); ctx.ellipse(-1, -2, 4.5, 3.5, 0, Math.PI, 0); ctx.fill();
-            ctx.fillStyle = '#fff7a8';
-            for (const lx of [-5, 0, 5]) { ctx.beginPath(); ctx.arc(lx, 2, 0.9, 0, 6.29); ctx.fill(); }
-        } else if (e.kind === 'wave') {
-            const flap = Math.sin(e.t * 10) * 3;
-            ctx.fillStyle = c;
-            ctx.beginPath(); ctx.moveTo(-3, 0); ctx.lineTo(7, -7 - flap); ctx.lineTo(5, 0); ctx.lineTo(7, 7 + flap); ctx.closePath(); ctx.fill();
-            const g = ctx.createRadialGradient(-2, -2, 0.5, 0, 0, 6);
-            g.addColorStop(0, '#fff1c9'); g.addColorStop(0.6, c); g.addColorStop(1, '#a5520c');
-            ctx.fillStyle = g; ctx.beginPath(); ctx.arc(-1, 0, 5.5, 0, 6.29); ctx.fill();
-            ctx.fillStyle = '#2a0f00'; ctx.beginPath(); ctx.arc(-3.5, -1.5, 1.1, 0, 6.29); ctx.fill();
-        } else if (e.kind === 'diver') {
-            const g = ctx.createLinearGradient(0, -6, 0, 6);
-            g.addColorStop(0, '#d8ffe5'); g.addColorStop(0.5, c); g.addColorStop(1, '#14703a');
-            ctx.fillStyle = g;
-            ctx.beginPath(); ctx.moveTo(-11, 0); ctx.lineTo(7, -7); ctx.lineTo(3, 0); ctx.lineTo(7, 7); ctx.closePath(); ctx.fill();
+        const S = this.S;
+        if (e.kind === 'drone') blit(ctx, S.drone, e.x, e.y);
+        else if (e.kind === 'wave') {
+            const flap = 0.55 + Math.abs(Math.sin(e.t * 10)) * 0.45;
+            ctx.drawImage(S.waveWing.c, e.x - S.waveWing.w / 2, e.y - (S.waveWing.h * flap) / 2, S.waveWing.w, S.waveWing.h * flap);
+            blit(ctx, S.waveBody, e.x, e.y);
+        } else if (e.kind === 'diver') blit(ctx, S.diver, e.x, e.y);
+        else {
+            blit(ctx, S.shooter, e.x, e.y);
             ctx.globalCompositeOperation = 'lighter';
-            ctx.fillStyle = 'rgba(160,255,190,0.8)'; ctx.beginPath(); ctx.arc(4, 0, 2, 0, 6.29); ctx.fill();
-        } else {
-            const g = ctx.createLinearGradient(0, -10, 0, 10);
-            g.addColorStop(0, '#e6dbff'); g.addColorStop(0.5, c); g.addColorStop(1, '#4b2a8f');
-            ctx.fillStyle = '#5b4a85'; rrect(ctx, -15, -2, 8, 4, 1.5); ctx.fill();
-            ctx.fillStyle = g; rrect(ctx, -9, -9, 19, 18, 7); ctx.fill();
-            const pulse = 0.6 + Math.sin(e.t * 6) * 0.3;
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.fillStyle = `rgba(255,80,110,${pulse})`; ctx.beginPath(); ctx.arc(0, 0, 3.6, 0, 6.29); ctx.fill();
+            ctx.globalAlpha = 0.6 + Math.sin(e.t * 6) * 0.3;
+            blit(ctx, S.redGlow, e.x, e.y, 0.75);
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = 'source-over';
         }
-        ctx.globalCompositeOperation = 'source-over';
         if (e.flash > 0) {
-            ctx.fillStyle = 'rgba(255,255,255,0.75)';
-            ctx.beginPath(); ctx.ellipse(0, 0, e.hw, e.hh + 1, 0, 0, 6.29); ctx.fill();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = 0.8;
+            blit(ctx, S.dots['#ffffff'], e.x, e.y, 1.6);
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = 'source-over';
         }
-        ctx.restore();
     }
 
     drawBoss(ctx) {
+        const S = this.S;
         const b = this.boss;
-        ctx.save();
-        ctx.translate(b.x, b.y);
-        ctx.fillStyle = '#4a3a78';
-        rrect(ctx, -38, -19, 16, 6, 2); ctx.fill();
-        rrect(ctx, -38, 13, 16, 6, 2); ctx.fill();
-        ctx.fillStyle = '#7b62c4';
-        ctx.beginPath(); ctx.moveTo(10, -18); ctx.lineTo(30, -30); ctx.lineTo(22, -10); ctx.closePath(); ctx.fill();
-        ctx.beginPath(); ctx.moveTo(10, 18); ctx.lineTo(30, 30); ctx.lineTo(22, 10); ctx.closePath(); ctx.fill();
-        const g = ctx.createRadialGradient(-8, -10, 3, 0, 0, 32);
-        g.addColorStop(0, '#f1e6ff'); g.addColorStop(0.35, '#b088ff'); g.addColorStop(0.8, '#5a35b8'); g.addColorStop(1, '#2a165e');
-        ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, 30, 24, 0, 0, 6.29); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.2;
-        ctx.beginPath(); ctx.ellipse(0, 0, 22, 17, 0, 0, 6.29); ctx.stroke();
+        blit(ctx, S.boss, b.x, b.y);
         const look = clamp((this.ship.y - b.y) / 30, -1, 1) * 3;
-        const eg = ctx.createRadialGradient(-8, look, 1, -8, look, 9);
-        eg.addColorStop(0, '#ffffff'); eg.addColorStop(0.35, '#ff8fa3'); eg.addColorStop(1, '#a1123a');
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = 'rgba(255,60,110,0.35)'; ctx.beginPath(); ctx.arc(-8, 0, 12, 0, 6.29); ctx.fill();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = eg; ctx.beginPath(); ctx.arc(-8, 0, 8, 0, 6.29); ctx.fill();
-        ctx.fillStyle = '#1a0010'; ctx.beginPath(); ctx.arc(-11, look, 2.4, 0, 6.29); ctx.fill();
-        if (b.flash > 0) { ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.ellipse(0, 0, 30, 24, 0, 0, 6.29); ctx.fill(); }
-        ctx.restore();
-    }
-
-    drawPower(ctx, p) {
-        const def = POWER[p.type];
-        const pulse = 1 + Math.sin(p.t * 6) * 0.12;
-        ctx.strokeStyle = def.color; ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.arc(p.x, p.y, 9 * pulse, 0, 6.29); ctx.stroke();
-        ctx.globalAlpha = 1;
-        const g = ctx.createRadialGradient(p.x - 2, p.y - 2, 0.5, p.x, p.y, 7);
-        g.addColorStop(0, '#ffffff'); g.addColorStop(0.45, def.color); g.addColorStop(1, 'rgba(20,20,60,0.95)');
-        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, 6.29); ctx.fill();
-        if (p.type === 'L') { ctx.fillStyle = '#ffffff'; heartPath(ctx, p.x, p.y + 0.5, 4); ctx.fill(); }
-        else {
-            ctx.fillStyle = '#ffffff'; ctx.font = '900 8px Outfit, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-            ctx.fillText(p.type, p.x, p.y + 0.5);
-            ctx.textBaseline = 'alphabetic';
-        }
+        ctx.fillStyle = '#1a0010'; ctx.beginPath(); ctx.arc(b.x - 11, b.y + look, 2.4, 0, 6.29); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.beginPath(); ctx.arc(b.x - 12, b.y + look - 1, 0.8, 0, 6.29); ctx.fill();
+        if (b.flash > 0) blit(ctx, S.bossFlash, b.x, b.y);
     }
 
     draw(ctx) {
-        const bg = ctx.createLinearGradient(0, 0, 0, H);
-        bg.addColorStop(0, '#0d1545'); bg.addColorStop(0.6, '#070b26'); bg.addColorStop(1, '#03040f');
-        ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-        const nx = W - ((this.t * 4) % (W + 160)) + 80;
-        const ng = ctx.createRadialGradient(nx, 90, 4, nx, 90, 90);
-        ng.addColorStop(0, 'rgba(150,80,255,0.22)'); ng.addColorStop(1, 'rgba(150,80,255,0)');
-        ctx.fillStyle = ng; ctx.fillRect(0, 0, W, H);
-        const px = W + 40 - ((this.t * 6) % (W + 120));
-        const pg = ctx.createRadialGradient(px - 6, 190, 2, px, 196, 20);
-        pg.addColorStop(0, '#ffcf9e'); pg.addColorStop(0.6, '#d9673b'); pg.addColorStop(1, '#5a1d14');
-        ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(px, 196, 18, 0, 6.29); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,220,180,0.35)'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.ellipse(px, 196, 30, 6, -0.3, 0, 6.29); ctx.stroke();
-        const sizes = [0.6, 0.9, 1.4], alphas = [0.35, 0.6, 0.95];
-        for (const st of this.stars) {
-            ctx.fillStyle = `rgba(255,255,255,${alphas[st.l]})`;
-            ctx.fillRect(st.x, st.y, sizes[st.l] * (st.l === 2 ? 2.2 : 1), sizes[st.l]);
+        const S = this.S;
+        if (!S) return;
+        const sc = this.scroll;
+        ctx.drawImage(S.bg.c, 0, 0, W, H);
+        const nx = mod(sc * 4, W * 2);
+        ctx.drawImage(S.nebula.c, -nx, 0, W * 2, H);
+        ctx.drawImage(S.nebula.c, W * 2 - nx, 0, W * 2, H);
+        const sp = [10, 26, 55];
+        for (let l = 0; l < 2; l++) {
+            const ox = mod(sc * sp[l], W);
+            ctx.drawImage(S.stars[l].c, -ox, 0, W, H);
+            ctx.drawImage(S.stars[l].c, W - ox, 0, W, H);
         }
+        const px = W + 40 - mod(sc * 6, W + 120);
+        blit(ctx, S.planet, px, 196);
+        const ox2 = mod(sc * sp[2], W);
+        ctx.drawImage(S.stars[2].c, -ox2, 0, W, H);
+        ctx.drawImage(S.stars[2].c, W - ox2, 0, W, H);
 
-        for (const p of this.powers) this.drawPower(ctx, p);
+        for (const p of this.powers) {
+            const pulse = 1 + Math.sin(p.t * 6) * 0.12;
+            ctx.strokeStyle = POWER[p.type].color; ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(p.x, p.y, 9.5 * pulse, 0, 6.29); ctx.stroke();
+            ctx.globalAlpha = 1;
+            blit(ctx, S.powers[p.type], p.x, p.y);
+        }
         for (const e of this.enemies) this.drawEnemy(ctx, e);
         if (this.boss) this.drawBoss(ctx);
 
         ctx.globalCompositeOperation = 'lighter';
-        for (const b of this.bullets) {
-            ctx.fillStyle = 'rgba(94,242,255,0.35)'; rrect(ctx, b.x - 6, b.y - 2.5, 12, 5, 2.5); ctx.fill();
-            ctx.fillStyle = '#e9fdff'; rrect(ctx, b.x - 4, b.y - 1, 8, 2, 1); ctx.fill();
-        }
-        for (const e of this.ebullets) {
-            const g = ctx.createRadialGradient(e.x, e.y, 0.5, e.x, e.y, 5);
-            g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, '#ffa53b'); g.addColorStop(1, 'rgba(255,90,40,0)');
-            ctx.fillStyle = g; ctx.beginPath(); ctx.arc(e.x, e.y, 5, 0, 6.29); ctx.fill();
-        }
+        for (const b of this.bullets) ctx.drawImage(S.bullet.c, b.x - 7, b.y - 3, 14, 6);
+        for (const e of this.ebullets) ctx.drawImage(S.ebullet.c, e.x - 6, e.y - 6, 12, 12);
         ctx.globalCompositeOperation = 'source-over';
         for (const m of this.missiles) {
             ctx.save(); ctx.translate(m.x, m.y); ctx.rotate(m.a);
-            ctx.fillStyle = '#e8ecf5'; rrect(ctx, -4, -1.6, 8, 3.2, 1.5); ctx.fill();
-            ctx.fillStyle = '#ff6b3d'; ctx.beginPath(); ctx.moveTo(4, -1.6); ctx.lineTo(7, 0); ctx.lineTo(4, 1.6); ctx.closePath(); ctx.fill();
+            ctx.drawImage(S.missile.c, -7, -3, 14, 6);
             ctx.restore();
         }
 
@@ -580,53 +809,63 @@ class SpaceRaidGame {
             const blink = this.invuln > 0 && Math.floor(this.t * 8) % 2 === 0;
             this.drawShip(ctx, s.x, s.y, blink ? 0.35 : 1);
             if (this.shield > 0) {
-                const a = this.shield < 2 ? 0.25 + 0.25 * Math.sin(this.t * 10) : 0.5;
-                const sg = ctx.createRadialGradient(s.x, s.y, 8, s.x, s.y, 17);
-                sg.addColorStop(0, 'rgba(93,252,210,0)'); sg.addColorStop(1, `rgba(93,252,210,${a * 0.5})`);
-                ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(s.x, s.y, 17, 0, 6.29); ctx.fill();
-                ctx.strokeStyle = `rgba(160,255,230,${a + 0.2})`; ctx.lineWidth = 1.2;
+                const a = this.shield < 2 ? 0.5 + 0.4 * Math.sin(this.t * 10) : 1;
+                ctx.globalAlpha = a;
+                blit(ctx, S.shield, s.x, s.y);
+                ctx.strokeStyle = 'rgba(160,255,230,0.7)'; ctx.lineWidth = 1.2;
                 ctx.beginPath(); ctx.arc(s.x, s.y, 16, this.t * 3, this.t * 3 + 5); ctx.stroke();
+                ctx.globalAlpha = 1;
             }
         }
 
         ctx.globalCompositeOperation = 'lighter';
         for (const p of this.parts) {
             ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
-            ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.fill();
+            const s = p.r * 4;
+            ctx.drawImage((S.dots[p.c] || S.dots['#ffffff']).c, p.x - s / 2, p.y - s / 2, s, s);
         }
         for (const r of this.rings) {
             ctx.globalAlpha = clamp(r.t * 2.5, 0, 1);
-            ctx.strokeStyle = r.c; ctx.lineWidth = 1.5;
+            ctx.strokeStyle = r.c; ctx.lineWidth = r.w;
             ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, 6.29); ctx.stroke();
+        }
+        if (this.nova) {
+            const n = this.nova;
+            const a = clamp(1 - n.t / 0.6, 0, 1);
+            ctx.globalAlpha = a * 0.9;
+            ctx.strokeStyle = '#c58bff'; ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, 6.29); ctx.stroke();
+            ctx.globalAlpha = a * 0.6;
+            ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, 6.29); ctx.stroke();
         }
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = 1;
 
-        ctx.textAlign = 'center';
-        ctx.font = '800 8px Outfit, system-ui, sans-serif';
-        for (const p of this.pops) { ctx.globalAlpha = clamp(p.t * 2.5, 0, 1); ctx.fillStyle = '#fff3b0'; ctx.fillText(p.text, p.x, p.y); }
+        ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+        for (const p of this.pops) {
+            const k = easeOutBack(clamp((p.max - p.t) / 0.18, 0, 1));
+            ctx.globalAlpha = clamp(p.t * 2.5, 0, 1);
+            ctx.save(); ctx.translate(p.x, p.y); ctx.scale(k, k);
+            ctx.font = p.big ? '900 13px Outfit, system-ui, sans-serif' : '800 8.5px Outfit, system-ui, sans-serif';
+            ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(5,6,25,0.8)';
+            ctx.strokeText(p.text, 0, 0);
+            ctx.fillStyle = p.c; ctx.fillText(p.text, 0, 0);
+            ctx.restore();
+        }
         ctx.globalAlpha = 1;
 
         if (this.state === 'title') return;
 
         // HUD
-        const hg = ctx.createLinearGradient(0, 0, 0, HUD);
-        hg.addColorStop(0, 'rgba(0,0,0,0.6)'); hg.addColorStop(1, 'rgba(0,0,0,0.15)');
-        ctx.fillStyle = hg; ctx.fillRect(0, 0, W, HUD);
-        ctx.fillStyle = 'rgba(120,160,255,0.35)'; ctx.fillRect(0, HUD, W, 0.6);
+        ctx.drawImage(S.hudBar.c, 0, 0, W, HUD);
         ctx.textAlign = 'left'; ctx.fillStyle = '#ffffff'; ctx.font = '800 11px Outfit, system-ui, sans-serif';
         ctx.fillText(String(this.score).padStart(6, '0'), 6, 13);
-        ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(190,210,255,0.85)'; ctx.font = '800 9px Outfit, system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(190,210,255,0.9)'; ctx.font = '800 9px Outfit, system-ui, sans-serif';
         ctx.fillText(`LV ${this.level}`, W / 2 - 18, 12.5);
-        // missiles
         ctx.fillStyle = '#ffb36b'; ctx.textAlign = 'left';
         ctx.fillText(`M×${this.missilesLeft}`, W / 2 + 4, 12.5);
-        // lives
-        for (let i = 0; i < this.lives; i++) {
-            const x = W - 10 - i * 12;
-            ctx.fillStyle = '#7fd8ff';
-            ctx.beginPath(); ctx.moveTo(x + 5, 9); ctx.lineTo(x - 4, 4.5); ctx.lineTo(x - 2, 9); ctx.lineTo(x - 4, 13.5); ctx.closePath(); ctx.fill();
-        }
+        for (let i = 0; i < this.lives; i++) blit(ctx, S.life, W - 10 - i * 12, 9);
         // power timers
         let ty = HUD + 4;
         for (const [k, v, max] of [['D', this.double, 15], ['S', this.shield, 8]]) {
@@ -635,24 +874,47 @@ class SpaceRaidGame {
             ctx.fillStyle = POWER[k].color; ctx.fillRect(6, ty, 30 * (v / max), 2.5);
             ty += 5;
         }
+        // chain meter
+        if (this.chain >= 2 && this.chainT > 0) {
+            const cx = W - 8;
+            ctx.textAlign = 'right';
+            ctx.font = '900 10px Outfit, system-ui, sans-serif';
+            ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(5,6,25,0.8)';
+            const label = `×${this.chain} CHAIN`;
+            ctx.strokeText(label, cx, HUD + 12);
+            ctx.fillStyle = this.chain >= NOVA_EVERY - 2 ? '#c58bff' : '#ffd166';
+            ctx.fillText(label, cx, HUD + 12);
+            const into = this.chain % NOVA_EVERY;
+            const bw = 40;
+            ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(cx - bw, HUD + 15, bw, 2.5);
+            ctx.fillStyle = '#c58bff'; ctx.fillRect(cx - bw, HUD + 15, bw * (into / NOVA_EVERY), 2.5);
+            ctx.fillStyle = 'rgba(255,209,102,0.8)'; ctx.fillRect(cx - bw, HUD + 18.5, bw * (this.chainT / CHAIN_WINDOW), 1);
+        }
         if (this.boss) {
             const b = this.boss;
             ctx.fillStyle = 'rgba(255,255,255,0.15)'; rrect(ctx, 50, HUD + 3, W - 100, 4, 2); ctx.fill();
-            const bgd = ctx.createLinearGradient(50, 0, W - 50, 0);
-            bgd.addColorStop(0, '#ff4d6d'); bgd.addColorStop(1, '#c58bff');
-            ctx.fillStyle = bgd; rrect(ctx, 50, HUD + 3, Math.max(0, (W - 100) * (b.hp / b.maxHp)), 4, 2); ctx.fill();
+            ctx.fillStyle = b.hp / b.maxHp > 0.3 ? '#e06bff' : '#ff4d6d';
+            rrect(ctx, 50, HUD + 3, Math.max(0, (W - 100) * (b.hp / b.maxHp)), 4, 2); ctx.fill();
         }
         if (this.banner.t > 0 && this.state === 'play') {
-            const a = clamp(Math.min(this.banner.t * 3, 1), 0, 1);
-            ctx.globalAlpha = a;
+            const age = this.banner.max - this.banner.t;
+            const k = easeOutBack(clamp(age / 0.3, 0, 1));
+            ctx.globalAlpha = clamp(Math.min(this.banner.t * 3, 1), 0, 1);
+            ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(k, k);
             ctx.textAlign = 'center';
-            ctx.shadowColor = this.banner.text === 'WARNING' ? '#ff4d6d' : '#5ef2ff'; ctx.shadowBlur = 12;
-            ctx.fillStyle = '#ffffff'; ctx.font = '900 24px Outfit, system-ui, sans-serif';
-            ctx.fillText(this.banner.text, W / 2, H / 2);
-            ctx.shadowBlur = 0;
-            ctx.fillStyle = 'rgba(220,230,255,0.85)'; ctx.font = '700 10px Outfit, system-ui, sans-serif';
-            ctx.fillText(this.banner.sub, W / 2, H / 2 + 16);
+            ctx.font = '900 24px Outfit, system-ui, sans-serif';
+            ctx.lineWidth = 5; ctx.strokeStyle = this.banner.text === 'WARNING' ? 'rgba(255,60,100,0.55)' : 'rgba(60,200,255,0.45)';
+            ctx.strokeText(this.banner.text, 0, 0);
+            ctx.fillStyle = '#ffffff'; ctx.fillText(this.banner.text, 0, 0);
+            ctx.fillStyle = 'rgba(220,230,255,0.9)'; ctx.font = '700 10px Outfit, system-ui, sans-serif';
+            ctx.fillText(this.banner.sub, 0, 16);
+            ctx.restore();
             ctx.globalAlpha = 1;
+        }
+        if (this.resumeT > 0) {
+            ctx.fillStyle = 'rgba(2,4,15,0.35)'; ctx.fillRect(0, 0, W, H);
+            ctx.textAlign = 'center'; ctx.font = '900 22px Outfit, system-ui, sans-serif'; ctx.fillStyle = '#ffffff';
+            ctx.fillText('Ready…', W / 2, H / 2);
         }
     }
 }
@@ -660,7 +922,7 @@ class SpaceRaidGame {
 // ── UI pieces ─────────────────────────────────────────────────────
 function fitSize(avW, avH) {
     const w = Math.max(200, Math.min(avW, avH * W / H, 560));
-    return { w: Math.floor(w), h: Math.floor(w * H / W), dpr: Math.min(3, window.devicePixelRatio || 1) };
+    return { w: Math.floor(w), h: Math.floor(w * H / W), dpr: Math.min(2, window.devicePixelRatio || 1) };
 }
 
 function HoldButton({ gameRef, action, className, children, label }) {
@@ -679,7 +941,7 @@ function HoldButton({ gameRef, action, className, children, label }) {
     );
 }
 
-function Joystick({ gameRef, size = 124 }) {
+function Joystick({ gameRef, size = 128 }) {
     const knobRef = useRef(null);
     const idRef = useRef(null);
     const travel = size / 2 - 28;
@@ -689,8 +951,8 @@ function Joystick({ gameRef, size = 124 }) {
         let dy = (e.clientY - (r.top + r.height / 2)) / travel;
         const len = Math.hypot(dx, dy);
         if (len > 1) { dx /= len; dy /= len; }
-        if (knobRef.current) knobRef.current.style.transform = `translate(${dx * travel}px, ${dy * travel}px)`;
-        const dead = Math.hypot(dx, dy) < 0.15;
+        if (knobRef.current) knobRef.current.style.transform = `translate3d(${dx * travel}px, ${dy * travel}px, 0)`;
+        const dead = Math.hypot(dx, dy) < 0.12;
         gameRef.current?.setStick(dead ? 0 : dx, dead ? 0 : dy);
     };
     const down = (e) => {
@@ -704,7 +966,7 @@ function Joystick({ gameRef, size = 124 }) {
     const up = (e) => {
         if (e.pointerId !== idRef.current) return;
         idRef.current = null;
-        if (knobRef.current) knobRef.current.style.transform = 'translate(0px, 0px)';
+        if (knobRef.current) knobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
         gameRef.current?.setStick(0, 0);
     };
     return (
@@ -714,43 +976,86 @@ function Joystick({ gameRef, size = 124 }) {
             style={{ width: size, height: size, touchAction: 'none' }}>
             <div className="absolute inset-3 rounded-full border border-dashed border-white/10 pointer-events-none" />
             <div ref={knobRef} className="absolute rounded-full pointer-events-none bg-[radial-gradient(circle_at_35%_30%,#e6fbff,#5ec8ff_45%,#2350c8)] shadow-[0_6px_14px_rgba(0,0,0,0.45),inset_0_-3px_6px_rgba(0,0,0,0.25)]"
-                style={{ width: 56, height: 56, left: size / 2 - 28, top: size / 2 - 28, transition: 'transform 60ms linear' }} />
+                style={{ width: 56, height: 56, left: size / 2 - 28, top: size / 2 - 28, willChange: 'transform' }} />
         </div>
     );
 }
 
 const ACCENT_BG = 'linear-gradient(135deg,#3dd9ff,#3a63ff)';
+const SPRING = { type: 'spring', stiffness: 300, damping: 20 };
 
-function Overlay({ ui, onStart, onResume, onHome }) {
+function Card({ children }) {
+    return (
+        <motion.div initial={{ scale: 0.82, y: 18, opacity: 0 }} animate={{ scale: 1, y: 0, opacity: 1 }} transition={SPRING}
+            className="w-full max-w-[300px] rounded-[26px] p-[2px] bg-gradient-to-b from-cyan-300 via-indigo-400/70 to-fuchsia-500/60 shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
+            <div className="rounded-[24px] bg-gradient-to-b from-[#1d2a6e] to-[#0b1033] px-5 py-4 text-center">{children}</div>
+        </motion.div>
+    );
+}
+
+function HowTo({ onGo, label }) {
+    const rows = [
+        ['🕹️', 'Fly with the joystick or drag anywhere on the screen. Guns fire on their own.'],
+        ['🚀', 'Missiles home in on enemies. Grab power-ups from cleared waves.'],
+        ['💥', 'Kill fast to build a Chain. Every 8 makes a Nova that wipes enemy bullets.'],
+    ];
+    return (
+        <Card>
+            <div className="text-[11px] font-black tracking-[0.3em] text-cyan-200/80">HOW TO PLAY</div>
+            <div className="font-display font-extrabold text-2xl text-white mt-0.5">Space Raid</div>
+            <div className="mt-2.5 space-y-1.5 text-left">
+                {rows.map(([i, t]) => (
+                    <div key={t} className="flex gap-2.5 items-start rounded-xl bg-white/[0.07] px-3 py-1.5">
+                        <span className="text-base leading-5">{i}</span><span className="text-[12.5px] leading-[18px] text-white/85">{t}</span>
+                    </div>
+                ))}
+            </div>
+            <button type="button" className="btn-primary w-full mt-3 min-h-[46px]" style={{ background: ACCENT_BG }} onClick={onGo}><Play size={18} /> {label}</button>
+        </Card>
+    );
+}
+
+function Overlay({ ui, help, onStart, onResume, onHome, onHelpDone }) {
+    const show = help || ui.phase !== 'play';
+    const key = help ? 'help' : ui.phase;
     return (
         <AnimatePresence>
-            {ui.phase !== 'play' && (
-                <motion.div key={ui.phase} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}
-                    className="absolute inset-0 z-10 flex items-center justify-center p-3 bg-[#02040f]/45 backdrop-blur-[2px]">
-                    <motion.div initial={{ scale: 0.92, y: 10 }} animate={{ scale: 1, y: 0 }}
-                        className="w-full max-w-[290px] rounded-3xl border border-white/15 bg-gradient-to-b from-white/[0.13] to-white/[0.04] px-5 py-4 text-center shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
-                        {ui.phase === 'title' && (<>
+            {show && (
+                <motion.div key={key} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}
+                    className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#02040f]/70">
+                    {help && <HowTo onGo={onHelpDone} label={ui.phase === 'title' || ui.phase === 'over' ? 'Launch' : 'Got it'} />}
+                    {!help && ui.phase === 'title' && (
+                        <Card>
                             <div className="font-display font-extrabold text-3xl text-white">Space Raid</div>
-                            <div className="text-white/70 text-sm mt-1">Blast the waves. Beat the bosses.</div>
-                            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-amber-200"><Trophy size={13} /> Best {ui.best}</div>
-                            <button type="button" className="btn-primary w-full mt-3" style={{ background: ACCENT_BG }} onClick={onStart}><Play size={18} /> Launch</button>
-                            <div className="mt-2 text-[11px] text-white/55 leading-relaxed">Joystick to fly · hold Fire · Missile homes in · Keyboard arrows, Space, X</div>
-                        </>)}
-                        {ui.phase === 'paused' && (<>
+                            <div className="text-white/70 text-sm mt-1">Blast the waves. Chain the Nova. Beat the bosses.</div>
+                            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-amber-200"><Crown size={13} className="fill-amber-300 text-amber-400" /> Best {ui.best}</div>
+                            <button type="button" className="btn-primary w-full mt-3 min-h-[46px]" style={{ background: ACCENT_BG }} onClick={onStart}><Play size={18} /> Launch</button>
+                        </Card>
+                    )}
+                    {!help && ui.phase === 'paused' && (
+                        <Card>
                             <div className="font-display font-extrabold text-2xl text-white">Paused</div>
-                            <button type="button" className="btn-primary w-full mt-4" style={{ background: ACCENT_BG }} onClick={onResume}><Play size={18} /> Resume</button>
-                            <button type="button" className="w-full mt-2 rounded-2xl bg-white/10 border border-white/15 py-3 font-bold text-white/85" onClick={onHome}>Quit</button>
-                        </>)}
-                        {ui.phase === 'over' && (<>
-                            <div className="font-display font-extrabold text-2xl text-white">Mission over</div>
-                            <div className="mt-1 font-display font-extrabold text-5xl text-white">{ui.score}</div>
-                            {ui.newBest
-                                ? <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 border border-amber-300/40 px-3 py-1 text-xs font-extrabold text-amber-200"><Trophy size={13} /> New best!</div>
-                                : <div className="mt-2 text-sm text-white/60">Best {ui.best}</div>}
-                            <button type="button" className="btn-primary w-full mt-3" style={{ background: ACCENT_BG }} onClick={onStart}><RotateCcw size={18} /> Fly again</button>
-                            <button type="button" className="w-full mt-2 rounded-2xl bg-white/10 border border-white/15 py-3 font-bold text-white/85 inline-flex items-center justify-center gap-2" onClick={onHome}><Home size={16} /> Home</button>
-                        </>)}
-                    </motion.div>
+                            <div className="mt-1 text-sm text-white/60">Score {ui.score ?? 0}</div>
+                            <button type="button" className="btn-primary w-full mt-3 min-h-[46px]" style={{ background: ACCENT_BG }} onClick={onResume}><Play size={18} /> Resume</button>
+                            <button type="button" className="w-full mt-2 min-h-[44px] rounded-2xl bg-white/10 border border-white/15 font-bold text-white/85 inline-flex items-center justify-center gap-2" onClick={onHome}><Home size={16} /> Home</button>
+                        </Card>
+                    )}
+                    {!help && ui.phase === 'over' && (
+                        <Card>
+                            <div className="text-[11px] font-black tracking-[0.35em] text-cyan-200/80">{ui.newBest ? 'NEW BEST' : 'MISSION OVER'}</div>
+                            <motion.div initial={{ scale: 0.4 }} animate={{ scale: 1 }} transition={{ ...SPRING, delay: 0.08 }}
+                                className="mt-0.5 font-display font-black text-5xl text-white drop-shadow-[0_4px_0_rgba(0,0,0,0.25)]">{ui.score}</motion.div>
+                            <div className="mt-1.5 flex items-center justify-center gap-1.5 text-sm font-bold text-amber-200">
+                                <Crown size={16} className="fill-amber-300 text-amber-400" /> Best {ui.best}
+                            </div>
+                            {ui.newBest && <div className="mt-1.5 inline-flex rounded-full bg-amber-400/20 border border-amber-300/40 px-3 py-0.5 text-[11px] font-extrabold text-amber-200">New personal best!</div>}
+                            <div className="mt-1.5 text-[12px] text-white/60">Level {ui.level ?? 1} · best chain ×{ui.chain ?? 0}{ui.bosses ? ` · ${ui.bosses} boss${ui.bosses > 1 ? 'es' : ''}` : ''}</div>
+                            <div className="mt-3 flex gap-2">
+                                <button type="button" onClick={onHome} className="flex-1 min-h-[46px] rounded-2xl font-bold bg-white/10 border border-white/15 inline-flex items-center justify-center gap-1.5"><Home size={16} /> Home</button>
+                                <button type="button" onClick={onStart} className="flex-[1.5] min-h-[46px] rounded-2xl font-display text-lg font-black text-[#1a1033] bg-gradient-to-b from-yellow-200 to-amber-400 shadow-[0_4px_0_#b45309] inline-flex items-center justify-center gap-1.5"><RotateCcw size={18} /> Play again</button>
+                            </div>
+                        </Card>
+                    )}
                 </motion.div>
             )}
         </AnimatePresence>
@@ -762,15 +1067,20 @@ export default function SpaceRaid() {
     const areaRef = useRef(null);
     const canvasRef = useRef(null);
     const gameRef = useRef(null);
+    const dragRef = useRef(null);
     const [size, setSize] = useState(() => fitSize(window.innerWidth - 28, window.innerHeight - 260));
     const [ui, setUi] = useState(() => ({ phase: 'title', score: 0, best: loadBest(), newBest: false, missiles: 2 }));
+    const [help, setHelp] = useState(() => !loadSeen());
+    const helpRef = useRef(help);
+    useEffect(() => { helpRef.current = help; }, [help]);
 
     useEffect(() => {
         const el = areaRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return undefined;
         const ro = new ResizeObserver(([entry]) => {
             const r = entry.contentRect;
-            setSize(fitSize(r.width - 4, r.height - 4));
+            const next = fitSize(r.width - 4, r.height - 4);
+            setSize((s) => (s.w === next.w && s.h === next.h && s.dpr === next.dpr ? s : next));
         });
         ro.observe(el);
         return () => ro.disconnect();
@@ -786,6 +1096,7 @@ export default function SpaceRaid() {
         cv.height = Math.round(size.h * size.dpr);
         const ctx = cv.getContext('2d');
         const scale = cv.width / W;
+        g.build(scale);
         let raf = 0;
         let last = performance.now();
         const frame = (now) => {
@@ -805,13 +1116,13 @@ export default function SpaceRaid() {
     useEffect(() => {
         const map = {
             ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
-            Space: 'fire', KeyJ: 'fire', KeyX: 'missile', KeyM: 'missile', KeyK: 'missile', Enter: 'start', KeyP: 'pause', Escape: 'pause',
+            Space: 'missile', KeyX: 'missile', KeyM: 'missile', KeyK: 'missile', Enter: 'start', KeyP: 'pause', Escape: 'pause',
         };
         const kd = (e) => {
             const k = map[e.code];
             if (!k) return;
             e.preventDefault();
-            if (e.repeat) return;
+            if (e.repeat || helpRef.current) return;
             const g = gameRef.current;
             if (!g) return;
             if (e.code === 'Space' && g.state !== 'play') g.key('start', true);
@@ -825,47 +1136,76 @@ export default function SpaceRaid() {
         return () => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); window.removeEventListener('blur', blur); };
     }, []);
 
+    // drag anywhere on the play field to steer (relative, 1:1 with the finger)
+    const onCanvasPointer = (e) => {
+        const g = gameRef.current;
+        if (!g) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        const k = W / r.width;
+        if (e.type === 'pointerdown') {
+            if (dragRef.current) return;
+            try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+            dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        } else if (e.type === 'pointermove') {
+            const d = dragRef.current;
+            if (!d || d.id !== e.pointerId) return;
+            g.drag((e.clientX - d.x) * k * 1.15, (e.clientY - d.y) * k * 1.15);
+            d.x = e.clientX; d.y = e.clientY;
+        } else if (dragRef.current?.id === e.pointerId) dragRef.current = null;
+    };
+
     const goHome = () => navigate('/');
+    const pause = () => gameRef.current?.pause();
+    const openHelp = () => { pause(); setHelp(true); };
+    const helpDone = () => {
+        saveSeen();
+        setHelp(false);
+        const g = gameRef.current;
+        if (g && (g.state === 'title' || g.state === 'over')) g.start();
+    };
 
     return (
         <div className="h-[100dvh] w-full overflow-hidden flex flex-col select-none text-white bg-[radial-gradient(ellipse_at_top,#23307a_0%,#0c1236_50%,#04060f_100%)]">
-            <header className="flex items-center gap-3 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2 shrink-0">
-                <button type="button" onClick={goHome} aria-label="Back" className="p-2.5 rounded-xl bg-white/10 border border-white/15 active:scale-95 transition-transform">
+            <header className="flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2 shrink-0">
+                <button type="button" onClick={goHome} aria-label="Back" className="h-11 w-11 grid place-items-center rounded-xl bg-white/10 border border-white/15 active:scale-95 transition-transform">
                     <ArrowLeft size={20} />
                 </button>
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-0 pl-1">
                     <div className="font-display font-extrabold text-lg leading-tight">Space Raid</div>
-                    <div className="text-[11px] font-semibold text-white/50 flex items-center gap-1"><Trophy size={11} /> Best {ui.best}</div>
+                    <div className="text-[11px] font-semibold text-white/55 flex items-center gap-1"><Crown size={11} className="fill-amber-300 text-amber-400" /> Best {ui.best}</div>
                 </div>
-                {ui.phase === 'play' && (
-                    <button type="button" onClick={() => gameRef.current?.pause()} aria-label="Pause" className="p-2.5 rounded-xl bg-white/10 border border-white/15 active:scale-95 transition-transform">
+                <button type="button" onClick={openHelp} aria-label="How to play" className="h-11 w-11 grid place-items-center rounded-xl bg-white/10 border border-white/15 active:scale-95 transition-transform">
+                    <HelpCircle size={20} />
+                </button>
+                {ui.phase === 'play' && !help && (
+                    <button type="button" onClick={pause} aria-label="Pause" className="h-11 w-11 grid place-items-center rounded-xl bg-white/10 border border-white/15 active:scale-95 transition-transform">
                         <Pause size={20} />
                     </button>
                 )}
             </header>
 
             <div ref={areaRef} className="flex-1 min-h-0 flex items-center justify-center px-3">
-                <div className="relative rounded-[22px] p-[2px] bg-gradient-to-b from-cyan-300/50 via-indigo-400/25 to-fuchsia-400/30 shadow-[0_20px_50px_rgba(0,0,0,0.55)]">
+                <div className="relative rounded-[22px] p-[2px] bg-gradient-to-b from-cyan-300/60 via-indigo-400/25 to-fuchsia-400/35 shadow-[0_20px_50px_rgba(0,0,0,0.55),0_0_40px_rgba(80,120,255,0.15)]">
                     <div className="relative overflow-hidden rounded-[20px]" style={{ width: size.w, height: size.h }}>
-                        <canvas ref={canvasRef} className="block" style={{ width: size.w, height: size.h, touchAction: 'none' }} />
-                        <Overlay ui={ui} onStart={() => gameRef.current?.start()} onResume={() => gameRef.current?.resume()} onHome={goHome} />
+                        <canvas ref={canvasRef} className="block" style={{ width: size.w, height: size.h, touchAction: 'none' }}
+                            onPointerDown={onCanvasPointer} onPointerMove={onCanvasPointer} onPointerUp={onCanvasPointer} onPointerCancel={onCanvasPointer} />
+                        <Overlay ui={ui} help={help} onStart={() => gameRef.current?.start()} onResume={() => gameRef.current?.resume()} onHome={goHome} onHelpDone={helpDone} />
                     </div>
                 </div>
             </div>
 
             <div className="shrink-0 flex items-center justify-between gap-3 px-4 pt-3 pb-[max(env(safe-area-inset-bottom),12px)]">
                 <Joystick gameRef={gameRef} />
-                <div className="flex items-center gap-3">
+                <div className="flex flex-col items-center gap-1">
                     <HoldButton gameRef={gameRef} action="missile" label="Fire missile"
-                        className="relative h-[62px] w-[62px] rounded-full flex flex-col items-center justify-center bg-[radial-gradient(circle_at_35%_30%,#ffd8b0,#ff8a3d_50%,#b2400f)] border border-orange-200/60 shadow-[0_8px_18px_rgba(0,0,0,0.4),inset_0_-3px_6px_rgba(0,0,0,0.25)] active:scale-95 transition-transform">
-                        <Rocket size={22} />
-                        <span className="absolute -top-1 -right-1 min-w-[22px] h-[22px] rounded-full bg-[#140a2e] border border-orange-300/70 text-[11px] font-extrabold flex items-center justify-center">{ui.missiles}</span>
+                        className={`relative h-[96px] w-[96px] rounded-full flex flex-col items-center justify-center font-display font-extrabold text-[12px] border shadow-[0_10px_24px_rgba(0,0,0,0.45),inset_0_-4px_8px_rgba(0,0,0,0.25)] active:scale-95 transition-transform ${ui.missiles > 0
+                            ? 'bg-[radial-gradient(circle_at_35%_30%,#ffe1c2,#ff8a3d_50%,#b2400f)] border-orange-200/60 shadow-[0_0_22px_rgba(255,140,60,0.35)]'
+                            : 'bg-[radial-gradient(circle_at_35%_30%,#8a8fa3,#4b5064_60%,#2a2d3a)] border-white/20 text-white/60'}`}>
+                        <Rocket size={30} />
+                        MISSILE
+                        <span className="absolute -top-1 -right-1 min-w-[26px] h-[26px] rounded-full bg-[#140a2e] border border-orange-300/70 text-[12px] font-extrabold flex items-center justify-center">{ui.missiles}</span>
                     </HoldButton>
-                    <HoldButton gameRef={gameRef} action="fire" label="Fire"
-                        className="h-[92px] w-[92px] rounded-full flex flex-col items-center justify-center font-display font-extrabold text-sm bg-[radial-gradient(circle_at_35%_30%,#e9fdff,#3dd9ff_45%,#2346d8)] border border-cyan-100/60 shadow-[0_10px_24px_rgba(0,0,0,0.45),0_0_22px_rgba(61,217,255,0.35),inset_0_-4px_8px_rgba(0,0,0,0.25)] active:scale-95 transition-transform">
-                        <Crosshair size={28} />
-                        FIRE
-                    </HoldButton>
+                    <div className="text-[11px] text-white/45 font-semibold">Auto-fire on</div>
                 </div>
             </div>
         </div>
