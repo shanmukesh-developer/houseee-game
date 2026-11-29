@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, X, Copy, Check, Bot, Play, UserPlus, WifiOff, Crown, Wand2, BookOpen } from 'lucide-react';
+import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, X, Copy, Check, Bot, Play, UserPlus, WifiOff, Crown, Wand2, BookOpen, Mic, MicOff, Share2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../../utils/audio';
 import { reportGame } from '../../utils/rewards';
@@ -10,6 +10,20 @@ import {
 } from './common';
 import { useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, clamp } from './stage';
 import { IndianRules } from './IndianTable';
+import { useVoiceRelay } from './voice';
+
+// the table you're seated at survives the app being closed: Home offers 'Rejoin'
+export const ACTIVE_TABLE_KEY = 'sv_rummy_table';
+const rememberTable = (code) => { try { localStorage.setItem(ACTIVE_TABLE_KEY, JSON.stringify({ code, at: Date.now() })); } catch { /* ignore */ } };
+const forgetTable = () => { try { localStorage.removeItem(ACTIVE_TABLE_KEY); } catch { /* ignore */ } };
+
+// invite a friend anywhere: native share sheet when available, otherwise WhatsApp
+function shareInvite(code, host) {
+    const text = `${host ? `${host} invited you to` : 'Join'} a Rummy table on SV Game Zone! 🃏\n\nOpen the app → Join a room → enter code: ${code}`;
+    if (navigator.share) { navigator.share({ title: 'SV Game Zone Rummy', text }).catch(() => {}); return; }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+}
+
 
 // ── 13-card rummy with friends (server-authoritative; this only renders + sends intents) ──
 const quiet = { haptic: false, shakeScreen: false };
@@ -66,6 +80,8 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     const [banner, setBanner] = useState(null);
     const [copied, setCopied] = useState(false);
     const [smartNext, setSmartNext] = useState(true);
+    const voiceErr = useRef(null);
+    const voice = useVoiceRelay(socket, roomCode, myId, (m) => voiceErr.current?.(m));
     const { flights, fly, clearFlights } = useFlights();
     const { fx, burst } = useFx();
     const [handEl, setHandEl] = useState(null);
@@ -201,6 +217,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             }
         }
     };
+    useEffect(() => { voiceErr.current = showToast; });
     const onStateRef = useRef(onState);
     useEffect(() => { onStateRef.current = onState; });
 
@@ -208,8 +225,8 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         if (!socket || !roomCode || !myId) return undefined;
         const st = (vv) => onStateRef.current(vv);
         const er = (m) => { playSound('error', quiet); showToast(String(m)); };
-        const gone = () => exitRef.current.onLeaveLobby();
-        const hello = () => socket.emit('rummyHello', { roomCode, userId: myId });
+        const gone = () => { forgetTable(); exitRef.current.onLeaveLobby(); };
+        const hello = () => { rememberTable(roomCode); socket.emit('rummyHello', { roomCode, userId: myId }); };
         socket.on('rummyState', st);
         socket.on('rummyError', er);
         socket.on('rummyGone', gone);
@@ -280,6 +297,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         send('rummyDeclare', { finishId: fid, groups: gs });
     };
     const leave = (home) => {
+        forgetTable();
         send('rummyLeave');
         if (home) exitRef.current.onLeaveHome(); else exitRef.current.onLeaveLobby();
     };
@@ -362,6 +380,15 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         </button>
     );
 
+    const micBtn = (
+        <button onClick={voice.toggleMic} data-fx="off" aria-label={voice.micOn ? 'Mute microphone' : 'Turn on microphone'}
+            className={`relative h-[30px] px-2.5 rounded-full border flex items-center gap-1 text-[11px] font-black ${voice.micOn ? 'bg-emerald-500/90 border-emerald-200 text-emerald-950' : 'bg-black/40 border-white/20 text-white/85'}`}>
+            {voice.micOn ? <Mic size={14} /> : <MicOff size={14} />} {voice.micOn ? (voice.talking[myId] ? 'Talking' : 'Mic on') : 'Voice'}
+            {voice.micOn && voice.talking[myId] && <span className="absolute -inset-0.5 rounded-full border-2 border-emerald-300 animate-ping" />}
+        </button>
+    );
+    const talkRing = (id) => (voice.talking[id] ? { boxShadow: '0 0 0 3px #34d399, 0 0 16px 4px rgba(52,211,153,0.65)' } : undefined);
+
     if (v.phase === 'lobby') {
         const seatsLeft = v.maxSeats - v.seats.length;
         return (
@@ -374,7 +401,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                     </div>
                     <div className="text-right">
                         <div className="text-[9px] font-black tracking-[0.25em] text-amber-200/70 mb-0.5">ROOM CODE · TAP TO COPY</div>
-                        {codePill}
+                        <div className="flex items-center gap-1.5 justify-end">{micBtn}{codePill}</div>
                     </div>
                 </div>
                 <div className="flex-1 min-h-0 grid place-items-center">
@@ -395,7 +422,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                                     {s.bot && isHost && (
                                         <button onClick={() => send('rummyRemoveBot', { botId: s.id })} aria-label="Remove bot" className="absolute top-1 right-1 w-7 h-7 rounded-full grid place-items-center bg-black/45"><X size={14} /></button>
                                     )}
-                                    <Avatar p={face(s)} size={Math.min(52, H * 0.15)} dim={!s.connected} />
+                                    <span className="rounded-full transition-shadow" style={talkRing(s.id)}><Avatar p={face(s)} size={Math.min(52, H * 0.15)} dim={!s.connected} /></span>
                                     <div className="text-[12px] font-bold truncate max-w-full">{s.id === myId ? 'You' : s.name}</div>
                                     <div className="text-[10px] font-semibold text-emerald-200/70">{s.bot ? 'Bot' : s.connected ? 'Ready' : 'Offline'}</div>
                                 </motion.div>
@@ -405,9 +432,10 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                 </div>
                 <div className="flex items-center gap-2.5">
                     <div className="flex-1 text-[12px] text-emerald-50/75 font-semibold">
-                        {isHost ? (v.seats.length < 2 ? 'Share the code — friends join from "Join a friend\'s room", or add a bot.' : `${v.seats.length} players at the table${seatsLeft ? ` · ${seatsLeft} seat${seatsLeft > 1 ? 's' : ''} free` : ''}`)
+                        {isHost ? (v.seats.length < 2 ? 'Tap Invite friend to send the code on WhatsApp — or add a bot.' : `${v.seats.length} players at the table${seatsLeft ? ` · ${seatsLeft} seat${seatsLeft > 1 ? 's' : ''} free` : ''}`)
                             : `Waiting for ${nameOf(v, v.hostId)} to start…`}
                     </div>
+                    <button onClick={() => shareInvite(roomCode, user?.name)} className="h-[44px] px-3.5 rounded-xl bg-gradient-to-b from-[#3ee07a] to-[#16a34a] text-white text-[13px] font-black flex items-center gap-1.5 shadow-[0_3px_0_#0f5f2c]"><Share2 size={16} /> Invite friend</button>
                     <button onClick={() => setModal({ type: 'rules' })} className="h-[44px] px-3 rounded-xl bg-black/30 border border-white/15 text-[12px] font-bold flex items-center gap-1.5"><BookOpen size={15} /> Rules</button>
                     {isHost && (
                         <>
@@ -466,7 +494,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             <div key={s.id} className="flex flex-col items-center w-[66px] shrink-0">
                 <div ref={(el) => { seatRefs.current[s.id] = el; }} className={`relative grid place-items-center rounded-full ${active ? 'rummy-breathe' : ''}`} style={{ width: A + 10, height: A + 10 }}>
                     {active && <TimerRing key={`${v.turn}-${v.event?.seq}`} secs={v.turnSecs} size={A + 10} offset={otherElapsed} />}
-                    <Avatar p={face(s)} size={A} dim={out || !s.connected} />
+                    <span className="rounded-full transition-shadow" style={talkRing(s.id)}><Avatar p={face(s)} size={A} dim={out || !s.connected} /></span>
                     <span className="absolute -bottom-1 -right-2 flex items-center">
                         <span className="relative"><CardBack w={17} /><span className="absolute inset-0 grid place-items-center text-[10px] font-black drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">{s.count}</span></span>
                     </span>
@@ -491,7 +519,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                 <button onClick={() => (v.phase === 'play' && !meOut ? setModal({ type: 'leave' }) : leave(false))} className="p-2.5 rounded-xl bg-black/30 border border-white/15 shrink-0" aria-label="Leave"><ArrowLeft size={20} /></button>
                 <div className="flex-1 min-w-0 flex justify-center gap-1.5">{opps.map(seat)}</div>
                 <div className="shrink-0 flex flex-col items-end gap-1">
-                    {codePill}
+                    <div className="flex items-center gap-1.5">{micBtn}{codePill}</div>
                     {v.bounty && <BountyPill card={{ id: 'bounty', r: v.bounty.r, s: v.bounty.s }} bonus={30} wr={wr} />}
                 </div>
             </div>

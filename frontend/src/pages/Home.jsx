@@ -55,7 +55,8 @@ function GameCard({ g, onOpen, i }) {
             <span className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/60 flex items-center gap-1">
                 <Users size={10} /> {g.players}
             </span>
-            {g.solo && <span className="absolute top-2 right-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-white/90 text-slate-900">Solo</span>}
+            {g.friends ? <span className="absolute top-2 right-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-emerald-400 text-emerald-950">Online</span>
+                : g.solo && <span className="absolute top-2 right-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-white/90 text-slate-900">Solo</span>}
             <div className="absolute bottom-0 inset-x-0 p-3">
                 <div className="font-display font-extrabold text-[17px] leading-tight drop-shadow">{g.title}</div>
                 <div className="text-[11px] text-white/75 truncate">{g.subtitle}</div>
@@ -66,7 +67,14 @@ function GameCard({ g, onOpen, i }) {
 
 export default function Home() {
     useEffect(() => () => { firstVisit = false; }, []);
-    const { user, setUser, socket, roomCode, gameType } = useContext(AppContext);
+    const { user, setUser, socket, roomCode, gameType, setRoomCode, setGameType } = useContext(AppContext);
+    // a Rummy table you were seated at (app closed / phone locked) — offer to jump back in
+    const [rejoin, setRejoin] = useState(() => {
+        try {
+            const t = JSON.parse(localStorage.getItem('sv_rummy_table') || 'null');
+            return t && t.code && Date.now() - t.at < 2 * 60 * 60 * 1000 ? t : null;
+        } catch { return null; }
+    });
     const [nameInput, setNameInput] = useState(user?.name || '');
     const [avatar, setAvatar] = useState(user?.avatar || AVATARS[0]);
     const [joinCode, setJoinCode] = useState('');
@@ -199,6 +207,17 @@ export default function Home() {
             </header>
 
             <main className="max-w-3xl mx-auto space-y-6">
+                {rejoin && user && !roomCode && (
+                    <div className="mx-4 flex items-center gap-3 rounded-2xl border border-emerald-300/40 bg-gradient-to-r from-emerald-500/20 to-emerald-400/5 px-4 py-3">
+                        <span className="text-2xl">🃏</span>
+                        <div className="flex-1 min-w-0">
+                            <div className="text-[14px] font-black">Your Rummy table is waiting</div>
+                            <div className="text-[12px] text-emerald-100/75">Room {rejoin.code} · tap to jump back in</div>
+                        </div>
+                        <button onClick={() => { setRoomCode(rejoin.code); setGameType('rummy'); setRejoin(null); }} className="h-11 px-4 rounded-xl font-black text-emerald-950 bg-gradient-to-b from-emerald-200 to-emerald-400">Rejoin</button>
+                        <button onClick={() => { try { localStorage.removeItem('sv_rummy_table'); } catch { /* ignore */ } setRejoin(null); }} aria-label="Dismiss" className="w-9 h-9 rounded-lg grid place-items-center text-white/60">✕</button>
+                    </div>
+                )}
                 {!connected && (
                     <div className="mx-4 rounded-2xl border border-amber-400/30 bg-amber-400/10 text-amber-200 text-xs px-4 py-2.5">
                         Waking the game server… multiplayer is ready in under a minute. Solo games work right now.

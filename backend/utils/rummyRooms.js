@@ -384,6 +384,21 @@ module.exports = function createRummy({ io, DB, recordWin }) {
       startRound(t);
     });
 
+    // Voice relay: friends on different mobile networks can't always connect peer-to-peer,
+    // so ~100 ms μ-law audio frames go through the server to the rest of the table.
+    // Only seated players may talk; frames are size-capped and rate-limited; volatile = drop if a
+    // listener is behind (late audio is worse than lost audio).
+    let voiceWindow = 0, voiceCount = 0;
+    socket.on('rummyVoice', ({ roomCode, userId, data }) => {
+      const x = ok(roomCode, userId);
+      if (!x || x.s.socketId !== socket.id || !socket.rooms.has(roomCode)) return;
+      if (!data || !(data.byteLength > 0) || data.byteLength > 4000) return;
+      const now = Date.now();
+      if (now - voiceWindow > 1000) { voiceWindow = now; voiceCount = 0; }
+      if (++voiceCount > 20) return;
+      socket.to(roomCode).volatile.emit('rummyVoice', { userId, data });
+    });
+
     socket.on('rummyLeave', ({ roomCode, userId }) => {
       const t = getTable(roomCode);
       const room = DB.rooms[roomCode];
