@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Lock, RotateCcw, Star, Map as MapIcon, Check, Play } from 'lucide-react';
+import { ArrowLeft, Lock, RotateCcw, Star, Map as MapIcon, Check, Play, CircleHelp } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { playSound } from '../utils/audio';
+import { playSound, shake } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
+import { comboSound, burst, popText, nearMiss } from '../utils/rush';
+
+const SPECIAL_NAMES = { h: 'Striped!', v: 'Striped!', wrap: 'Wrapped!', bomb: 'RAINBOW!', flutter: 'Flutter!' };
+const SWEET_COLORS = ['#ff2d55', '#ff8c1a', '#ffd21f', '#1fcf5e', '#2f7bff', '#b04dff', '#fff'];
 
 // ── Sweet Match v2: level map, goal levels, specials + combos (solo, offline) ──
 const N = 8;
@@ -406,6 +410,24 @@ export default function SweetMatch() {
     const drag = useRef(null);
     const idle = useRef(null);
     const fxId = useRef(1);
+    const [howOpen, setHowOpen] = useState(() => { try { return !localStorage.getItem('sv_seen_sweetmatch'); } catch { return false; } });
+    const closeHow = () => { setHowOpen(false); try { localStorage.setItem('sv_seen_sweetmatch', '1'); } catch { /* ignore */ } };
+
+    // how much of the goal is still left, read from refs (always current)
+    const leftNow = () => {
+        const s = specRef.current;
+        if (s.kind === 'collect') return Math.max(0, s.count - collectedRef.current);
+        if (s.kind === 'frost') return frostRef.current.reduce((a, row) => a + row.reduce((x, y) => x + y, 0), 0);
+        return Math.max(0, s.stars[0] - scoreRef.current);
+    };
+    const boardTop = () => {
+        const b = boardRef.current?.getBoundingClientRect();
+        return b ? b.top + 36 : window.innerHeight * 0.3;
+    };
+    const centerOf = (el) => {
+        const r = el?.getBoundingClientRect();
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: 80 };
+    };
 
     useEffect(() => {
         const fit = () => setSize(Math.floor(Math.min((window.innerWidth - 28) / N, (window.innerHeight - 300) / N, 56)));
@@ -515,6 +537,8 @@ export default function SweetMatch() {
             // score, goal, frosting
             const s = specRef.current;
             const pts = toClear.size * CANDY_PTS * cascade + specials.length * 120 + effects.length * 60;
+            const scoreBefore = scoreRef.current;
+            const leftBefore = leftNow();
             setScore(x => x + pts);
             let got = 0;
             const f = frostRef.current.map(row => row.slice());
@@ -547,8 +571,44 @@ export default function SweetMatch() {
             if (effects.some(e => e.kind === 'blast' && e.rainbow)) playSound('explode', { shakeScreen: false });
             else if (effects.some(e => e.kind === 'blast')) playSound('hit', { shakeScreen: true });
             else if (effects.some(e => e.kind === 'beam')) playSound('shoot', { haptic: true, shakeScreen: false });
-            playSound(cascade >= 3 || toClear.size >= 9 ? 'combo' : cascade === 2 ? 'clear' : 'mark', { shakeScreen: false, haptic: cascade >= 2 });
+            // rush: every link in a chain climbs in pitch and bursts bigger
+            comboSound(cascade + (toClear.size >= 9 ? 1 : 0), { base: 587.33 });
+            if (cascade >= 3 || toClear.size >= 12) playSound('combo', { shakeScreen: false, haptic: true });
+            const mid = cellCenter(mr, mc);
+            burst(mid.x, mid.y, { count: Math.min(40, 8 + toClear.size + cascade * 4), spread: 60 + cascade * 18 + Math.min(80, toClear.size * 3), colors: SWEET_COLORS });
+            if (cascade >= 2) popText(`Chain ×${cascade}`, { y: boardTop(), size: Math.min(50, 24 + cascade * 5), tone: cascade >= 4 ? 'gold' : 'pink', duration: 0.9 });
+            if (cascade >= 4) shake('soft');
             if (CHEERS[Math.min(cascade + (toClear.size >= 12 ? 1 : 0), 5)]) say(CHEERS[Math.min(cascade + (toClear.size >= 12 ? 1 : 0), 5)]);
+            // a special was made: give it its own little moment
+            if (specials.length) {
+                const sp0 = specials[0];
+                const at = cellCenter(sp0.at[0], sp0.at[1]);
+                burst(at.x, at.y, { count: 14, spread: 50, colors: [CANDY[sp0.t]?.base || '#fff', '#fff', '#fde047'], shape: 'dot' });
+                popText(SPECIAL_NAMES[sp0.sp] || 'Special!', { x: Math.min(window.innerWidth - 70, Math.max(70, at.x)), y: at.y - 26, size: sp0.sp === 'bomb' ? 30 : 22, tone: sp0.sp === 'bomb' ? 'gold' : 'cyan', duration: 0.8 });
+            }
+            // stars earned mid-level
+            s.stars.forEach((sv, i) => {
+                if (scoreBefore < sv && scoreRef.current >= sv) {
+                    const st = centerOf(document.getElementById(`sm-star-${i}`));
+                    setTimeout(() => {
+                        burst(st.x, st.y, { count: 18 + i * 6, spread: 70, colors: ['#fde047', '#fbbf24', '#fff'] });
+                        comboSound(7 + i * 2, { base: 659.25 });
+                        popText(`${'★'.repeat(i + 1)}`, { x: st.x < 70 ? 70 : st.x > window.innerWidth - 70 ? window.innerWidth - 70 : st.x, y: st.y + 44, size: 30, tone: 'gold', duration: 0.9 });
+                    }, 250);
+                }
+            });
+            // goal build-up and payoff
+            const leftAfter = leftNow();
+            if (leftBefore > 0 && leftAfter === 0) {
+                setTimeout(() => {
+                    const gc = centerOf(goalRef.current);
+                    burst(gc.x, gc.y, { count: 30, spread: 110, colors: ['#4ade80', '#fde047', '#fff', '#f472b6'] });
+                    comboSound(9, { base: 659.25 });
+                    popText('GOAL DONE!', { y: boardTop() + 60, size: 44, tone: 'green', duration: 1.2 });
+                }, 300);
+            } else if (leftBefore > 3 && leftAfter > 0 && leftAfter <= 3 && s.kind !== 'score') {
+                popText(`${leftAfter} MORE!`, { y: boardTop() + 50, size: 34, tone: 'cyan', duration: 0.9 });
+            }
 
             setClearing(new Set([...toClear].map(k => { const [r, c] = unkey(k); return g[r][c]?.id; })));
             await wait(220);
@@ -676,8 +736,15 @@ export default function SweetMatch() {
             setResult({ win: true, stars: st });
             reportGame('win', { bonus: st * 20 });
             playSound('win');
+            [0.25, 0.5, 0.75].forEach((fx, i) => setTimeout(() => burst(window.innerWidth * fx, window.innerHeight * 0.3, { count: 32, spread: 150, colors: SWEET_COLORS }), i * 160));
         } else if (movesRef.current <= 0) {
-            setResult({ win: false, stars: 0 });
+            const s = specRef.current;
+            const left = leftNow();
+            const close = s.kind === 'collect' ? left <= Math.max(2, Math.ceil(s.count * 0.2))
+                : s.kind === 'frost' ? left <= 3 : left <= s.stars[0] * 0.15;
+            setResult({ win: false, stars: 0, close });
+            reportGame('lose');
+            if (close) nearMiss(window.innerWidth / 2, window.innerHeight * 0.3);
             playSound('lose');
         }
     };
@@ -711,6 +778,11 @@ export default function SweetMatch() {
             await wait(120);
         }
         const ng = await resolve(g, [a, b], forced);
+        // last-moves tension
+        if (!goalDone()) {
+            if (movesRef.current === 5) popText('5 moves left!', { y: boardTop() + 40, size: 28, tone: 'pink', duration: 1 });
+            else if (movesRef.current === 1) { popText('LAST MOVE!', { y: boardTop() + 40, size: 38, tone: 'red', duration: 1.1 }); playSound('tick', { shakeScreen: false }); }
+        }
         await endIfOver(ng);
         setBusy(false);
     };
@@ -754,8 +826,11 @@ export default function SweetMatch() {
             {/* HUD */}
             <header className="px-3 pt-[max(env(safe-area-inset-top),10px)]">
                 <div className="flex items-stretch gap-2">
-                    <button onClick={() => setScreen('map')} className="px-2.5 rounded-2xl bg-black/25 border border-white/20 grid place-items-center" aria-label="Level map"><MapIcon size={20} /></button>
-                    <div className="text-center px-3 py-1 rounded-2xl bg-black/25 border border-white/20 min-w-[66px]">
+                    <div className="flex flex-col gap-1">
+                        <button onClick={() => setScreen('map')} className="flex-1 px-2.5 rounded-xl bg-black/25 border border-white/20 grid place-items-center" aria-label="Level map"><MapIcon size={18} /></button>
+                        <button onClick={() => setHowOpen(true)} className="flex-1 px-2.5 rounded-xl bg-black/25 border border-white/20 grid place-items-center" aria-label="How to play"><CircleHelp size={18} /></button>
+                    </div>
+                    <div className={`text-center px-3 py-1 rounded-2xl border min-w-[66px] ${moves <= 3 && !goalMet && !result ? 'sm-pulse bg-rose-500/30 border-yellow-300/70' : 'bg-black/25 border-white/20'}`}>
                         <div className="text-[9px] font-black uppercase tracking-widest text-pink-100/80">Moves</div>
                         <div className={`font-display text-2xl font-black leading-tight ${moves <= 3 ? 'text-yellow-300' : ''}`}>{moves}</div>
                     </div>
@@ -781,7 +856,7 @@ export default function SweetMatch() {
                     <motion.div className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-yellow-200 via-amber-300 to-orange-400 shadow-[0_0_10px_rgba(255,200,80,0.6)]"
                         animate={{ width: `${Math.min(1, score / barMax) * 100}%` }} transition={{ type: 'spring', stiffness: 120, damping: 20 }} />
                     {spec.stars.map((sv, i) => (
-                        <motion.span key={i} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2" style={{ left: `${(sv / barMax) * 100}%` }}
+                        <motion.span key={i} id={`sm-star-${i}`} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2" style={{ left: `${(sv / barMax) * 100}%` }}
                             animate={{ scale: score >= sv ? [1, 1.6, 1.15] : 1 }} transition={{ duration: 0.45 }}>
                             <Star size={20} className={score >= sv ? 'fill-yellow-300 text-amber-600 drop-shadow' : 'fill-[#3a1240] text-white/50'} />
                         </motion.span>
@@ -898,7 +973,12 @@ export default function SweetMatch() {
                     </AnimatePresence>
                 </div>
             </div>
-            <div className="text-center text-[11px] text-pink-100/70 pb-[max(env(safe-area-inset-bottom),12px)] px-6">{goalText(spec)}</div>
+            <style>{`@keyframes sm-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}} .sm-pulse{animation:sm-pulse .8s ease-in-out infinite}`}</style>
+            <div className="flex justify-center pb-[max(env(safe-area-inset-bottom),14px)] px-6">
+                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/30 border border-white/20 text-[13px] font-bold text-pink-50">
+                    <span className="text-[10px] font-black tracking-widest text-pink-200/80">GOAL</span> {goalMet ? 'Done! Keep matching for stars ⭐' : goalText(spec)}
+                </div>
+            </div>
 
             {/* goal flyers */}
             <div className="fixed inset-0 pointer-events-none" style={{ zIndex: 20 }}>
@@ -941,12 +1021,35 @@ export default function SweetMatch() {
                 )}
             </AnimatePresence>
 
+            {/* first-time how-to card */}
+            <AnimatePresence>
+                {howOpen && screen === 'play' && (
+                    <motion.div className="absolute inset-0 grid place-items-center bg-black/55 px-6" style={{ zIndex: 40 }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeHow}>
+                        <motion.div initial={{ scale: 0.85, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }} onClick={e => e.stopPropagation()}
+                            className="w-full max-w-xs rounded-[28px] p-[3px] bg-gradient-to-b from-white via-pink-200 to-pink-400 shadow-2xl">
+                            <div className="rounded-[25px] bg-gradient-to-b from-[#fff4f9] to-[#ffd9ea] text-[#5b0f3e] px-5 pt-5 pb-5">
+                                <div className="text-center font-display text-2xl font-black text-[#e0287a]">How to play</div>
+                                {[['👆', 'Swipe a sweet into its neighbour to line up 3 or more of the same.'],
+                                    ['✨', 'Match 4 or 5 to make special sweets — swap two specials together for a mega combo!'],
+                                    ['🎯', 'Finish the goal before your moves run out. Spare moves become bonus points.']].map(([ic, t]) => (
+                                    <div key={t} className="mt-3 flex items-start gap-3">
+                                        <span className="shrink-0 w-9 h-9 rounded-xl grid place-items-center bg-white border border-pink-200 text-lg">{ic}</span>
+                                        <span className="text-[13px] font-semibold leading-snug pt-0.5">{t}</span>
+                                    </div>
+                                ))}
+                                <button onClick={closeHow} className="mt-5 w-full py-3 rounded-2xl font-display text-xl font-black text-white bg-gradient-to-b from-[#ff6fae] to-[#e0287a] shadow-[0_5px_0_#9c1050]">Play</button>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
             {/* result card */}
             {result && (
                 <div className="absolute inset-0 grid place-items-center bg-black/55 backdrop-blur-sm px-6" style={{ zIndex: 30 }}>
                     <motion.div initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-full max-w-xs rounded-[28px] p-[3px] bg-gradient-to-b from-white via-pink-200 to-pink-400 shadow-2xl">
                         <div className="rounded-[25px] bg-gradient-to-b from-[#fff4f9] to-[#ffd9ea] text-[#5b0f3e] px-5 pt-5 pb-6 text-center">
-                            <div className="font-display text-3xl font-black text-[#e0287a]">{result.win ? 'Level complete!' : 'Out of moves'}</div>
+                            <div className="font-display text-3xl font-black text-[#e0287a]">{result.win ? 'Level complete!' : result.close ? 'SO CLOSE!' : 'Out of moves'}</div>
                             <div className="flex justify-center items-end gap-1 my-4">
                                 {[1, 2, 3].map(i => (
                                     <motion.span key={i} initial={{ scale: 0, rotate: -40 }} animate={{ scale: i <= result.stars ? 1 : 0.85, rotate: 0 }} transition={{ delay: 0.25 + i * 0.28, type: 'spring', stiffness: 300, damping: 12 }}
@@ -957,7 +1060,16 @@ export default function SweetMatch() {
                             </div>
                             <div className="text-sm font-bold text-pink-700/70">Score</div>
                             <div className="font-display text-3xl font-black">{score.toLocaleString('en-IN')}</div>
-                            {!result.win && <div className="mt-1 text-sm font-semibold text-pink-700/80">{goalText(spec)} — {goalLeft} to go</div>}
+                            {!result.win && (
+                                <div className={`mt-2 rounded-xl px-3 py-1.5 text-sm font-bold ${result.close ? 'bg-amber-100 border border-amber-300 text-amber-800' : 'text-pink-700/80'}`}>
+                                    {result.close ? `Only ${spec.kind === 'score' ? goalLeft.toLocaleString('en-IN') + ' points' : goalLeft} left — you nearly had it!` : `${goalText(spec)} — ${goalLeft} to go`}
+                                </div>
+                            )}
+                            {result.win && result.stars < 3 && (
+                                <div className="mt-2 rounded-xl px-3 py-1.5 bg-white/70 border border-pink-200 text-[13px] font-bold text-pink-700">
+                                    🎯 {Math.max(0, spec.stars[result.stars] - score).toLocaleString('en-IN')} more points for {'★'.repeat(result.stars + 1)} — replay to get it
+                                </div>
+                            )}
                             <div className="mt-5 flex gap-2">
                                 <button onClick={() => setScreen('map') || setResult(null)} className="flex-1 py-3 rounded-2xl font-black bg-white border-2 border-pink-300 text-pink-600 flex items-center justify-center gap-1.5"><MapIcon size={18} /> Map</button>
                                 <button onClick={() => (result.win ? openLevel(spec.lv + 1) : startLevel(levelSpec(spec.lv))) || setResult(null)}

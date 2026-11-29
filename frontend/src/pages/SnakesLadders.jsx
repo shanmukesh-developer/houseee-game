@@ -392,7 +392,8 @@ export default function SnakesLadders() {
 
     useEffect(() => {
         const list = timers.current;
-        const fit = () => setBoardPx(Math.floor(Math.max(260, Math.min(window.innerWidth - 24, window.innerHeight - 330, 560))));
+        // edge-to-edge board: as wide as the phone allows, leaving room for header + bottom bar
+        const fit = () => setBoardPx(Math.floor(Math.max(260, Math.min(window.innerWidth - 12, window.innerHeight - 290, 640))));
         fit();
         window.addEventListener('resize', fit);
         return () => { window.removeEventListener('resize', fit); list.forEach(clearTimeout); };
@@ -709,8 +710,9 @@ export default function SnakesLadders() {
                 <button onClick={openHow} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><CircleHelp size={20} /></button>
             </header>
 
-            {/* Board */}
-            <div className="relative rounded-[20px] p-[6px] bg-gradient-to-br from-amber-200 via-orange-500 to-amber-800 shadow-[0_0_36px_-8px_rgba(251,146,60,0.5),0_18px_40px_-10px_rgba(0,0,0,0.85)]" style={{ width: boardPx + 12 }}>
+            {/* Board (centred in all the space between header and bottom bar) */}
+            <div className="flex-1 w-full grid place-items-center">
+            <div className="relative rounded-[14px] p-[3px] bg-gradient-to-br from-amber-200 via-orange-500 to-amber-800 shadow-[0_0_36px_-8px_rgba(251,146,60,0.5),0_18px_40px_-10px_rgba(0,0,0,0.85)]" style={{ width: boardPx + 6 }}>
                 <span className="pointer-events-none absolute inset-[3px] rounded-[17px] border border-white/30" />
                 <div ref={boardRef} className="relative rounded-xl overflow-hidden shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3)]" style={{ width: boardPx, height: boardPx }}>
                     <BoardArt snakes={snakes} ladders={ladders} />
@@ -764,6 +766,7 @@ export default function SnakesLadders() {
                     })}
                 </div>
             </div>
+            </div>
 
             {/* Players */}
             <div className="relative z-20 w-full max-w-xl px-3 pt-9 -mt-6 flex gap-2 overflow-x-auto no-scrollbar">
@@ -808,7 +811,7 @@ export default function SnakesLadders() {
             </div>
 
             {/* Dice area / end card */}
-            <div className="flex-1 w-full max-w-xl px-4 flex flex-col items-center justify-center gap-1 mt-2">
+            <div className="w-full max-w-xl px-4 flex flex-col items-center justify-center gap-1 mt-1 min-h-[150px]">
                 {showEnd ? (
                     <motion.div initial={{ opacity: 0, y: 30, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}
                         className={`relative w-full max-w-sm rounded-[24px] p-[2px] bg-gradient-to-b ${iWon || pass ? 'from-amber-200 via-orange-400 to-emerald-500' : 'from-rose-300 via-fuchsia-500 to-indigo-500'} shadow-[0_18px_40px_-12px_rgba(0,0,0,0.9)]`}>
