@@ -644,6 +644,32 @@ function Scene({ game, id }) {
                 </g>
             );
         }
+        case 'ringsplash': {
+            const ring = (x, y, c, ry, k) => (
+                <g key={k}>
+                    <ellipse cx={x} cy={y + 1} rx="13" ry={ry} fill="none" stroke="#000" strokeOpacity="0.25" strokeWidth="6" />
+                    <ellipse cx={x} cy={y} rx="13" ry={ry} fill="none" stroke={c} strokeWidth="5" />
+                    <ellipse cx={x} cy={y - 1} rx="13" ry={ry} fill="none" stroke="#fff" strokeOpacity="0.5" strokeWidth="1.2" strokeDasharray="10 60" />
+                </g>
+            );
+            return (
+                <g>
+                    <rect x="18" y="12" width="164" height="118" rx="18" fill="#ffb703" />
+                    <rect x="26" y="20" width="148" height="96" rx="12" fill="#1b8fc4" />
+                    <rect x="26" y="20" width="148" height="40" rx="12" fill="#3fd3e8" opacity="0.5" />
+                    <rect x="26" y="102" width="148" height="14" rx="4" fill="#f3d79a" />
+                    {[75, 125].map(x => <g key={x}><rect x={x - 3} y="62" width="6" height="42" rx="3" fill="#ffe27a" /><circle cx={x} cy="62" r="4.5" fill="#fff2b0" /></g>)}
+                    {ring(75, 98, '#ff3d71', 4, 'a')}
+                    {ring(75, 92, '#38b6ff', 4, 'b')}
+                    {ring(125, 98, '#3ddc84', 4, 'c')}
+                    {ring(52, 44, '#b26bff', 9, 'd')}
+                    {ring(150, 56, '#ffb21e', 6, 'e')}
+                    {ring(100, 34, '#ff7a3d', 11, 'f')}
+                    {[[40, 90], [44, 78], [160, 86], [156, 72], [100, 60]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r={2 + (i % 2)} fill="none" stroke="#fff" strokeOpacity="0.8" />)}
+                    <circle cx="44" cy="122" r="6" fill="#e11d48" /><circle cx="156" cy="122" r="6" fill="#2563eb" />
+                </g>
+            );
+        }
         case 'colorpour': {
             const glass = (x, cols, k, tilt = 0, cork = false) => (
                 <g key={k} transform={`translate(${x} 34) rotate(${tilt} 12 40)`}>
