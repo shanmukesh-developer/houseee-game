@@ -977,7 +977,7 @@ export default function SweetMatch() {
                             <motion.div key={banner.id} initial={{ scale: 0.4, opacity: 0, rotate: -6 }} animate={{ scale: 1, opacity: 1, rotate: -3 }} exit={{ opacity: 0, y: -24 }}
                                 transition={{ type: 'spring', stiffness: 380, damping: 18 }}
                                 className="absolute inset-0 grid place-items-center pointer-events-none" style={{ zIndex: 5 }}>
-                                <span className="font-display text-[42px] font-black italic text-transparent bg-clip-text bg-gradient-to-b from-white via-yellow-200 to-pink-300 px-2"
+                                <span className="font-display text-[min(42px,10vw)] leading-tight text-center font-black italic text-transparent bg-clip-text bg-gradient-to-b from-white via-yellow-200 to-pink-300 px-4"
                                     style={{ WebkitTextStroke: '2px rgba(131,24,67,0.75)', filter: 'drop-shadow(0 4px 0 rgba(0,0,0,0.35))' }}>{banner.text}</span>
                             </motion.div>
                         )}

@@ -1006,14 +1006,14 @@ function createMazeEngine(canvas, emit) {
             const sc = bt < 0.25 ? 0.7 + (bt / 0.25) * 0.42 : bt < 0.4 ? 1.12 - ((bt - 0.25) / 0.15) * 0.12 : 1;
             ctx.save(); ctx.translate(cssW / 2, cy - (b.goals || b.stars ? m * 0.7 : 0)); ctx.scale(sc, sc);
             ctx.font = `900 ${Math.round(m * 1.35)}px Outfit, system-ui, sans-serif`;
-            ctx.strokeStyle = 'rgba(5,6,20,0.9)'; ctx.lineWidth = 5; ctx.strokeText(b.text, 0, 0);
-            ctx.fillStyle = b.text === 'LAST LIFE' ? '#ff9db0' : '#fff4c2'; ctx.fillText(b.text, 0, 0);
+            ctx.strokeStyle = 'rgba(5,6,20,0.9)'; ctx.lineWidth = 5; ctx.strokeText(b.text, 0, 0, (cssW - 24) / sc);
+            ctx.fillStyle = b.text === 'LAST LIFE' ? '#ff9db0' : '#fff4c2'; ctx.fillText(b.text, 0, 0, (cssW - 24) / sc);
             ctx.restore();
-            if (b.sub) { ctx.font = `800 ${Math.max(11, Math.round(m * 0.68))}px Outfit, system-ui, sans-serif`; ctx.fillStyle = g.maze.theme.core; ctx.fillText(b.sub, cssW / 2, cy + m * 0.35); }
+            if (b.sub) { ctx.font = `800 ${Math.max(11, Math.round(m * 0.68))}px Outfit, system-ui, sans-serif`; ctx.fillStyle = g.maze.theme.core; ctx.fillText(b.sub, cssW / 2, cy + m * 0.35, cssW - 24); }
             if (b.goals) {
                 ctx.font = `700 ${Math.max(11, Math.round(m * 0.6))}px Outfit, system-ui, sans-serif`;
                 ctx.fillStyle = '#ffd86b';
-                ctx.fillText('★ clear   ★ no miss   ★ 4 ghosts', cssW / 2, cy + m * 1.35);
+                ctx.fillText('★ clear   ★ no miss   ★ 4 ghosts', cssW / 2, cy + m * 1.35, cssW - 24);
             }
             if (b.stars) drawStars(cssW / 2, cy + m * 1.75, b.stars, m * 0.62, bt);
             ctx.globalAlpha = 1;

@@ -679,10 +679,10 @@ function draw(ctx, g, view, sprites, time) {
         ctx.globalAlpha = Math.min(1, g.bannerT * 3);
         ctx.font = `900 ${Math.round(12 * S)}px ui-monospace, Menlo, Consolas, monospace`;
         const X = (LW / 2) * S, Y = (LH * 0.55) * S;
-        ctx.strokeStyle = 'rgba(94,242,255,0.3)'; ctx.lineWidth = 6 * S; ctx.strokeText(g.banner, X, Y);
-        ctx.strokeStyle = 'rgba(2,4,10,0.9)'; ctx.lineWidth = 2.2 * S; ctx.strokeText(g.banner, X, Y);
+        ctx.strokeStyle = 'rgba(94,242,255,0.3)'; ctx.lineWidth = 6 * S; ctx.strokeText(g.banner, X, Y, LW * S - 16);
+        ctx.strokeStyle = 'rgba(2,4,10,0.9)'; ctx.lineWidth = 2.2 * S; ctx.strokeText(g.banner, X, Y, LW * S - 16);
         ctx.fillStyle = '#e8fbff';
-        ctx.fillText(g.banner, X, Y);
+        ctx.fillText(g.banner, X, Y, LW * S - 16);
     }
     ctx.globalAlpha = 1;
 }

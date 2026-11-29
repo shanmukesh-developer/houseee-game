@@ -87,6 +87,14 @@ const TONES = {
 };
 export function popText(text, { x = window.innerWidth / 2, y = window.innerHeight * 0.42, size = 46, tone = 'gold', duration = 1.1 } = {}) {
     const L = getLayer();
+    // never cut off at the screen edge: shrink long text to fit, then keep it fully on screen
+    const vw = window.innerWidth;
+    const estW = (s) => String(text).length * s * 0.6 + 12; // bold italic Outfit ≈ 0.6em per char (+stroke)
+    const maxW = vw - 24;
+    if (estW(size) > maxW) size = Math.max(14, Math.floor((maxW - 12) / (String(text).length * 0.6)));
+    const half = Math.min(estW(size), maxW) / 2;
+    x = Math.min(vw - 12 - half, Math.max(12 + half, x));
+    y = Math.min(window.innerHeight - size, Math.max(size, y));
     const el = document.createElement('div');
     el.className = 'rush-txt';
     el.textContent = text;

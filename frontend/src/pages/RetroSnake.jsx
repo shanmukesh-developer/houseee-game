@@ -540,10 +540,10 @@ function createSnakeEngine(canvas, emit) {
             ctx.font = `900 ${Math.round(c * 1.5)}px ui-monospace, Menlo, monospace`;
             const by = g.H * 0.4 - Math.min(1, bt / 300) * c * 0.4;
             ctx.lineJoin = 'round';
-            ctx.strokeStyle = 'rgba(44,240,138,0.25)'; ctx.lineWidth = c * 0.7; ctx.strokeText(g.banner.text, g.W / 2, by);
-            ctx.strokeStyle = 'rgba(0,30,15,0.85)'; ctx.lineWidth = c * 0.25; ctx.strokeText(g.banner.text, g.W / 2, by);
+            ctx.strokeStyle = 'rgba(44,240,138,0.25)'; ctx.lineWidth = c * 0.7; ctx.strokeText(g.banner.text, g.W / 2, by, g.W - 16);
+            ctx.strokeStyle = 'rgba(0,30,15,0.85)'; ctx.lineWidth = c * 0.25; ctx.strokeText(g.banner.text, g.W / 2, by, g.W - 16);
             ctx.fillStyle = NEON.text;
-            ctx.fillText(g.banner.text, g.W / 2, by);
+            ctx.fillText(g.banner.text, g.W / 2, by, g.W - 16);
         }
         ctx.globalAlpha = 1;
     }

@@ -1096,9 +1096,9 @@ class PixelRunGame {
             ctx.fillStyle = 'rgba(15,10,35,0.6)'; ctx.fillRect(0, vh * 0.3 - 18, vw, 32);
             ctx.textAlign = 'center';
             ctx.font = '800 7px Outfit, system-ui, sans-serif'; ctx.fillStyle = '#ffe680';
-            ctx.fillText(`LEVEL ${this.idx + 1} · ${th.name.toUpperCase()}`, vw / 2 + slide, vh * 0.3 - 6);
+            ctx.fillText(`LEVEL ${this.idx + 1} · ${th.name.toUpperCase()}`, vw / 2 + slide, vh * 0.3 - 6, vw - 12);
             ctx.font = '900 12px Outfit, system-ui, sans-serif'; ctx.fillStyle = '#ffffff';
-            ctx.fillText(levelDef(this.idx).title, vw / 2 - slide, vh * 0.3 + 8);
+            ctx.fillText(levelDef(this.idx).title, vw / 2 - slide, vh * 0.3 + 8, vw - 12);
             ctx.globalAlpha = 1;
         }
     }

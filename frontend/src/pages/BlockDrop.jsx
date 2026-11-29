@@ -591,10 +591,10 @@ function createDropEngine(canvas, emit) {
             const by = 20 * c * 0.33 - Math.min(1, bt / 300) * c * 0.3;
             ctx.font = `900 ${Math.round(c * 1.2)}px ui-monospace, Menlo, monospace`;
             ctx.lineJoin = 'round';
-            ctx.strokeStyle = 'rgba(194,92,255,0.35)'; ctx.lineWidth = c * 0.6; ctx.strokeText(g.banner.text, cx, by);
-            ctx.strokeStyle = 'rgba(5,8,24,0.9)'; ctx.lineWidth = c * 0.2; ctx.strokeText(g.banner.text, cx, by);
+            ctx.strokeStyle = 'rgba(194,92,255,0.35)'; ctx.lineWidth = c * 0.6; ctx.strokeText(g.banner.text, cx, by, cx * 2 - 10);
+            ctx.strokeStyle = 'rgba(5,8,24,0.9)'; ctx.lineWidth = c * 0.2; ctx.strokeText(g.banner.text, cx, by, cx * 2 - 10);
             ctx.fillStyle = '#ffffff';
-            ctx.fillText(g.banner.text, cx, by);
+            ctx.fillText(g.banner.text, cx, by, cx * 2 - 10);
             ctx.globalAlpha = 1;
         }
     }

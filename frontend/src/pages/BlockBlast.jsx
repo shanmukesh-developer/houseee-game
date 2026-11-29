@@ -566,7 +566,7 @@ export default function BlockBlast() {
                                 transition={{ type: 'spring', stiffness: 420, damping: 20 }}
                                 className="absolute inset-0 z-50 flex flex-col items-center justify-center pointer-events-none"
                             >
-                                <span className="font-display text-4xl font-black italic tracking-wide text-transparent bg-clip-text bg-gradient-to-b from-white via-yellow-200 to-amber-400"
+                                <span className="font-display text-[min(36px,9vw)] leading-tight text-center px-4 font-black italic tracking-wide text-transparent bg-clip-text bg-gradient-to-b from-white via-yellow-200 to-amber-400"
                                     style={{ WebkitTextStroke: '1.5px rgba(120,53,15,0.55)', filter: 'drop-shadow(0 3px 0 rgba(0,0,0,0.35))' }}>{comboMsg.text}</span>
                                 {comboMsg.streak > 1 && (
                                     <span className="mt-1 px-3 py-0.5 rounded-full bg-gradient-to-r from-fuchsia-500 to-orange-400 text-white font-black text-lg shadow-lg">Combo ×{comboMsg.streak}</span>

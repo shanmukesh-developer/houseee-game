@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, RotateCcw, Star, Repeat } from 'lucide-react';
+import { ArrowLeft, RotateCcw, Star, Repeat, CircleHelp, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { playSound } from '../utils/audio';
+import { playSound, shake } from '../utils/audio';
+import { comboSound, burst as rushBurst, popText, praise, flyCoins } from '../utils/rush';
+import { reportGame } from '../utils/rewards';
 
 // ── Bubble Shooter (solo) ───────────────────────────────────────
 // Hex grid, aim + bank shots, match 3+, falling orphans, ceiling drops.
 const COLS = 11;
 const START_ROWS = 6;
 const MAX_ROWS = 15;
-const missesFor = (lvl) => Math.max(3, 6 - Math.floor((lvl - 1) / 3)); // ceiling drops a bit sooner every 3 levels
+// gentle endless ramp: new rows come a little sooner only every 4 levels, never faster than every 4 misses
+const missesFor = (lvl) => Math.max(4, 7 - Math.floor((lvl - 1) / 4));
+const paletteSize = (lvl) => Math.min(6, 3 + Math.floor((lvl + 1) / 3)); // 3,4,4,4,5,5,5,6…
+const startRows = (lvl) => START_ROWS + Math.min(2, Math.floor((lvl - 1) / 3));
+const SEEN_KEY = 'sv_seen_bubbleshooter';
 const HS_KEY = 'sv_bubble_best';
 const COLORS = ['#ff4d6d', '#ffb703', '#22d3c5', '#3a86ff', '#a259ff', '#3ddc84'];
 // a faint symbol inside each colour so colour isn't the only signal
@@ -82,6 +88,14 @@ export default function BubbleShooter() {
     const [gameOver, setGameOver] = useState(false);
     const [toast, setToast] = useState(null);
     const [, force] = useState(0);
+    const [streak, setStreak] = useState(0);
+    const [levelDone, setLevelDone] = useState(null); // { level, bonus }
+    const [howOpen, setHowOpen] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const scoreChip = useRef(null);
+    const closeHow = () => { setHowOpen(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
+    // canvas coords → screen coords for the DOM rush overlays
+    const toScreen = (x, y) => { const r = canvasRef.current?.getBoundingClientRect(); return r ? { x: r.left + x, y: r.top + y } : { x, y }; };
+    const clampX = (x) => Math.min(window.innerWidth - 90, Math.max(90, x));
 
     const say = (text) => { setToast({ text, id: Date.now() }); setTimeout(() => setToast(null), 1100); };
 
@@ -107,11 +121,11 @@ export default function BubbleShooter() {
     };
 
     const newGame = useCallback((lvl = 1, keepScore = false) => {
-        const palette = COLORS.slice(0, Math.min(COLORS.length, 3 + lvl));
+        const palette = COLORS.slice(0, paletteSize(lvl));
         const grid = [];
         for (let r = 0; r < MAX_ROWS; r++) {
             const row = Array(COLS).fill(null);
-            if (r < START_ROWS + Math.min(3, lvl - 1)) {
+            if (r < startRows(lvl)) {
                 const n = r % 2 === 1 ? COLS - 1 : COLS;
                 for (let c = 0; c < n; c++) row[c] = palette[rnd(palette.length)];
             }
@@ -123,7 +137,10 @@ export default function BubbleShooter() {
             aim: null, lastAim: -Math.PI / 2, shot: null, misses: 0, perDrop: missesFor(lvl), dropAnim: 0,
             pops: [], floaters: [],
             particles: [], falling: [], score: keepScore ? (G.current?.score || 0) : 0,
+            streak: 0, rescued: false, bestShown: keepScore ? !!G.current?.bestShown : false, almost: false, startBest: keepScore ? (G.current?.startBest ?? 0) : (() => { try { return +localStorage.getItem(HS_KEY) || 0; } catch { return 0; } })(),
         };
+        setStreak(0);
+        setLevelDone(null);
         setLevel(lvl);
         if (!keepScore) setScore(0);
         setGameOver(false);
@@ -168,7 +185,7 @@ export default function BubbleShooter() {
     };
 
     // ── landing a shot ──────────────────────────────────────────
-    const land = (L, x, y, color) => {
+    const land = (L, x, y, color, bounced = false) => {
         const g = G.current;
         // nearest empty cell
         let bestCell = null, bestD = Infinity;
@@ -207,16 +224,46 @@ export default function BubbleShooter() {
                     }
                 }
             }
-            const pts = group.length * 10 + dropped * 25 * Math.max(1, Math.floor(dropped / 3));
-            { const p = cellCenter(r, c, L, g.shift); g.floaters.push({ x: p.x, y: p.y, text: `+${group.length * 10}`, t: 0, big: group.length >= 5 }); }
+            g.streak += 1;
+            const k = g.streak;
+            const bank = bounced ? 50 : 0;
+            const pts = group.length * 10 * Math.min(4, 1 + Math.floor((k - 1) / 2)) + dropped * 25 * Math.max(1, Math.floor(dropped / 3)) + bank;
+            const hitAt = cellCenter(r, c, L, g.shift);
+            g.floaters.push({ x: hitAt.x, y: hitAt.y, text: `+${pts}`, t: 0, big: group.length >= 5 || dropped >= 3 });
             g.score += pts;
             setScore(g.score);
+            setStreak(k);
             g.misses = 0;
-            playSound(dropped >= 3 ? 'combo' : 'clear', { shakeScreen: false });
-            if (dropped >= 4) say(`Avalanche! +${pts}`);
-            else if (group.length >= 5) say(`Super pop! +${pts}`);
+            // rush: every pop in a row climbs in pitch
+            comboSound(k + (dropped >= 3 ? 2 : 0), { base: 523.25 });
+            const scr = toScreen(hitAt.x, hitAt.y);
+            if (dropped >= 4) {
+                playSound('combo', { shakeScreen: false });
+                popText(dropped >= 8 ? `MEGA AVALANCHE!` : `AVALANCHE ×${dropped}`, { x: window.innerWidth / 2, y: scr.y + 40, size: dropped >= 8 ? 46 : 36, tone: 'gold' });
+                if (scoreChip.current) flyCoins(scr, scoreChip.current, Math.min(12, dropped));
+                if (dropped >= 8) shake('soft');
+            } else if (bank) {
+                popText('BANK SHOT! +50', { x: clampX(scr.x), y: scr.y - 20, size: 28, tone: 'cyan', duration: 0.9 });
+            } else if (k >= 3) {
+                popText(`${praise(k - 2)} ×${k}`, { x: clampX(scr.x), y: scr.y - 20, size: Math.min(42, 24 + k * 3), tone: k >= 6 ? 'gold' : 'pink', duration: 0.9 });
+            } else if (group.length >= 5) {
+                popText('Super pop!', { x: clampX(scr.x), y: scr.y - 20, size: 28, tone: 'pink', duration: 0.9 });
+            }
+            if (k >= 3) rushBurst(scr.x, scr.y, { count: Math.min(30, 8 + k * 3), spread: 60 + k * 8, colors: [color, '#fff', '#fde047'] });
+            // tease: almost clear
+            const left = g.grid.reduce((a, row) => a + row.filter(Boolean).length, 0);
+            if (left > 0 && left <= 6 && !g.almost) { g.almost = true; popText('ALMOST CLEAR!', { y: window.innerHeight * 0.3, size: 34, tone: 'green' }); }
+            // chase: passing your best mid-game
+            if (!g.bestShown && g.startBest > 0 && g.score > g.startBest) {
+                g.bestShown = true;
+                comboSound(9, { base: 659.25 });
+                popText('NEW BEST!', { y: window.innerHeight * 0.22, size: 40, tone: 'gold' });
+            }
         } else {
             playSound('place', { shakeScreen: false });
+            if (g.streak >= 3) popText('Streak over', { x: window.innerWidth / 2, y: window.innerHeight * 0.55, size: 20, tone: 'cyan', duration: 0.7 });
+            g.streak = 0;
+            setStreak(0);
             g.misses += 1;
             if (g.misses >= g.perDrop) {
                 g.misses = 0;
@@ -235,13 +282,37 @@ export default function BubbleShooter() {
         // win / lose checks
         const any = g.grid.some(row => row.some(Boolean));
         if (!any) {
-            playSound('win');
-            say(`Level ${level} clear!`);
-            setTimeout(() => newGame(level + 1, true), 1200);
+            const bonus = 500 + level * 100 + (g.rescued ? 0 : 300);
+            g.score += bonus;
+            setScore(g.score);
+            playSound('win', { shakeScreen: false });
+            comboSound(10, { base: 659.25 });
+            popText(`LEVEL ${level} CLEAR!`, { size: 44, tone: 'gold', duration: 1.3 });
+            [0.2, 0.5, 0.8].forEach((fx, i) => setTimeout(() => rushBurst(window.innerWidth * fx, window.innerHeight * 0.35, { count: 32, spread: 150, colors: COLORS }), i * 160));
+            reportGame('win', { bonus: Math.min(40, 10 + level * 3) });
+            setTimeout(() => setLevelDone({ level, bonus }), 900);
         } else {
             const lowest = g.grid.reduce((m, row, ri) => (row.some(Boolean) ? ri : m), 0);
-            if (cellCenter(lowest, 0, L, g.shift).y + L.R >= L.shooterY - L.R * 1.2) {
+            const danger = cellCenter(lowest, 0, L, g.shift).y + L.R >= L.shooterY - L.R * 1.2;
+            if (danger && !g.rescued) {
+                // stress-free: one free rescue per level clears the two lowest rows
+                g.rescued = true;
+                for (let rr = lowest; rr >= Math.max(0, lowest - 1); rr--) {
+                    for (let cc = 0; cc < COLS; cc++) {
+                        if (!g.grid[rr][cc]) continue;
+                        const p = cellCenter(rr, cc, L, g.shift);
+                        g.falling.push({ x: p.x, y: p.y, vy: -1 - Math.random() * 2, vx: (Math.random() - 0.5) * 2.4, color: g.grid[rr][cc], pts: 5 });
+                        g.grid[rr][cc] = null;
+                    }
+                }
+                g.misses = 0;
+                playSound('boost', { shakeScreen: false });
+                comboSound(6);
+                popText('SAVED! 🛟', { y: window.innerHeight * 0.45, size: 42, tone: 'green', duration: 1.2 });
+                setTimeout(() => popText('Free rescue used', { y: window.innerHeight * 0.52, size: 18, tone: 'cyan', duration: 1 }), 500);
+            } else if (danger) {
                 playSound('lose');
+                reportGame(g.score > best ? 'best' : 'lose', { bonus: Math.min(40, level * 4) });
                 setGameOver(true);
                 force(x => x + 1);
                 try { if (g.score > (+localStorage.getItem(HS_KEY) || 0)) { localStorage.setItem(HS_KEY, String(g.score)); setBest(g.score); } } catch { /* ignore */ }
@@ -376,8 +447,8 @@ export default function BubbleShooter() {
                 const s = g.shot;
                 for (let step = 0; step < 3; step++) {
                     s.x += s.vx; s.y += s.vy;
-                    if (s.x < L.R) { s.x = L.R; s.vx = -s.vx; playSound('tick', { haptic: false }); }
-                    if (s.x > L.W - L.R) { s.x = L.W - L.R; s.vx = -s.vx; playSound('tick', { haptic: false }); }
+                    if (s.x < L.R) { s.x = L.R; s.vx = -s.vx; s.bounced = true; playSound('tick', { haptic: false }); }
+                    if (s.x > L.W - L.R) { s.x = L.W - L.R; s.vx = -s.vx; s.bounced = true; playSound('tick', { haptic: false }); }
                     let hit = s.y <= L.R;
                     if (!hit) {
                         outer: for (let r = 0; r < MAX_ROWS; r++) {
@@ -388,7 +459,7 @@ export default function BubbleShooter() {
                             }
                         }
                     }
-                    if (hit) { land(L, s.x, s.y, s.color); g.shot = null; break; }
+                    if (hit) { land(L, s.x, s.y, s.color, s.bounced); g.shot = null; break; }
                 }
                 if (g.shot) {
                     for (let k = 3; k >= 1; k--) drawBubble(g.shot.x - g.shot.vx * k * 1.6, g.shot.y - g.shot.vy * k * 1.6, L.R * (1 - k * 0.15), g.shot.color, 0.18 * (4 - k));
@@ -501,7 +572,7 @@ export default function BubbleShooter() {
         return Math.max(-Math.PI + 0.12, Math.min(-0.12, a));
     };
     const onDown = (e) => {
-        if (!G.current || gameOver) return;
+        if (!G.current || gameOver || levelDone || howOpen) return;
         const rect = canvasRef.current.getBoundingClientRect();
         const L = layout();
         const x = e.clientX - rect.left, y = e.clientY - rect.top;
@@ -541,10 +612,15 @@ export default function BubbleShooter() {
                 <div className="flex-1 text-center">
                     <div className="text-[10px] font-black tracking-[0.3em] text-fuchsia-300">BUBBLE SHOOTER · LV {level}</div>
                     <div className="flex items-center justify-center gap-2">
-                        <span className="text-3xl font-black">{score.toLocaleString('en-IN')}</span>
+                        <span ref={scoreChip} className="text-3xl font-black tabular-nums">{score.toLocaleString('en-IN')}</span>
+                        {streak >= 2 && (
+                            <motion.span key={streak} initial={{ scale: 0.4 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 14 }}
+                                className="text-xs font-black px-2 py-0.5 rounded-lg bg-gradient-to-b from-orange-400 to-rose-500 border border-white/30">🔥×{streak}</motion.span>
+                        )}
                         <span className="flex items-center gap-1 text-xs bg-black/30 border border-white/10 px-2 py-0.5 rounded-lg text-yellow-300 font-bold"><Star size={11} className="fill-yellow-300" />{best.toLocaleString('en-IN')}</span>
                     </div>
                 </div>
+                <button onClick={() => setHowOpen(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><CircleHelp size={20} /></button>
                 <button onClick={() => newGame(1)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Restart"><RotateCcw size={20} /></button>
             </header>
             {G.current && (
@@ -569,9 +645,50 @@ export default function BubbleShooter() {
                 <AnimatePresence>
                     {toast && (
                         <motion.div key={toast.id} initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, y: -20 }}
-                            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none font-display text-3xl font-black italic text-transparent bg-clip-text bg-gradient-to-b from-white to-amber-300 whitespace-nowrap"
+                            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92%] text-center leading-tight pointer-events-none font-display font-black italic text-transparent bg-clip-text bg-gradient-to-b from-white to-amber-300 text-[min(30px,7.5vw)]"
                             style={{ filter: 'drop-shadow(0 3px 0 rgba(0,0,0,0.35))' }}>
                             {toast.text}
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+                {levelDone && !gameOver && (
+                    <div className="absolute inset-0 grid place-items-center bg-[#04122c]/60 px-6">
+                        <motion.div initial={{ scale: 0.8, y: 30 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+                            className="w-full max-w-xs rounded-[26px] p-[2px] bg-gradient-to-b from-amber-200 via-pink-400 to-sky-500 shadow-2xl">
+                            <div className="rounded-[24px] bg-gradient-to-b from-[#0f3a6b] to-[#0a1b3d] px-6 py-5 text-center">
+                                <div className="text-[11px] font-black tracking-[0.35em] text-amber-200/90">LEVEL {levelDone.level} CLEAR</div>
+                                <div className="mt-1 font-display text-4xl font-black bg-gradient-to-b from-white to-amber-200 bg-clip-text text-transparent">Splendid! 🎉</div>
+                                <div className="mt-2 text-sm font-bold text-sky-100">Clear bonus <span className="text-amber-300">+{levelDone.bonus.toLocaleString('en-IN')}</span></div>
+                                <div className="mt-1 text-[12px] text-sky-200/80">Score {score.toLocaleString('en-IN')}</div>
+                                <div className="mt-3 rounded-xl px-3 py-1.5 bg-white/10 border border-white/15 text-[12px] font-bold text-amber-100">
+                                    🎯 {paletteSize(levelDone.level + 1) > paletteSize(levelDone.level) ? `Level ${levelDone.level + 1} brings a new colour!` : `Level ${levelDone.level + 1} — keep the streak going!`}
+                                </div>
+                                <button onClick={() => newGame(levelDone.level + 1, true)} className="mt-4 w-full min-h-[52px] rounded-2xl font-display text-xl font-black text-[#082040] bg-gradient-to-b from-amber-200 to-amber-400 shadow-[0_4px_0_#b45309] flex items-center justify-center gap-1.5">
+                                    Next level <ChevronRight size={20} />
+                                </button>
+                            </div>
+                        </motion.div>
+                    </div>
+                )}
+                <AnimatePresence>
+                    {howOpen && (
+                        <motion.div className="absolute inset-0 z-40 grid place-items-center bg-[#04122c]/80 px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeHow}>
+                            <motion.div initial={{ scale: 0.85 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }} onClick={e => e.stopPropagation()}
+                                className="w-full max-w-xs rounded-[26px] p-[2px] bg-gradient-to-b from-cyan-200 via-sky-400 to-fuchsia-500 shadow-2xl">
+                                <div className="rounded-[24px] bg-gradient-to-b from-[#0f3a6b] to-[#0a1b3d] px-5 py-5">
+                                    <div className="text-[11px] font-black tracking-[0.35em] text-sky-200/80 text-center">HOW TO PLAY</div>
+                                    <div className="mt-1 font-display font-extrabold text-2xl text-center">Bubble Shooter</div>
+                                    {[['👆', 'Drag to aim, let go to shoot. Bounce off the walls for a Bank Shot bonus.'],
+                                        ['🫧', 'Join 3+ of the same colour to pop them. Pop in a row to build a 🔥 streak.'],
+                                        ['🛟', 'Bubbles getting close? You get one free rescue every level. Tap NEXT to swap.']].map(([ic, t]) => (
+                                        <div key={t} className="mt-3 flex items-start gap-3">
+                                            <span className="shrink-0 w-8 h-8 rounded-xl grid place-items-center bg-white/10 border border-white/15">{ic}</span>
+                                            <span className="text-[13px] leading-snug text-slate-200 pt-1">{t}</span>
+                                        </div>
+                                    ))}
+                                    <button onClick={closeHow} className="mt-5 w-full min-h-[50px] rounded-2xl font-display text-lg font-black text-[#082040] bg-gradient-to-b from-cyan-200 to-sky-400 shadow-[0_4px_0_#0369a1]">Play</button>
+                                </div>
+                            </motion.div>
                         </motion.div>
                     )}
                 </AnimatePresence>
@@ -583,9 +700,12 @@ export default function BubbleShooter() {
                                 <div className="text-[11px] font-black tracking-[0.35em] text-sky-200/80">{score >= best && score > 0 ? 'NEW BEST' : 'THE BUBBLES REACHED YOU'}</div>
                                 <div className="mt-2 font-display text-5xl font-black">{score.toLocaleString('en-IN')}</div>
                                 <div className="mt-1 text-sm font-bold text-amber-200 flex items-center justify-center gap-1"><Star size={14} className="fill-amber-300 text-amber-300" /> Best {best.toLocaleString('en-IN')} · Level {level}</div>
+                                <div className="mt-3 rounded-xl px-3 py-1.5 bg-white/10 border border-white/15 text-[12px] font-bold text-amber-100">
+                                    🎯 {score >= best && score > 0 ? 'Record! Can you reach the next level?' : `Only ${(best - score).toLocaleString('en-IN')} points to beat your best`}
+                                </div>
                                 <div className="mt-6 flex gap-2">
                                     <button onClick={() => navigate('/')} className="flex-1 py-3 rounded-2xl font-black bg-white/10 border border-white/15">Home</button>
-                                    <button onClick={() => newGame(1)} className="flex-[1.5] py-3 rounded-2xl font-display text-lg font-black text-[#082040] bg-gradient-to-b from-cyan-200 to-sky-400 shadow-[0_4px_0_#0369a1] flex items-center justify-center gap-1.5"><RotateCcw size={18} /> Play again</button>
+                                    <button onClick={() => newGame(1)} className="flex-[1.8] min-h-[52px] py-3 rounded-2xl font-display text-lg font-black text-[#082040] bg-gradient-to-b from-cyan-200 to-sky-400 shadow-[0_4px_0_#0369a1] flex items-center justify-center gap-1.5"><RotateCcw size={18} /> Play again</button>
                                 </div>
                             </div>
                         </motion.div>

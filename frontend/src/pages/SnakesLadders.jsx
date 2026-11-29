@@ -762,7 +762,7 @@ export default function SnakesLadders() {
 
                     {pops.map(pp => {
                         const { x, y } = cellXY(pp.cell);
-                        return <Pop key={pp.key} x={px(x)} y={px(y) - tokenSize} text={pp.text} color={pp.color} />;
+                        return <Pop key={pp.key} x={Math.min(boardPx - 70, Math.max(70, px(x)))} y={Math.max(24, px(y) - tokenSize)} text={pp.text} color={pp.color} />;
                     })}
                 </div>
             </div>
