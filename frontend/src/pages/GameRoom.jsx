@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../utils/audio';
+import { comboSound, popText, nearMiss, burst } from '../utils/rush';
 import { reportGame } from '../utils/rewards';
 import PortraitAvatar from '../components/Avatar';
 
@@ -264,6 +265,8 @@ export default function GameRoom() {
     const chatBoxRef = useRef(null);
     const chatOpenRef = useRef(chatOpen);
     const claimTimer = useRef(null);
+    const hitStreak = useRef(0);
+    const lastToCall = useRef({});
     useEffect(() => { chatOpenRef.current = chatOpen; }, [chatOpen]);
 
     const rawGs = gameState || {};
@@ -400,6 +403,20 @@ export default function GameRoom() {
             } catch { /* no speech on this device */ }
         }
         if (autoMark && myNums.has(current)) setTimeout(() => playSound('mark', { shakeScreen: false, haptic: false }), 380);
+        // rush: consecutive balls that land on my tickets climb in pitch
+        if (tickets.length) {
+            if (myNums.has(current)) {
+                hitStreak.current += 1;
+                const k = hitStreak.current;
+                setTimeout(() => {
+                    comboSound(Math.min(8, k + 1), { base: 659.25 });
+                    if (k >= 3) burst(window.innerWidth / 2, window.innerHeight * 0.34, { count: 10 + k * 4, spread: 70 + k * 10 });
+                    if (k >= 2) popText(k >= 4 ? `HOT STREAK ×${k}` : `Hit! ×${k}`, { y: window.innerHeight * 0.34, size: 24 + Math.min(14, k * 3), tone: k >= 4 ? 'gold' : 'pink', duration: 0.9 });
+                }, 420);
+            } else {
+                hitStreak.current = 0;
+            }
+        }
         if (hunchStats.last?.ok && hunchStats.streak >= 3) setTimeout(() => playSound('coin', { shakeScreen: false }), 250);
     }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -426,6 +443,34 @@ export default function GameRoom() {
         });
         return out;
     }, [tickets, ticketMarks, drawnSet]);
+
+    // anticipation + near-miss: 'ONE TO GO' when Full House is one ball away,
+    // 'SO CLOSE' when someone else takes a prize you were one ball from
+    useEffect(() => {
+        if (!tickets.length || finished || lobby) { lastToCall.current = {}; return; }
+        const prev = lastToCall.current;
+        const fh = claimInfo.fullHouse;
+        if (fh && !winners.fullHouse && fh.toCall === 1 && prev.fullHouse > 1) {
+            comboSound(7, { base: 523.25 });
+            popText('ONE TO GO!', { y: window.innerHeight * 0.3, size: 40, tone: 'gold', duration: 1.2 });
+        }
+        const next = {};
+        CLAIMS.forEach((c) => { next[c.id] = claimInfo[c.id]?.toCall ?? Infinity; });
+        lastToCall.current = next;
+    }, [claimInfo, tickets.length, finished, lobby, winners.fullHouse]);
+    const winnersKey = CLAIMS.map((c) => winners[c.id]?.userId || '').join('|');
+    const prevWinnersKey = useRef(winnersKey);
+    useEffect(() => {
+        const before = prevWinnersKey.current.split('|');
+        prevWinnersKey.current = winnersKey;
+        if (!user || !tickets.length) return;
+        CLAIMS.forEach((c, i) => {
+            const w = winners[c.id];
+            if (before[i] || !w || w.userId === user.id) return;
+            const away = lastToCall.current[c.id];
+            if (away != null && away <= 1) nearMiss(window.innerWidth / 2, window.innerHeight * 0.32);
+        });
+    }, [winnersKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const dab = useCallback((id, n) => {
         setDabs(prev => (prev[id]?.includes(n) ? prev : { ...prev, [id]: [...(prev[id] || []), n] }));
