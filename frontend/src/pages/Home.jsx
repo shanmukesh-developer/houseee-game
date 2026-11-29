@@ -13,15 +13,15 @@ import { loadPulse, levelInfo } from '../utils/rewards';
 const newUserId = () => 'user_' + (crypto?.randomUUID?.().replace(/-/g, '').slice(0, 16) || Math.random().toString(36).slice(2, 14));
 
 // Games whose screens are routed in App.jsx (new ones are added here when they ship).
-const ROUTED = new Set(['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid']);
+const ROUTED = new Set(['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun']);
 
 const HERO = ['houseee', 'ludo', 'rummy', 'sweetmatch', 'bubbleshooter', 'snakesladders'];
 const SHELVES = [
     { title: 'Party & Board', note: 'Play with friends', keys: ['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos'] },
-    { title: 'Solo Puzzles', note: 'Play anytime, even offline', keys: ['sweetmatch', 'bubbleshooter', 'blockblast'] },
+    { title: 'Solo Puzzles', note: 'Play anytime, even offline', keys: ['sweetmatch', 'bubbleshooter', 'blockblast', 'minesweep', 'sudoku', 'memoryflip'] },
     { title: 'Cards', note: 'Practice tables vs smart bots', keys: ['rummy'] },
-    { title: 'Childhood Classics', note: 'The games from your first phone', keys: ['snake', 'dropball', 'spaceraid', 'laneracer'] },
-    { title: 'Retro Arcade', note: 'Old-school arcade, offline', keys: ['blockdrop', 'bricksmash', 'stardefender', 'paddleduel', 'tile2048'] },
+    { title: 'Childhood Classics', note: 'The games from your first phone', keys: ['snake', 'dropball', 'spaceraid', 'laneracer', 'skyhopper', 'pixelrun'] },
+    { title: 'Retro Arcade', note: 'Old-school arcade, offline', keys: ['glowmaze', 'pinball', 'blockdrop', 'bricksmash', 'stardefender', 'paddleduel', 'tile2048'] },
     { title: 'Arcade Arena', note: 'Fast real-time battles', keys: ['battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense'] },
 ];
 
@@ -137,10 +137,10 @@ export default function Home() {
         if (next) setTimeout(() => next(created), 50);
     };
 
-    const host = (key) => withPlayer((me) => {
+    const host = (key, asRoom = false) => withPlayer((me) => {
         const g = gameByKey(key);
         setSheetGame(null);
-        if (g?.solo) { navigate(g.route); return; }
+        if (g?.solo && !asRoom) { navigate(g.route); return; }
         setPending(true);
         socket.emit('createRoom', { userId: me.id, userFallback: me, gameType: key });
     });
@@ -157,7 +157,7 @@ export default function Home() {
     };
 
     const quickSolo = () => {
-        const solos = ['sweetmatch', 'bubbleshooter', 'blockblast', 'snake', 'blockdrop', 'bricksmash', 'stardefender', 'tile2048', 'dropball', 'laneracer', 'spaceraid'].filter(k => ROUTED.has(k));
+        const solos = ['sweetmatch', 'bubbleshooter', 'blockblast', 'snake', 'blockdrop', 'bricksmash', 'stardefender', 'tile2048', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun'].filter(k => ROUTED.has(k));
         host(solos[Math.floor(Math.random() * solos.length)]);
     };
 
@@ -302,7 +302,12 @@ export default function Home() {
                                     style={{ background: `linear-gradient(135deg, ${sheetGame.accent}, ${sheetGame.to})` }}>
                                     <Play size={20} fill="currentColor" /> {sheetGame.solo ? 'Play now' : pending ? 'Opening room…' : 'Create room'}
                                 </button>
-                                {!sheetGame.solo && (
+                                {sheetGame.friends && (
+                                    <button disabled={pending} onClick={() => host(sheetGame.key, true)} className="mt-2 w-full py-3 rounded-2xl font-black text-white bg-white/10 border border-white/20">
+                                        👥 {pending ? 'Opening room…' : 'Play with friends — create room'}
+                                    </button>
+                                )}
+                                {(!sheetGame.solo || sheetGame.friends) && (
                                     <button onClick={() => { setSheetGame(null); setJoinOpen(true); }} className="mt-2 w-full py-3 rounded-2xl bg-white/5 border border-white/10 font-bold text-slate-200">
                                         Join a friend's room
                                     </button>

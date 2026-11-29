@@ -516,6 +516,164 @@ function Scene({ game, id }) {
                 </g>
             );
         }
+        case 'glowmaze': {
+            // neon maze, glowing hero chasing ghost-lights, dots
+            const walls = ['M20 20 H90 M110 20 H180', 'M20 20 V60 M180 20 V60', 'M44 44 H76 M124 44 H156', 'M100 20 V48', 'M20 80 V120 H180 V80', 'M44 96 H90 M110 96 H156', 'M66 64 H134'];
+            return (
+                <g>
+                    <rect x="12" y="12" width="176" height="116" rx="12" fill="#05031a" opacity="0.65" />
+                    <g fill="none" stroke="#818cf8" strokeWidth="5" strokeLinecap="round" filter={`url(#${id}-glow)`}>{walls.map((d, i) => <path key={i} d={d} />)}</g>
+                    <g fill="none" stroke="#e0e7ff" strokeWidth="1.4" strokeLinecap="round" opacity="0.8">{walls.map((d, i) => <path key={i} d={d} />)}</g>
+                    {[...Array(12)].map((_, i) => <circle key={i} cx={34 + i * 12} cy="32" r="2" fill="#fde68a" />)}
+                    {[...Array(8)].map((_, i) => <circle key={`b${i}`} cx={54 + i * 12} cy="84" r="2" fill="#fde68a" />)}
+                    <circle cx="32" cy="108" r="5.5" fill="#fef08a" filter={`url(#${id}-glow)`} />
+                    <g transform="translate(70 62)" filter={`url(#${id}-glow)`}>
+                        <path d="M0 0 L13 -8 A15 15 0 1 0 13 8 Z" fill="#facc15" />
+                        <circle cx="-2" cy="-7" r="2.4" fill="#1e1b4b" />
+                    </g>
+                    {[['#f43f5e', 128], ['#22d3ee', 152]].map(([c, x], i) => (
+                        <g key={i} transform={`translate(${x} 62)`}>
+                            <path d="M-11 10 V-2 A11 11 0 0 1 11 -2 V10 L7 6 L3 10 L-1 6 L-5 10 L-8 6 Z" fill={c} opacity="0.9" filter={`url(#${id}-glow)`} />
+                            <circle cx="-4" cy="-2" r="3" fill="#fff" /><circle cx="4" cy="-2" r="3" fill="#fff" />
+                            <circle cx="-5" cy="-2" r="1.4" fill="#1e1b4b" /><circle cx="3" cy="-2" r="1.4" fill="#1e1b4b" />
+                        </g>
+                    ))}
+                </g>
+            );
+        }
+        case 'pinball': {
+            return (
+                <g>
+                    <defs>
+                        <radialGradient id={`${id}-pb`} cx="35%" cy="30%" r="70%"><stop offset="0" stopColor="#fff" /><stop offset="0.4" stopColor="#cbd5e1" /><stop offset="1" stopColor="#475569" /></radialGradient>
+                    </defs>
+                    <path d="M40 140 L40 30 Q100 -6 160 30 L160 140 Z" fill="#1a0b2e" opacity="0.7" stroke="#f472b6" strokeWidth="2.5" />
+                    {[[78, 46, '#f472b6'], [122, 46, '#22d3ee'], [100, 70, '#facc15']].map(([x, y, c], i) => (
+                        <g key={i} filter={`url(#${id}-glow)`}>
+                            <circle cx={x} cy={y} r="12" fill={c} opacity="0.35" />
+                            <circle cx={x} cy={y} r="8" fill={c} stroke="#fff" strokeWidth="2" />
+                        </g>
+                    ))}
+                    {[0, 1, 2, 3].map(i => <rect key={i} x={62 + i * 22} y="92" width="8" height="12" rx="3" fill={i === 1 ? '#facc15' : '#7c3aed'} opacity="0.9" />)}
+                    <path d="M58 126 L92 134" stroke="#f9a8d4" strokeWidth="7" strokeLinecap="round" />
+                    <path d="M142 126 L108 118" stroke="#f9a8d4" strokeWidth="7" strokeLinecap="round" />
+                    <circle cx="132" cy="88" r="7" fill={`url(#${id}-pb)`} />
+                    <path d="M118 102 Q126 96 130 92" stroke="#fff" strokeOpacity="0.5" strokeWidth="2" fill="none" strokeDasharray="2 3" />
+                    <text x="100" y="24" textAnchor="middle" fontSize="11" fontWeight="900" fill="#fde047" fontFamily="Outfit, sans-serif" filter={`url(#${id}-glow)`}>×5</text>
+                </g>
+            );
+        }
+        case 'skyhopper': {
+            return (
+                <g>
+                    <circle cx="160" cy="34" r="16" fill="#fde68a" opacity="0.85" />
+                    {[[24, 30], [118, 22], [70, 50]].map(([x, y], i) => <ellipse key={i} cx={x} cy={y} rx="20" ry="7" fill="#fff" opacity="0.7" />)}
+                    {[[30, 0, 46], [110, 0, 30], [30, 92, 140], [110, 78, 140]].map(([x, y1, y2], i) => (
+                        <g key={i}>
+                            <rect x={x} y={y1} width="26" height={y2 - y1} fill="#22c55e" stroke="#14532d" strokeWidth="2" />
+                            <rect x={x + 3} y={y1} width="6" height={y2 - y1} fill="#fff" opacity="0.3" />
+                            <rect x={x - 3} y={y1 === 0 ? y2 - 9 : y1} width="32" height="9" rx="2" fill="#16a34a" stroke="#14532d" strokeWidth="2" />
+                        </g>
+                    ))}
+                    <g transform="translate(86 66) rotate(-14)">
+                        <ellipse rx="13" ry="11" fill="#38bdf8" stroke="#075985" strokeWidth="2" />
+                        <ellipse cx="-3" cy="2" rx="8" ry="5" fill="#e0f2fe" />
+                        <path d="M-6 -2 q-10 -8 -14 2 q8 2 14 -2" fill="#7dd3fc" stroke="#075985" strokeWidth="1.5" />
+                        <circle cx="5" cy="-4" r="3.6" fill="#fff" /><circle cx="6" cy="-4" r="1.7" fill="#0f172a" />
+                        <path d="M12 -1 l7 2 l-7 3 z" fill="#fb923c" />
+                    </g>
+                    <text x="100" y="128" textAnchor="middle" fontSize="16" fontWeight="900" fill="#fff" fontFamily="Outfit, sans-serif" stroke="#0c4a6e" strokeWidth="3" paintOrder="stroke">27</text>
+                </g>
+            );
+        }
+        case 'pixelrun': {
+            const B = 8;
+            const blk = (x, y, c, k) => <g key={k}><rect x={x} y={y} width={B} height={B} fill={c} /><rect x={x} y={y} width={B} height="2" fill="#fff" opacity="0.35" /><rect x={x} y={y + B - 2} width={B} height="2" fill="#000" opacity="0.25" /></g>;
+            return (
+                <g>
+                    {[...Array(25)].map((_, i) => blk(i * B, 116, '#92400e', `g${i}`))}
+                    {[...Array(25)].map((_, i) => <rect key={`t${i}`} x={i * B} y="112" width={B} height="5" fill="#65a30d" />)}
+                    {[0, 1, 2, 3].map(i => blk(110 + i * B, 72, '#b45309', `p${i}`))}
+                    {blk(126, 40, '#facc15', 'q')}
+                    <text x="130" y="47" textAnchor="middle" fontSize="7" fontWeight="900" fill="#92400e">?</text>
+                    {[[60, 60], [74, 52], [88, 60]].map(([x, y], i) => <g key={i}><circle cx={x} cy={y} r="4.5" fill="#facc15" stroke="#a16207" strokeWidth="1.2" /><rect x={x - 1} y={y - 2.5} width="2" height="5" fill="#a16207" /></g>)}
+                    <g transform="translate(44 88)">
+                        <rect x="0" y="0" width="16" height="8" fill="#ef4444" />
+                        <rect x="2" y="8" width="12" height="9" fill="#fcd9b6" />
+                        <rect x="9" y="10" width="2" height="2" fill="#0f172a" />
+                        <rect x="0" y="17" width="16" height="6" fill="#2563eb" />
+                        <rect x="-2" y="18" width="4" height="4" fill="#fcd9b6" />
+                        <rect x="0" y="23" width="6" height="2" fill="#78350f" /><rect x="10" y="23" width="6" height="2" fill="#78350f" />
+                    </g>
+                    <g transform="translate(160 100)"><path d="M-8 12 Q-8 0 0 0 Q8 0 8 12 Z" fill="#a855f7" stroke="#581c87" strokeWidth="1.5" /><circle cx="-3" cy="5" r="1.6" fill="#fff" /><circle cx="3" cy="5" r="1.6" fill="#fff" /></g>
+                    <g transform="translate(184 40)"><rect x="0" y="0" width="2.5" height="72" fill="#e5e7eb" /><path d="M2.5 2 L18 8 L2.5 14 Z" fill="#22c55e" /></g>
+                </g>
+            );
+        }
+        case 'minesweep': {
+            const g = [[1, 1, 2, 'F', 1], [1, 'm', 3, 2, 1], [1, 2, 'F', 1, 0], [0, 1, 1, 1, 0]];
+            const col = { 1: '#60a5fa', 2: '#4ade80', 3: '#f87171' };
+            return (
+                <g transform="translate(46 14)">
+                    <rect x="-4" y="-4" width={5 * 22 + 6} height={4 * 26 + 6} rx="8" fill="#0f172a" opacity="0.7" />
+                    {g.map((row, r) => row.map((v, c) => {
+                        const open = v !== 'F' && v !== 'm' && (r + c) % 4 !== 3;
+                        return (
+                            <g key={`${r}-${c}`} transform={`translate(${c * 22} ${r * 26})`}>
+                                <rect width="20" height="24" rx="4" fill={open ? '#1e293b' : '#64748b'} stroke={open ? '#334155' : '#cbd5e1'} strokeWidth="1" />
+                                {!open && <rect x="2" y="2" width="16" height="5" rx="2" fill="#fff" opacity="0.25" />}
+                                {open && typeof v === 'number' && v > 0 && <text x="10" y="17" textAnchor="middle" fontSize="13" fontWeight="900" fill={col[v]} fontFamily="Outfit, sans-serif">{v}</text>}
+                                {v === 'F' && <g transform="translate(10 12)"><rect x="-0.8" y="-7" width="1.6" height="13" fill="#e2e8f0" /><path d="M0.8 -7 L8 -4 L0.8 -1 Z" fill="#ef4444" /></g>}
+                                {v === 'm' && <g transform="translate(10 12)" filter={`url(#${id}-glow)`}><circle r="6" fill="#0f172a" stroke="#f97316" strokeWidth="1.5" />{[0, 45, 90, 135].map(a => <rect key={a} x="-0.8" y="-9" width="1.6" height="18" fill="#0f172a" transform={`rotate(${a})`} />)}<circle cx="-2" cy="-2" r="1.6" fill="#fff" /></g>}
+                            </g>
+                        );
+                    }))}
+                </g>
+            );
+        }
+        case 'sudoku': {
+            const nums = [[5, 3, 0, 0, 7], [6, 0, 0, 1, 9], [0, 9, 8, 0, 0], [8, 0, 0, 0, 6]];
+            return (
+                <g transform="translate(52 14) rotate(-4)">
+                    <rect x="0" y="0" width="100" height="112" rx="8" fill="#eef2ff" stroke="#4338ca" strokeWidth="2.5" />
+                    {[1, 2, 3, 4].map(i => <line key={`v${i}`} x1={i * 20} y1="4" x2={i * 20} y2="108" stroke="#a5b4fc" strokeWidth={i === 3 ? 2 : 0.8} />)}
+                    {[1, 2, 3].map(i => <line key={`h${i}`} x1="4" y1={i * 28} x2="96" y2={i * 28} stroke="#a5b4fc" strokeWidth={i === 2 ? 2 : 0.8} />)}
+                    <rect x="40" y="28" width="20" height="28" fill="#818cf8" opacity="0.35" />
+                    {nums.map((row, r) => row.map((v, c) => v ? <text key={`${r}-${c}`} x={c * 20 + 10} y={r * 28 + 19} textAnchor="middle" fontSize="14" fontWeight="800" fill={(r + c) % 3 === 0 ? '#4338ca' : '#1e1b4b'} fontFamily="Outfit, sans-serif">{v}</text> : null))}
+                    <g fontSize="6" fill="#6366f1" fontWeight="700"><text x="44" y="36">2</text><text x="52" y="36">4</text><text x="44" y="50">7</text></g>
+                </g>
+            );
+        }
+        case 'memoryflip': {
+            const face = (x, y, rot, icon, k) => (
+                <g key={k} transform={`translate(${x} ${y}) rotate(${rot})`}>
+                    <rect x="-16" y="-21" width="32" height="42" rx="6" fill="#000" opacity="0.3" transform="translate(2 3)" />
+                    <rect x="-16" y="-21" width="32" height="42" rx="6" fill="#fff" stroke="#10b981" strokeWidth="2" />
+                    {icon}
+                </g>
+            );
+            const back = (x, y, rot, k) => (
+                <g key={k} transform={`translate(${x} ${y}) rotate(${rot})`}>
+                    <rect x="-16" y="-21" width="32" height="42" rx="6" fill="#000" opacity="0.3" transform="translate(2 3)" />
+                    <rect x="-16" y="-21" width="32" height="42" rx="6" fill="#059669" stroke="#a7f3d0" strokeWidth="2" />
+                    <path d="M0 -10 L8 0 L0 10 L-8 0 Z" fill="#a7f3d0" opacity="0.6" />
+                </g>
+            );
+            const star = <path d="M0 -10 L3 -3 L10 -3 L4.5 1.5 L6.5 9 L0 4.5 L-6.5 9 L-4.5 1.5 L-10 -3 L-3 -3 Z" fill="#facc15" stroke="#a16207" strokeWidth="1" />;
+            const apple = <g><circle r="9" fill="#ef4444" /><rect x="-1" y="-13" width="2" height="5" fill="#78350f" /><ellipse cx="4" cy="-11" rx="4" ry="2" fill="#22c55e" /><ellipse cx="-3" cy="-3" rx="3" ry="2" fill="#fff" opacity="0.5" /></g>;
+            return (
+                <g>
+                    {back(40, 40, -10, 'a')}
+                    {face(80, 46, -4, star, 'b')}
+                    {face(122, 46, 5, star, 'c')}
+                    {back(162, 40, 10, 'd')}
+                    {face(60, 104, 6, apple, 'e')}
+                    {back(100, 100, 0, 'f')}
+                    {back(140, 104, -6, 'g')}
+                    <path d="M92 20 l3 -7 l3 7 l7 3 l-7 3 l-3 7 l-3 -7 l-7 -3 z" fill="#fde047" filter={`url(#${id}-glow)`} />
+                </g>
+            );
+        }
         default:
             return null;
     }

@@ -42,6 +42,13 @@ const GAME_NAMES = {
     '/stardefender': 'Star Defender', '/tile2048': '2048', '/dropball': 'Drop Ball', '/laneracer': 'Lane Racer', '/spaceraid': 'Space Raid',
     '/territorywar': 'Territory War', '/agargame': 'Blob Arena', '/battleroyale': 'Battle Royale', '/bombergrid': 'Bomber Grid',
     '/coredefense': 'Core Defense', '/cararena': 'Car Arena',
+    '/glowmaze': 'Glow Maze',
+    '/pinball': 'Pinball Blitz',
+    '/skyhopper': 'Sky Hopper',
+    '/pixelrun': 'Pixel Run',
+    '/minesweep': 'Mine Sweep',
+    '/sudoku': 'Sudoku',
+    '/memoryflip': 'Memory Flip',
 };
 const gameName = (path) => GAME_NAMES[path] || 'Game';
 
