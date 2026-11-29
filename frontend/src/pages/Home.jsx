@@ -13,7 +13,7 @@ import { loadPulse, levelInfo } from '../utils/rewards';
 const newUserId = () => 'user_' + (crypto?.randomUUID?.().replace(/-/g, '').slice(0, 16) || Math.random().toString(36).slice(2, 14));
 
 // Games whose screens are routed in App.jsx (new ones are added here when they ship).
-const ROUTED = new Set(['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun', 'glowmaze', 'pinball']);
+const ROUTED = new Set(['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun', 'glowmaze', 'pinball', 'minesweep', 'sudoku', 'memoryflip']);
 
 const HERO = ['houseee', 'ludo', 'rummy', 'sweetmatch', 'bubbleshooter', 'snakesladders'];
 const SHELVES = [
@@ -157,7 +157,7 @@ export default function Home() {
     };
 
     const quickSolo = () => {
-        const solos = ['sweetmatch', 'bubbleshooter', 'blockblast', 'snake', 'blockdrop', 'bricksmash', 'stardefender', 'tile2048', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun', 'glowmaze', 'pinball'].filter(k => ROUTED.has(k));
+        const solos = ['sweetmatch', 'bubbleshooter', 'blockblast', 'snake', 'blockdrop', 'bricksmash', 'stardefender', 'tile2048', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun', 'glowmaze', 'pinball', 'minesweep', 'sudoku', 'memoryflip'].filter(k => ROUTED.has(k));
         host(solos[Math.floor(Math.random() * solos.length)]);
     };
 
