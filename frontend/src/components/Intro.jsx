@@ -1,91 +1,45 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
+import logo from '../assets/sv-logo.png';
 
-const text = "SHANMUKH'S VERSE";
+// Brand intro: GPU-only animation (transform + opacity), matches the native splash colour,
+// continues by itself in ~1.5s and any tap skips it.
+const HOLD_MS = 1500;
+const FADE_MS = 320;
 
 export default function Intro({ onComplete }) {
-    const [show, setShow] = useState(true);
-    const [showButton, setShowButton] = useState(false);
+    const [leaving, setLeaving] = useState(false);
+    const done = useRef(false);
+
+    const finish = () => {
+        if (done.current) return;
+        done.current = true;
+        setLeaving(true);
+        setTimeout(onComplete, FADE_MS);
+    };
 
     useEffect(() => {
-        // Total animation time: text.length * sequence delay + wait time
-        const totalTime = text.length * 100 + 800; // time it takes for letters to animate in
-        const timer = setTimeout(() => {
-            setShowButton(true);
-        }, totalTime);
-
-        return () => clearTimeout(timer);
-    }, []);
-
-    const handleEnter = () => {
-        if (!showButton) return;
-        setShow(false);
-        setTimeout(onComplete, 800); // Wait for fade out
-    };
-
-    const container = {
-        hidden: { opacity: 1 },
-        visible: {
-            opacity: 1,
-            transition: {
-                staggerChildren: 0.1,
-            },
-        },
-    };
-
-    const letterAnim = {
-        hidden: { opacity: 0, y: 40 },
-        visible: {
-            opacity: 1,
-            y: 0,
-            transition: { duration: 0.6, ease: [0.2, 0.65, 0.3, 0.9] },
-        },
-    };
+        const t = setTimeout(finish, HOLD_MS);
+        return () => clearTimeout(t);
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
     return (
-        <motion.div
-            initial={{ opacity: 1 }}
-            animate={{ opacity: show ? 1 : 0 }}
-            transition={{ duration: 0.8, ease: "easeInOut" }}
-            className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#0d0d0d] overflow-hidden"
-        >
-            <motion.h1
-                variants={container}
-                initial="hidden"
-                animate="visible"
-                className="text-[8vw] sm:text-[6vw] md:text-5xl lg:text-6xl xl:text-7xl tracking-[0.05em] sm:tracking-[0.15em] text-[#f5f5f5] text-center px-2 font-extrabold relative z-10 mb-8 sm:mb-16 whitespace-nowrap w-full"
-                style={{ fontFamily: "'Cinzel', serif" }}
-            >
-                {text.split('').map((char, index) => (
-                    <motion.span
-                        key={index}
-                        variants={letterAnim}
-                        className="inline-block drop-shadow-[0_0_15px_rgba(255,255,255,0.4)]"
-                    >
-                        {char === ' ' ? '\u00A0' : char}
-                    </motion.span>
-                ))}
-            </motion.h1>
-
-            {/* Enter Button */}
-            <motion.button
-                initial={{ opacity: 0, scale: 0.9, y: 20 }}
-                animate={{
-                    opacity: showButton ? 1 : 0,
-                    scale: showButton ? 1 : 0.9,
-                    y: showButton ? 0 : 20
-                }}
-                transition={{ duration: 0.8, ease: "easeOut" }}
-                onClick={handleEnter}
-                disabled={!showButton}
-                className={`relative z-10 px-8 py-3 sm:px-12 sm:py-4 bg-transparent border border-[#f5f5f5]/30 text-[#f5f5f5] text-sm sm:text-lg tracking-[0.1em] sm:tracking-[0.25em] uppercase transition-all duration-500 rounded-md shadow-[0_0_20px_rgba(255,255,255,0.05)] ${showButton ? 'hover:bg-[#f5f5f5] hover:text-[#0d0d0d] hover:shadow-[0_0_40px_rgba(255,255,255,0.8)] cursor-pointer' : 'pointer-events-none'}`}
-                style={{ fontFamily: "'Inter', sans-serif" }}
-            >
-                Enter
-            </motion.button>
-
-            {/* Premium background effects */}
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-[1000px] h-[300px] bg-white/5 blur-[100px] rounded-full pointer-events-none"></div>
-        </motion.div>
+        <div onPointerDown={finish}
+            className="sv-intro fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden"
+            style={{ opacity: leaving ? 0 : 1, transition: `opacity ${FADE_MS}ms ease-out` }}>
+            <div className="sv-intro-rays" aria-hidden />
+            <div className="sv-intro-logo relative">
+                <img src={logo} alt="" width={132} height={132} className="block rounded-[30px] shadow-[0_18px_40px_-10px_rgba(80,60,255,0.65)]" draggable={false} />
+                <span className="sv-intro-shine" aria-hidden />
+            </div>
+            <div className="sv-intro-word mt-7 font-display font-black text-white text-[30px] tracking-[0.18em] leading-none">
+                SV GAME ZONE
+            </div>
+            <div className="sv-intro-tag mt-3 text-[11px] font-bold tracking-[0.42em] uppercase text-sky-200/70">
+                Play · Compete · Rule
+            </div>
+            <div className="absolute bottom-[max(env(safe-area-inset-bottom),28px)] w-28 h-[3px] rounded-full bg-white/10 overflow-hidden">
+                <div className="sv-intro-bar h-full w-full rounded-full bg-gradient-to-r from-violet-400 via-sky-400 to-cyan-300" />
+            </div>
+        </div>
     );
 }

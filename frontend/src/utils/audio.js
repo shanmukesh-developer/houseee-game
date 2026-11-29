@@ -29,6 +29,7 @@ const prefs = (() => {
 export const fxSettings = {
     get sound() { return prefs.sound !== false; },
     get vibration() { return prefs.vibration !== false; },
+    get shake() { return prefs.shake !== false; },
     set(key, value) {
         prefs[key] = value;
         try { localStorage.setItem('sv_fx', JSON.stringify(prefs)); } catch { /* ignore */ }
@@ -130,14 +131,29 @@ export function vibrate(kind = 'light') {
     } catch { /* device without vibration */ }
 }
 
-// ── screen shake ────────────────────────────────────────────────
-export function shake(strength = 'medium') {
+// ── screen shake (trauma model) ─────────────────────────────────
+// Hits ADD trauma (0..1) that decays in real time; offset = trauma² × smooth summed sines,
+// so light hits barely move and big ones punch, never a random per-frame buzz.
+const TRAUMA = { soft: 0.28, medium: 0.48, hard: 0.78 };
+let trauma = 0, shakeRaf = 0, shakeT = 0, lastT = 0;
+function shakeFrame(now) {
     const el = document.getElementById('root');
-    if (!el) return;
-    el.classList.remove('fx-shake-soft', 'fx-shake-medium', 'fx-shake-hard');
-    void el.offsetWidth; // restart animation
-    el.classList.add(`fx-shake-${strength}`);
-    setTimeout(() => el.classList.remove(`fx-shake-${strength}`), 500);
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    trauma = Math.max(0, trauma - 1.9 * dt);
+    shakeT += dt * 30;
+    const k = trauma * trauma;
+    if (el) {
+        if (k > 0.0005) el.style.transform = `translate3d(${(11 * k * Math.sin(shakeT * 1.7)).toFixed(2)}px, ${(8 * k * Math.sin(shakeT * 2.3)).toFixed(2)}px, 0) rotate(${(0.6 * k * Math.sin(shakeT * 1.1)).toFixed(3)}deg)`;
+        else el.style.transform = '';
+    }
+    if (trauma > 0) shakeRaf = requestAnimationFrame(shakeFrame);
+    else { shakeRaf = 0; if (el) el.style.transform = ''; }
+}
+export function shake(strength = 'medium') {
+    if (prefs.shake === false) return;
+    trauma = Math.min(1, trauma + (TRAUMA[strength] || 0.4));
+    if (!shakeRaf) { lastT = performance.now(); shakeRaf = requestAnimationFrame(shakeFrame); }
 }
 
 const SHAKE = { explode: 'hard', hit: 'soft', cut: 'medium', combo: 'medium', win: 'medium', snake: 'soft', error: 'soft' };
@@ -150,6 +166,8 @@ export const playSound = (type, { haptic = true, shakeScreen = true } = {}) => {
     if (fxSettings.sound) { try { fn(); } catch { /* audio blocked */ } }
     if (haptic) vibrate(HAPTIC[type] || 'light');
     if (shakeScreen && SHAKE[type]) shake(SHAKE[type]);
+    // end-of-game sounds feed SV Pulse rewards (utils/rewards.js)
+    if (type === 'win' || type === 'lose') { try { window.dispatchEvent(new CustomEvent('sv:end-sound', { detail: type })); } catch { /* old webview */ } }
 };
 
 // Every button press in the whole app gets a soft click + light buzz.

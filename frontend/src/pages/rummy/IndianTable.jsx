@@ -7,6 +7,7 @@ import {
     deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel,
 } from './engine';
 import { PlayingCard, CardBack } from './Cards';
+import { adaptiveSkill } from '../../utils/difficulty';
 import {
     LandscapeStage, useStage, useGeom, inRect, useFlights, FlightLayer, TimerRing, Avatar, handLayout, reorderDrop,
     HandFan, useCardDrag, sleep, MiniGroups, ChipBadge, ChipIcon,
@@ -81,7 +82,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     const seatsRef = useRef(null);
     const readyRef = useRef(null);
     if (!seatsRef.current) {
-        const bots = shuffle(BOT_POOL).slice(0, n - 1).map((b) => ({ ...b, isBot: true, skill: 0.72 + Math.random() * 0.16, level: 1 + Math.floor(Math.random() * 18) }));
+        const bots = shuffle(BOT_POOL).slice(0, n - 1).map((b) => ({ ...b, isBot: true, skill: 0.62 + adaptiveSkill('/rummy') * 0.26 + Math.random() * 0.1, level: 1 + Math.floor(Math.random() * 18) }));
         seatsRef.current = [{ name: me.name, avatar: me.avatar, color: '#facc15', isBot: false, level: me.level }, ...bots];
     }
 

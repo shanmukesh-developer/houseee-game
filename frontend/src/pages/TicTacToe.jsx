@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VoiceChat from '../components/VoiceChat';
 import VFXOverlay from '../components/VFXOverlay';
+import { adaptiveSkill } from '../utils/difficulty';
 import { playSound } from '../utils/audio';
 
 // ── rules ───────────────────────────────────────────────────────
@@ -48,7 +49,7 @@ function cpuMove(board, cpu, level) {
     const empty = board.map((v, i) => (v ? -1 : i)).filter(i => i >= 0);
     if (!empty.length) return -1;
     // Easy: sometimes plays a casual move so you can win.
-    if (level === 'easy' && Math.random() < 0.35) return pick(empty);
+    if (level === 'easy' && Math.random() < 0.35 - adaptiveSkill('/tictactoe') * 0.23) return pick(empty);
     let best = -Infinity;
     let picks = [];
     for (const i of empty) {

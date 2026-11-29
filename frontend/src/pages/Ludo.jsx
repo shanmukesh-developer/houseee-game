@@ -8,6 +8,7 @@ import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VFXOverlay from '../components/VFXOverlay';
 import Dice3D from '../components/Dice3D';
+import { adaptiveSkill } from '../utils/difficulty';
 import { playSound } from '../utils/audio';
 
 import PortraitAvatar from '../components/Avatar';
@@ -122,13 +123,14 @@ function localMoveLudo(g0, id, t) {
 // computer picks the best token: capture > finish > leave base > safe star > furthest
 function botChoice(g, id) {
     let best = null, bestScore = -Infinity;
+    const noise = 3 + (1 - adaptiveSkill('/ludo')) * 70;
     for (let t = 0; t < 4; t++) {
         const sim = clone(g);
         const before = sim.tokens[id][t];
         const r = processLudoMove(id, sim.colors[id], t, sim.lastDice, sim);
         if (!r.success) continue;
         const after = sim.tokens[id][t];
-        let score = Math.random() * 3;
+        let score = Math.random() * noise;
         if (r.capturedUser) score += 100;
         if (after === 999) score += 80;
         if (before === -1) score += 40;

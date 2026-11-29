@@ -122,3 +122,33 @@ html, body { background: #070b18; overscroll-behavior: none; -webkit-tap-highlig
 
 @keyframes ludo-point { 0%,100% { transform: translate(0,-50%); } 50% { transform: translate(-4px,-50%); } }
 .ludo-point { animation: ludo-point 0.8s ease-in-out infinite; }
+
+/* Sweet Match: rainbow orb slowly turns, current map node glows */
+@keyframes sm-spin { to { transform: rotate(360deg); } }
+.sm-spin { animation: sm-spin 6s linear infinite; }
+@keyframes sm-pulse { 0%,100% { transform: scale(0.9); opacity: 0.7; } 50% { transform: scale(1.15); opacity: 1; } }
+.sm-pulse { animation: sm-pulse 1.6s ease-in-out infinite; }
+
+/* Brand intro — transform/opacity only so it stays at 60fps on phones */
+.sv-intro { background: radial-gradient(ellipse 80% 55% at 50% 42%, #1c1a4a 0%, #0c1030 45%, #070b18 100%); }
+.sv-intro-rays { position: absolute; left: 50%; top: 42%; width: 760px; height: 760px; margin: -380px 0 0 -380px; border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg, rgba(139,92,246,0.10) 0deg 8deg, transparent 8deg 22deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 62%); mask-image: radial-gradient(circle, #000 0%, transparent 62%);
+  animation: sv-rays 14s linear infinite, sv-fade-in 0.6s ease-out both; will-change: transform; }
+@keyframes sv-rays { to { transform: rotate(360deg); } }
+@keyframes sv-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.sv-intro-logo { animation: sv-logo-pop 0.62s cubic-bezier(.2,1.4,.4,1) both; will-change: transform, opacity; border-radius: 30px; overflow: hidden; }
+@keyframes sv-logo-pop { 0% { opacity: 0; transform: scale(0.6) translateY(14px); } 100% { opacity: 1; transform: scale(1) translateY(0); } }
+.sv-intro-shine { position: absolute; inset: -20% auto -20% -60%; width: 45%; transform: skewX(-20deg) translateX(0);
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent); animation: sv-shine 0.9s 0.45s ease-in-out both; }
+@keyframes sv-shine { 0% { transform: skewX(-20deg) translateX(0); opacity: 1; } 100% { transform: skewX(-20deg) translateX(520%); opacity: 1; } }
+.sv-intro-word { animation: sv-rise 0.5s 0.28s ease-out both; text-shadow: 0 4px 18px rgba(99,102,241,0.55); }
+.sv-intro-tag { animation: sv-rise 0.5s 0.42s ease-out both; }
+@keyframes sv-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+.sv-intro-bar { transform-origin: left; animation: sv-bar 1.35s 0.1s cubic-bezier(.4,0,.2,1) both; }
+@keyframes sv-bar { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* SV Pulse */
+.sv-badge-rays { animation: sv-rays 10s linear infinite; -webkit-mask-image: radial-gradient(circle, #000 20%, transparent 70%); mask-image: radial-gradient(circle, #000 20%, transparent 70%); }
+@keyframes sv-spark { 0%,100% { opacity: 0.55; transform: scale(0.9); } 50% { opacity: 1; transform: scale(1.15); } }
+.sv-spark { display: inline-block; animation: sv-spark 1.4s ease-in-out infinite; }

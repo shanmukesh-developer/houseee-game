@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VoiceChat from '../components/VoiceChat';
 import VFXOverlay from '../components/VFXOverlay';
+import { adaptiveSkill } from '../utils/difficulty';
 import { playSound } from '../utils/audio';
 
 // ── rules (same as the server: an SOS scores and you go again) ──
@@ -59,7 +60,9 @@ function sosCpuMove(board, n) {
         const k = gainIf(b, n, i, L);
         if (k > best) { best = k; scoring = [{ i, L }]; } else if (k && k === best) scoring.push({ i, L });
     }
-    if (scoring.length) return pick(scoring);
+    const skill = adaptiveSkill('/sos');
+    if (scoring.length && Math.random() < 0.6 + skill * 0.4) return pick(scoring);
+    if (Math.random() > 0.55 + skill * 0.45) return { i: pick(empties), L: Math.random() < 0.5 ? 'S' : 'O' };
     let low = Infinity, safest = [];
     for (const i of empties) for (const L of ['S', 'O']) {
         b[i] = L;

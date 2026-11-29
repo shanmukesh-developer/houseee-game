@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, RotateCcw, Crown } from 'lucide-react';
 import { playSound } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 // Glossy jewel look shared by board, tray and dragged piece.
 const jewel = (color, size) => {
@@ -144,6 +145,11 @@ export default function BlockBlast() {
         return Math.max(24, Math.min(60, Math.floor(Math.min(byWidth, byHeight))));
     };
     const [cellSize, setCellSize] = useState(fitCell);
+    const [over, setOver] = useState(null);           // game over card
+    const rescueRef = useRef(false);                  // one free rescue per game
+    const startBestRef = useRef(parseInt(localStorage.getItem(HS_KEY) || '0', 10));
+    const scoreRef = useRef(0);
+    scoreRef.current = score;
     cellSzRef.current = cellSize;
     useEffect(() => {
         const measure = () => setCellSize(fitCell());
@@ -181,7 +187,9 @@ export default function BlockBlast() {
                 const scored = fittable
                     .map(s => ({ s, v: shapeLineScore(s.shape, b) }))
                     .sort((a, z) => z.v - a.v);
-                const topN = scored.slice(0, Math.min(4, scored.length));
+                // early on: only the 4 most helpful shapes; every 1,500 points one more shape joins the pool
+                const pool = 4 + Math.floor((scoreRef.current || 0) / 1500);
+                const topN = scored.slice(0, Math.min(pool, scored.length));
                 picked = topN[Math.floor(Math.random() * topN.length)].s;
             } else {
                 picked = SHAPES[0]; // single cell fallback
@@ -201,8 +209,18 @@ export default function BlockBlast() {
         const available = blocks.filter(b => !b.isUsed);
         if (!available.length) { generateBlocks(board); return; }
         const stuck = !available.some(b => fitsAnywhere(b.shape, board));
+        if (stuck && rescueRef.current) {
+            // second time stuck → game over
+            const sc = scoreRef.current;
+            const newBest = sc > startBestRef.current;
+            setOver({ score: sc, best: Math.max(sc, startBestRef.current), newBest });
+            reportGame(newBest ? 'best' : 'lose', { bonus: Math.min(90, Math.floor(sc / 150)) });
+            playSound(newBest ? 'win' : 'lose');
+            return;
+        }
         if (stuck) {
-            setNudge('💡 Board is full! Clear some lines!');
+            rescueRef.current = true;
+            setNudge('🛟 Rescue pieces! One last chance');
             setTimeout(() => setNudge(null), 2500);
             const tiny = SHAPES.filter(s => s.shape.flat().filter(v => v).length <= 2);
             const picks = tiny.sort(() => Math.random() - 0.5).slice(0, 3);
@@ -450,6 +468,9 @@ export default function BlockBlast() {
         setBursts([]);
         setPopups([]);
         streakRef.current = 0;
+        rescueRef.current = false;
+        startBestRef.current = parseInt(localStorage.getItem(HS_KEY) || '0', 10);
+        setOver(null);
     };
     const leaveRoom = () => { setRoomCode(null); setGameType(null); navigate('/'); };
     if (!user) return null;
@@ -638,6 +659,24 @@ export default function BlockBlast() {
                     </div>
                 </div>
             )}
+            <AnimatePresence>
+                {over && (
+                    <motion.div className="fixed inset-0 z-[80] grid place-items-center bg-[#0b1233]/80 px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                        <motion.div initial={{ scale: 0.8, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+                            className="w-full max-w-xs rounded-[26px] p-[2px] bg-gradient-to-b from-sky-300 via-indigo-400 to-fuchsia-500 shadow-2xl">
+                            <div className="rounded-[24px] bg-gradient-to-b from-[#24346f] to-[#141d45] px-6 py-6 text-center">
+                                <div className="text-[11px] font-black tracking-[0.35em] text-sky-200/80">{over.newBest ? 'NEW BEST' : 'NO MORE MOVES'}</div>
+                                <div className="mt-2 font-display text-6xl font-black bb-score">{over.score.toLocaleString('en-IN')}</div>
+                                <div className="mt-2 flex items-center justify-center gap-1.5 text-sm font-bold text-amber-200"><Crown size={16} className="fill-amber-300 text-amber-400" /> Best {over.best.toLocaleString('en-IN')}</div>
+                                <div className="mt-6 flex gap-2">
+                                    <button onClick={leaveRoom} className="flex-1 py-3 rounded-2xl font-black bg-white/10 border border-white/15">Home</button>
+                                    <button onClick={restartGame} className="flex-[1.5] py-3 rounded-2xl font-display text-lg font-black text-[#1a1033] bg-gradient-to-b from-yellow-200 to-amber-400 shadow-[0_4px_0_#b45309] flex items-center justify-center gap-1.5"><RotateCcw size={18} /> Play again</button>
+                                </div>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
         </div>
     );
 }

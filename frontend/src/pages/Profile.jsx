@@ -7,7 +7,7 @@ import {
     Volume2, VolumeX, Vibrate, VibrateOff, LogOut, Users, CloudSun, Crown, Shield,
 } from 'lucide-react';
 import { AVATARS } from '../games';
-import { fxSettings, playSound, vibrate } from '../utils/audio';
+import { fxSettings, playSound, vibrate, shake } from '../utils/audio';
 import { CollegeCrest } from './Leaderboard';
 
 import PortraitAvatar from '../components/Avatar';
@@ -170,7 +170,7 @@ export default function Profile() {
     const [otherDraft, setOtherDraft] = useState('');
     const [savingCollege, setSavingCollege] = useState(false);
     const [clanDraft, setClanDraft] = useState(user?.clan || '');
-    const [fx, setFx] = useState({ sound: fxSettings.sound, vibration: fxSettings.vibration });
+    const [fx, setFx] = useState({ sound: fxSettings.sound, vibration: fxSettings.vibration, shake: fxSettings.shake });
     const [toast, setToast] = useState(null);
 
     useEffect(() => { if (!user) navigate('/', { replace: true }); }, [user, navigate]);
@@ -266,6 +266,7 @@ export default function Profile() {
         setFx(s => ({ ...s, [key]: value }));
         if (value && key === 'sound') playSound('coin', { haptic: false, shakeScreen: false });
         if (value && key === 'vibration') vibrate('medium');
+        if (value && key === 'shake') shake('medium');
     };
 
     const logout = () => {
@@ -392,6 +393,7 @@ export default function Profile() {
                     <div className="px-4 pt-3.5 pb-1 text-[11px] font-black uppercase tracking-[0.18em] text-white/45 border-0">Game feel</div>
                     <PfToggle on={fx.sound} onChange={(v) => toggleFx('sound', v)} label="Sound effects" sub="Taps, wins and game sounds" IconOn={Volume2} IconOff={VolumeX} />
                     <PfToggle on={fx.vibration} onChange={(v) => toggleFx('vibration', v)} label="Vibration" sub="Haptic buzz on taps and big moments" IconOn={Vibrate} IconOff={VibrateOff} />
+                    <PfToggle on={fx.shake} onChange={(v) => toggleFx('shake', v)} label="Screen shake" sub="Gentle shake on explosions and big combos" IconOn={Vibrate} IconOff={VibrateOff} />
                     <div className="flex items-center gap-3 px-4 py-3">
                         <span className="w-10 h-10 rounded-xl grid place-items-center bg-emerald-400/15 text-emerald-200"><Users size={20} /></span>
                         <span className="flex-1 min-w-0">

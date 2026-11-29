@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import Intro from './components/Intro';
+import RewardBurst from './components/RewardBurst';
 import { motion, AnimatePresence } from 'framer-motion';
 import Home from './pages/Home';
 import GameRoom from './pages/GameRoom';
@@ -154,6 +155,7 @@ function App() {
   return (
     <AppContext.Provider value={{ user, setUser, socket, gameState, setGameState, myTickets, setMyTickets, roomCode, setRoomCode, gameType, setGameType }}>
       {!introDone && <Intro onComplete={() => setIntroDone(true)} />}
+      <RewardBurst />
       {/* In-game banners (replace browser alerts) */}
       <div className="fixed top-0 inset-x-0 z-[300] flex flex-col items-center gap-2 pt-[max(env(safe-area-inset-top),12px)] px-4 pointer-events-none">
         <AnimatePresence>

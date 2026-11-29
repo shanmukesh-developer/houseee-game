@@ -8,6 +8,7 @@ import {
     smartGroups, pickDiscard, botWantsOpen, planBotTurn,
 } from './meldEngine';
 import { PlayingCard, CardBack } from './Cards';
+import { adaptiveSkill } from '../../utils/difficulty';
 import {
     LandscapeStage, useStage, useGeom, inRect, useFlights, FlightLayer, TimerRing, Avatar, handLayout, reorderDrop,
     HandFan, useCardDrag, sleep, nextFrame, MiniGroups, ChipBadge, ChipIcon,
@@ -89,7 +90,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
     const dealerRef = useRef(Math.floor(Math.random() * n));
     const seatsRef = useRef(null);
     if (!seatsRef.current) {
-        const bots = shuffle(BOT_POOL).slice(0, n - 1).map((b) => ({ ...b, isBot: true, skill: 0.7 + Math.random() * 0.2, level: 1 + Math.floor(Math.random() * 18) }));
+        const bots = shuffle(BOT_POOL).slice(0, n - 1).map((b) => ({ ...b, isBot: true, skill: 0.6 + adaptiveSkill('/rummy') * 0.28 + Math.random() * 0.1, level: 1 + Math.floor(Math.random() * 18) }));
         seatsRef.current = [{ name: me.name, avatar: me.avatar, color: '#facc15', isBot: false, level: me.level }, ...bots];
     }
 

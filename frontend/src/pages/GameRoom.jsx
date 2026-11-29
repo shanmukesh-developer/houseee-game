@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 import PortraitAvatar from '../components/Avatar';
 // ── constants ───────────────────────────────────────────────────
@@ -139,6 +140,13 @@ export default function GameRoom() {
     const leaveRoom = () => { setRoomCode(null); setGameType(null); navigate('/'); };
 
     useEffect(() => { if (!user || !roomCode) navigate('/'); }, [user, roomCode, navigate]);
+    // SV Pulse reward once the full house is claimed
+    const fullHouseBy = winners.fullHouse?.userId;
+    useEffect(() => {
+        if (!fullHouseBy || !user) return;
+        const mine = CLAIMS.filter(c => winners[c.id]?.userId === user.id).length;
+        reportGame(fullHouseBy === user.id ? 'win' : 'lose', { bonus: mine * 15 });
+    }, [fullHouseBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Chat
     useEffect(() => {

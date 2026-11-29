@@ -8,6 +8,8 @@ import { gameByKey, AVATARS } from '../games';
 import { playSound } from '../utils/audio';
 
 import PortraitAvatar from '../components/Avatar';
+import { LevelBadge } from '../components/RewardBurst';
+import { loadPulse, levelInfo } from '../utils/rewards';
 const newUserId = () => 'user_' + (crypto?.randomUUID?.().replace(/-/g, '').slice(0, 16) || Math.random().toString(36).slice(2, 14));
 
 // Games whose screens are routed in App.jsx (new ones are added here when they ship).
@@ -66,6 +68,14 @@ export default function Home() {
     const [joinCode, setJoinCode] = useState('');
     const [sheetGame, setSheetGame] = useState(null);
     const [joinOpen, setJoinOpen] = useState(false);
+    const [pulse, setPulse] = useState(loadPulse);
+    useEffect(() => {
+        const on = () => setPulse(loadPulse());
+        window.addEventListener('sv:reward', on);
+        return () => window.removeEventListener('sv:reward', on);
+    }, []);
+    const pulseInfo = levelInfo(pulse.xp);
+    const sparkReady = pulse.lastSparkDay !== new Date().toISOString().slice(0, 10);
     const [profileFor, setProfileFor] = useState(null); // action waiting for a name
     const [pending, setPending] = useState(false);
     const [slide, setSlide] = useState(0);
@@ -146,10 +156,15 @@ export default function Home() {
                     <button onClick={() => (user ? navigate('/profile') : setProfileFor(() => () => {}))} className="flex items-center gap-2.5 min-w-0">
                         <span className="relative w-11 h-11 shrink-0 rounded-2xl grid place-items-center text-2xl bg-gradient-to-br from-violet-500 to-sky-500 p-[2px]">
                             <span className="w-full h-full rounded-[14px] bg-[#0b1029] grid place-items-center overflow-hidden">{user ? <PortraitAvatar id={user.avatar} size={38} /> : '🎮'}</span>
+                            <span className="absolute -right-2 -bottom-2"><LevelBadge level={pulseInfo.level} tier={pulseInfo.tier} size={22} /></span>
                         </span>
                         <span className="text-left min-w-0">
                             <span className="block font-display font-extrabold text-base leading-tight truncate max-w-[150px]">{user ? user.name : 'Guest player'}</span>
-                            <span className="block text-[10px] font-bold uppercase tracking-[0.18em] text-sky-300">{user ? `${user.gamesWon || 0} wins` : 'Tap to set name'}</span>
+                            <span className="flex items-center gap-1.5 mt-0.5">
+                                <span className="text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: pulseInfo.tier.from }}>{pulseInfo.tier.name}</span>
+                                <span className="relative w-16 h-1.5 rounded-full bg-white/10 overflow-hidden"><span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.max(4, pulseInfo.pct * 100)}%`, background: `linear-gradient(90deg,${pulseInfo.tier.from},${pulseInfo.tier.to})` }} /></span>
+                                {sparkReady && <span className="text-[10px] font-black text-yellow-300 sv-spark" title="First game today gives bonus XP">⚡</span>}
+                            </span>
                         </span>
                     </button>
                     <div className="ml-auto flex items-center gap-2">
