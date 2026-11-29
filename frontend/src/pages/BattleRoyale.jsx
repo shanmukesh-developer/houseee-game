@@ -1,15 +1,21 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Copy, Check, Crown, RotateCcw, Users, Skull, Timer, Crosshair, Heart, Shield, Zap, Lock, LogOut } from 'lucide-react';
+import { ArrowLeft, Copy, Check, Crown, RotateCcw, Users, Skull, Timer, Crosshair, Heart, Shield, Zap, Lock, HelpCircle, Home as HomeIcon } from 'lucide-react';
 import { AppContext } from '../context/AppContext';
 import { playSound, shake } from '../utils/audio';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
+import PortraitAvatar from '../components/Avatar';
+import { reportGame } from '../utils/rewards';
 
 // ── Battle Royale ───────────────────────────────────────────────
 // Server protocol (unchanged): moveBR {x,y,angle} · shootBR {angle} · startGame · restartGame
 // World is 0..100 on both axes. Server ticks every 50ms.
+// Smoothness: rivals are drawn from a snapshot buffer (interpolated ~1.4 ticks behind, short extrapolation),
+// you are predicted locally; loot / bodies / vignette are cached sprites (no per-frame gradients or shadowBlur).
+// Twist (client-only): "Bounty Crown" — the top fragger (2+ kills) wears a gold crown everyone can see;
+// taking them out announces BOUNTY CLAIMED. Plus a kill-streak announcer for quick multi-kills.
 
 const HEX = { red: '#ef4444', blue: '#3b82f6', green: '#22c55e', yellow: '#facc15', purple: '#a855f7', orange: '#f97316', pink: '#ec4899', cyan: '#22d3ee', gray: '#94a3b8' };
 const colorOf = (c) => HEX[c] || (typeof c === 'string' && c.startsWith('#') ? c : '#94a3b8');
@@ -20,7 +26,104 @@ const mix = (hex, amt) => {
     r = Math.round(r + (t - r) * p); g = Math.round(g + (t - g) * p); b = Math.round(b + (t - b) * p);
     return `rgb(${r},${g},${b})`;
 };
-const initialOf = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && String(p.avatar).length <= 2) ? p.avatar : (p?.name?.[0] || '?').toUpperCase();
+const isPortrait = (a) => typeof a === 'string' && /^a\d+$/.test(a);
+const initialOf = (p) => (p?.avatar && !isPortrait(p.avatar) && String(p.avatar).length <= 2) ? p.avatar : (p?.name?.[0] || '?').toUpperCase();
+const SEEN_KEY = 'sv_seen_battleroyale';
+
+// ── snapshot interpolation buffer: [{ t, m: { id: { x, y, a, alive } } }] ──
+function sampleSnap(buf, id, t) {
+    if (!buf.length) return null;
+    let i = buf.length - 1;
+    while (i > 0 && buf[i].t > t) i--;
+    const A = buf[i], B = buf[i + 1];
+    const pa = A.m[id];
+    if (!pa) return B?.m[id] || null;
+    if (B && B.t > A.t) {
+        const pb = B.m[id];
+        if (!pb || !pb.alive) return pa;
+        const k = clamp((t - A.t) / (B.t - A.t), 0, 1);
+        if (Math.hypot(pb.x - pa.x, pb.y - pa.y) > 12) return k < 0.5 ? pa : pb;
+        return { x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k, a: lerpAngle(pa.a, pb.a, k), alive: true };
+    }
+    const p0 = buf[i - 1]?.m[id];
+    if (!p0 || t <= A.t) return pa;
+    const span = A.t - buf[i - 1].t;
+    if (span <= 0 || Math.hypot(pa.x - p0.x, pa.y - p0.y) > 8) return pa;
+    const k = Math.min(t - A.t, 90) / span;
+    return { x: pa.x + (pa.x - p0.x) * k, y: pa.y + (pa.y - p0.y) * k, a: pa.a, alive: pa.alive };
+}
+
+// ── cached sprites ──
+const sprites = new Map();
+function sprite(key, px, paint) {
+    let c = sprites.get(key);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = c.height = px;
+    paint(c.getContext('2d'), px);
+    sprites.set(key, c);
+    return c;
+}
+// loot crate incl. glow, world size 5.2 units centred
+const lootSprite = (type) => sprite(`loot:${type}`, 112, (g, px) => {
+    const info = LOOT[type] || LOOT.health;
+    const u = px / 5.2;
+    g.setTransform(u, 0, 0, u, px / 2, px / 2);
+    const glow = g.createRadialGradient(0, 0, 0, 0, 0, 2.6);
+    glow.addColorStop(0, info.color + '66'); glow.addColorStop(1, info.color + '00');
+    g.fillStyle = glow; g.beginPath(); g.arc(0, 0, 2.6, 0, Math.PI * 2); g.fill();
+    const lg = g.createLinearGradient(0, -1.2, 0, 1.2);
+    lg.addColorStop(0, mix(info.color, 0.35)); lg.addColorStop(1, mix(info.color, -0.35));
+    rr(g, -1.15, -1.15, 2.3, 2.3, 0.55); g.fillStyle = lg; g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 0.14; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.3)'; rr(g, -0.95, -1.0, 1.9, 0.75, 0.35); g.fill();
+    g.scale(0.82, 0.82); drawLootIcon(g, type);
+});
+// glossy body disc, world radius 1.55 → sprite covers 3.2 units
+const bodySprite = (col) => sprite(`body:${col}`, 72, (g, px) => {
+    const R = 1.55, u = px / 3.2;
+    g.setTransform(u, 0, 0, u, px / 2, px / 2);
+    const bg = g.createRadialGradient(-R * 0.35, -R * 0.45, R * 0.08, 0, 0, R);
+    bg.addColorStop(0, mix(col, 0.55)); bg.addColorStop(0.55, col); bg.addColorStop(1, mix(col, -0.45));
+    g.fillStyle = bg; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.92)'; g.lineWidth = 0.22; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.42)';
+    g.beginPath(); g.ellipse(-R * 0.3, -R * 0.48, R * 0.5, R * 0.26, -0.45, 0, Math.PI * 2); g.fill();
+});
+
+function Avatar({ p, color, size = 28 }) {
+    if (isPortrait(p?.avatar)) return <PortraitAvatar id={p.avatar} size={size} />;
+    return (
+        <div className="rounded-full grid place-items-center font-black border-2 border-white/80 shrink-0"
+            style={{ width: size, height: size, fontSize: size * 0.42, background: `linear-gradient(160deg, ${mix(color, 0.35)}, ${color} 60%, ${mix(color, -0.35)})` }}>{initialOf(p)}</div>
+    );
+}
+
+function HowToCard({ onClose }) {
+    return (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] grid place-items-center p-5 bg-black/60" onClick={onClose}>
+            <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 22 }} onClick={e => e.stopPropagation()}
+                className="w-full max-w-[330px] rounded-[28px] p-5 bg-[radial-gradient(ellipse_at_top,#7c2d12,#1c0a04_75%)] border border-orange-200/25 shadow-[0_30px_70px_-20px_rgba(0,0,0,0.95)]">
+                <div className="font-display font-extrabold text-2xl text-center">How to play</div>
+                <div className="mt-4 space-y-3">
+                    {[
+                        ['🕹️', 'Move with the left stick. Grab an orange crate to get a gun.'],
+                        ['🎯', 'Hold FIRE (aim locks on rivals ahead) or tap the map to shoot there.'],
+                        ['👑', 'Stay inside the purple ring. Top fragger wears the Bounty Crown!'],
+                    ].map(([e, t]) => (
+                        <div key={t} className="flex items-start gap-3 text-[14px] leading-snug text-orange-50/90">
+                            <span className="w-9 h-9 shrink-0 rounded-xl bg-white/10 grid place-items-center text-lg">{e}</span>
+                            <span className="pt-1.5">{t}</span>
+                        </div>
+                    ))}
+                </div>
+                <button onClick={onClose} className="btn-primary w-full mt-5 text-lg" style={{ background: 'linear-gradient(135deg,#fb923c,#ea580c)' }}>Play</button>
+            </motion.div>
+        </motion.div>
+    );
+}
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmtTime = (s) => { const t = Math.max(0, Math.floor(s || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const rng = (seed) => { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; };
@@ -137,6 +240,21 @@ function drawLootIcon(g, type) {
     }
 }
 
+// gold bounty crown (screen space, s = width in px)
+function drawCrown(g, x, y, s) {
+    g.save(); g.translate(x, y);
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    g.beginPath(); g.ellipse(0, s * 0.42, s * 0.7, s * 0.16, 0, 0, Math.PI * 2); g.fill();
+    g.beginPath();
+    g.moveTo(-s * 0.65, s * 0.35); g.lineTo(-s * 0.75, -s * 0.35); g.lineTo(-s * 0.3, 0); g.lineTo(0, -s * 0.55);
+    g.lineTo(s * 0.3, 0); g.lineTo(s * 0.75, -s * 0.35); g.lineTo(s * 0.65, s * 0.35); g.closePath();
+    g.fillStyle = '#facc15'; g.fill();
+    g.lineWidth = 1.2; g.strokeStyle = '#92400e'; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.65)'; g.fillRect(-s * 0.5, s * 0.08, s * 0.5, s * 0.1);
+    g.fillStyle = '#ef4444'; g.beginPath(); g.arc(0, s * 0.15, s * 0.11, 0, Math.PI * 2); g.fill();
+    g.restore();
+}
+
 function useViewport() {
     const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
     useEffect(() => {
@@ -224,6 +342,36 @@ export default function BattleRoyale() {
     const [feed, setFeed] = useState([]);
     const [toast, setToast] = useState(null);
     const [copied, setCopied] = useState(false);
+    const [howTo, setHowTo] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const [announce, setAnnounce] = useState(null);
+    const snaps = useRef([]);
+    const tickMs = useRef(50);
+    const lastSnapAt = useRef(0);
+    const bounty = useRef(null);            // current Bounty Crown holder
+    const streak = useRef({ n: 0, at: 0 });
+    const reported = useRef(false);
+    const closeHowTo = () => { setHowTo(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
+
+    // raw snapshots straight from the socket (accurate arrival times for interpolation)
+    useEffect(() => {
+        if (!socket) return;
+        const on = (st) => {
+            if (!st || st.gameType !== 'battleroyale') return;
+            const t = performance.now();
+            const buf = snaps.current;
+            const m = {};
+            for (const [id, p] of Object.entries(st.playersState || {})) m[id] = { x: p.x, y: p.y, a: p.angle || 0, alive: p.isAlive };
+            const last = buf[buf.length - 1];
+            if (last) { const d = t - last.t; if (d > 10 && d < 300) tickMs.current += (d - tickMs.current) * 0.1; }
+            buf.push({ t, m });
+            if (buf.length > 16) buf.shift();
+            lastSnapAt.current = t;
+        };
+        socket.on('gameStateUpdate', on);
+        return () => socket.off('gameStateUpdate', on);
+    }, [socket]);
+
+    useEffect(() => { if (!announce) return; const id = setTimeout(() => setAnnounce(null), 1500); return () => clearTimeout(id); }, [announce]);
 
     const say = useCallback((text) => {
         setToast({ text, id: Date.now() });
@@ -249,11 +397,15 @@ export default function BattleRoyale() {
         const nameOf = (id) => (id === myId ? 'You' : players.find(p => p.id === id)?.name || 'Player');
 
         if (sn.prevStatus !== gs.status) {
-            if (gs.status === 'finished' && sn.prevStatus) {
-                if (gs.winner && gs.winner === myId) playSound('win'); else if (amIPlaying) playSound('lose');
+            if (gs.status === 'finished' && sn.prevStatus && !reported.current) {
+                reported.current = true;
+                const won = gs.winner && gs.winner === myId;
+                if (amIPlaying) reportGame(won ? 'win' : 'lose', { bonus: Math.min(40, (gs.playersState?.[myId]?.kills || 0) * 10) });
+                if (won) playSound('win'); else if (amIPlaying) playSound('lose');
             }
             if (gs.status === 'playing' && sn.prevStatus && sn.prevStatus !== 'playing') {
                 me.current.ready = false; disp.current = {}; fx.current.deaths = {}; fx.current.floats = [];
+                reported.current = false; bounty.current = null; streak.current = { n: 0, at: 0 };
                 playSound('turn');
             }
             sn.prevStatus = gs.status;
@@ -307,6 +459,14 @@ export default function BattleRoyale() {
                 if (h.type === 'kill' && h.killer === myId && h.victim !== myId) {
                     playSound('clear', { shakeScreen: false });
                     addFloat(m.x, m.y - 4, 'ELIMINATED!', '#fdba74', true);
+                    const sk = streak.current;
+                    sk.n = now - sk.at < 7000 ? sk.n + 1 : 1; sk.at = now;
+                    const names = { 2: 'DOUBLE TAKE!', 3: 'TRIPLE THREAT!', 4: 'RAMPAGE!', 5: 'UNTOUCHABLE!' };
+                    if (sk.n >= 2) { setAnnounce({ id: h.id, text: names[Math.min(5, sk.n)], sub: `${sk.n} quick eliminations`, gold: false }); playSound('combo', { shakeScreen: false }); }
+                }
+                if (h.type === 'kill' && bounty.current && h.victim === bounty.current && h.killer !== h.victim) {
+                    setAnnounce({ id: `${h.id}b`, text: 'BOUNTY CLAIMED!', sub: `${nameOf(h.killer)} toppled ${nameOf(h.victim) === 'You' ? 'you' : nameOf(h.victim)}`, gold: true });
+                    if (h.killer === myId) playSound('coin', { shakeScreen: false });
                 }
             }
             if (h.type === 'pickup' && h.player === myId) {
@@ -316,6 +476,23 @@ export default function BattleRoyale() {
                 burst(m.x, m.y, info.color, 10);
             }
         });
+
+        // Bounty Crown: unique top fragger with 2+ kills who is still alive
+        {
+            let best = null, bk = 1, tie = false;
+            for (const [id, st] of Object.entries(gs.playersState || {})) {
+                if (!st.isAlive) continue;
+                const k = st.kills || 0;
+                if (k > bk) { bk = k; best = id; tie = false; } else if (k === bk && k > 1) tie = true;
+            }
+            const cur = bounty.current, cs = cur && gs.playersState?.[cur];
+            const nb = tie ? (cs?.isAlive && (cs.kills || 0) === bk ? cur : null) : best;
+            if (nb && nb !== cur && gs.status === 'playing') {
+                const bs = gs.playersState[nb];
+                addFloat(nb === myId ? m.x : bs.x, (nb === myId ? m.y : bs.y) - 4.5, nb === myId ? 'YOU WEAR THE CROWN' : 'NEW BOUNTY', '#fde047', true);
+            }
+            bounty.current = nb;
+        }
 
         const near = newBullets.filter(b => b.ownerId !== myId && Math.hypot(b.x - m.x, b.y - m.y) < 32);
         if (near.length && now - sn.lastShotSnd > 90) { sn.lastShotSnd = now; playSound('shoot', { haptic: false, shakeScreen: false }); }
@@ -376,7 +553,7 @@ export default function BattleRoyale() {
     // canvas backing store follows the arena size
     useEffect(() => {
         const cv = canvasRef.current; if (!cv) return;
-        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         cv.width = Math.round(size * dpr); cv.height = Math.round(size * dpr);
     }, [size]);
 
@@ -448,14 +625,10 @@ export default function BattleRoyale() {
                 g.beginPath(); g.moveTo(R + 0.95, 0); g.lineTo(R + 0.2, -0.55); g.lineTo(R + 0.2, 0.55); g.closePath(); g.fill();
             }
             g.restore();
-            const bg = g.createRadialGradient(-R * 0.35, -R * 0.45, R * 0.08, 0, 0, R);
-            bg.addColorStop(0, mix(col, 0.55)); bg.addColorStop(0.55, col); bg.addColorStop(1, mix(col, -0.45));
-            g.fillStyle = bg; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
-            g.strokeStyle = 'rgba(255,255,255,0.92)'; g.lineWidth = 0.22; g.stroke();
             const hit = now - (d.hitAt || 0);
-            if (hit < 240) { g.fillStyle = `rgba(255,70,70,${0.45 * (1 - hit / 240)})`; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill(); }
-            g.fillStyle = 'rgba(255,255,255,0.42)';
-            g.beginPath(); g.ellipse(-R * 0.3, -R * 0.48, R * 0.5, R * 0.26, -0.45, 0, Math.PI * 2); g.fill();
+            const pop = hit < 160 ? 1 + 0.12 * Math.sin((hit / 160) * Math.PI) : 1; // squash-pop on hit
+            g.drawImage(bodySprite(col), -1.6 * pop, -1.6 * pop, 3.2 * pop, 3.2 * pop);
+            if (hit < 240) { g.fillStyle = `rgba(255,70,70,${0.45 * (1 - hit / 240)})`; g.beginPath(); g.arc(0, 0, R * pop, 0, Math.PI * 2); g.fill(); }
             if (s.shield) {
                 g.fillStyle = 'rgba(96,165,250,0.14)'; g.strokeStyle = 'rgba(165,205,255,0.9)'; g.lineWidth = 0.16;
                 g.beginPath(); g.arc(0, 0, R + 0.62, 0, Math.PI * 2); g.fill(); g.stroke();
@@ -465,6 +638,7 @@ export default function BattleRoyale() {
             g.restore();
         };
 
+        let vig = null, vigW = 0;
         const draw = (now, dt) => {
             const cv = canvasRef.current; if (!cv) return;
             const g = cv.getContext('2d');
@@ -497,26 +671,15 @@ export default function BattleRoyale() {
             }
 
             // loot
+            g.fillStyle = 'rgba(0,0,0,0.3)';
             for (const l of st?.loot || []) {
-                const info = LOOT[l.type] || LOOT.health;
                 const bob = Math.sin(now / 380 + (l.id || 0)) * 0.22;
-                g.save(); g.translate(l.x, l.y);
-                const glow = g.createRadialGradient(0, 0, 0, 0, 0, 2.6);
-                glow.addColorStop(0, info.color + '66'); glow.addColorStop(1, info.color + '00');
-                g.fillStyle = glow; g.beginPath(); g.arc(0, 0, 2.6, 0, Math.PI * 2); g.fill();
-                g.fillStyle = 'rgba(0,0,0,0.3)'; g.beginPath(); g.ellipse(0.2, 1.15, 1.15, 0.45, 0, 0, Math.PI * 2); g.fill();
-                g.translate(0, bob - 0.2);
-                const lg = g.createLinearGradient(0, -1.2, 0, 1.2);
-                lg.addColorStop(0, mix(info.color, 0.35)); lg.addColorStop(1, mix(info.color, -0.35));
-                rr(g, -1.15, -1.15, 2.3, 2.3, 0.55); g.fillStyle = lg; g.fill();
-                g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 0.14; g.stroke();
-                g.fillStyle = 'rgba(255,255,255,0.3)'; rr(g, -0.95, -1.0, 1.9, 0.75, 0.35); g.fill();
-                g.scale(0.82, 0.82); drawLootIcon(g, l.type);
-                g.restore();
+                g.beginPath(); g.ellipse(l.x + 0.2, l.y + 1.15, 1.15 - bob * 0.4, 0.45, 0, 0, Math.PI * 2); g.fill();
+                g.drawImage(lootSprite(l.type), l.x - 2.6, l.y - 2.8 + bob, 5.2, 5.2);
             }
 
             // zone / storm
-            const since = Math.min(80, now - S.current.at);
+            const since = Math.min(80, now - (lastSnapAt.current || S.current.at));
             const z = st?.zone || { cx: 50, cy: 50, radius: 100 };
             const zr = Math.max(0.01, z.radius - (L.status === 'playing' ? (since / 1000) * 1 : 0));
             g.save();
@@ -529,9 +692,8 @@ export default function BattleRoyale() {
             g.restore();
             g.save();
             g.beginPath(); g.arc(z.cx, z.cy, zr, 0, Math.PI * 2);
-            g.shadowColor = '#c084fc'; g.shadowBlur = 10 * dpr;
+            g.strokeStyle = 'rgba(192,132,252,0.28)'; g.lineWidth = 2.2; g.stroke();
             g.strokeStyle = 'rgba(221,190,255,0.95)'; g.lineWidth = 0.7; g.stroke();
-            g.shadowBlur = 0;
             g.setLineDash([1.6, 1.6]); g.lineDashOffset = -now / 160;
             g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 0.22;
             g.beginPath(); g.arc(z.cx, z.cy, Math.max(0.01, zr - 0.9), 0, Math.PI * 2); g.stroke();
@@ -543,10 +705,10 @@ export default function BattleRoyale() {
             for (const b of st?.bullets || []) {
                 const x = b.x + b.vx * tk, y = b.y + b.vy * tk;
                 const sx = x - b.vx * 2.4, sy = y - b.vy * 2.4;
-                const tg = g.createLinearGradient(sx, sy, x, y);
-                tg.addColorStop(0, 'rgba(255,160,50,0)'); tg.addColorStop(1, 'rgba(255,225,140,0.95)');
-                g.strokeStyle = tg; g.lineWidth = 0.5;
+                g.strokeStyle = 'rgba(255,160,50,0.35)'; g.lineWidth = 0.55;
                 g.beginPath(); g.moveTo(sx, sy); g.lineTo(x, y); g.stroke();
+                g.strokeStyle = 'rgba(255,225,140,0.95)'; g.lineWidth = 0.4;
+                g.beginPath(); g.moveTo((sx + x) / 2, (sy + y) / 2); g.lineTo(x, y); g.stroke();
                 g.fillStyle = 'rgba(255,170,60,0.35)'; g.beginPath(); g.arc(x, y, 0.9, 0, Math.PI * 2); g.fill();
                 g.fillStyle = '#fffbe6'; g.beginPath(); g.arc(x, y, 0.36, 0, Math.PI * 2); g.fill();
             }
@@ -554,7 +716,8 @@ export default function BattleRoyale() {
             // players (me on top)
             const list = (st?.players || []).filter(p => st.playersState?.[p.id]?.isAlive)
                 .sort((a, b) => (a.id === L.myId) - (b.id === L.myId));
-            const k = 1 - Math.exp(-dt * 16);
+            const k = 1 - Math.exp(-dt * 28);
+            const renderT = now - Math.min(160, tickMs.current * 1.4 + 10);
             const labels = [];
             for (const p of list) {
                 const s = st.playersState[p.id];
@@ -562,8 +725,11 @@ export default function BattleRoyale() {
                 let d = disp.current[p.id];
                 if (!d) d = disp.current[p.id] = { x: s.x, y: s.y, a: s.angle || 0 };
                 if (isMe && m.ready) { d.x = m.x; d.y = m.y; d.a = m.a; }
-                else if (Math.hypot(s.x - d.x, s.y - d.y) > 15) { d.x = s.x; d.y = s.y; }
-                else { d.x += (s.x - d.x) * k; d.y += (s.y - d.y) * k; d.a = lerpAngle(d.a, s.angle || 0, k); }
+                else {
+                    const tgt = sampleSnap(snaps.current, p.id, renderT) || { x: s.x, y: s.y, a: s.angle || 0 };
+                    if (Math.hypot(tgt.x - d.x, tgt.y - d.y) > 15) { d.x = tgt.x; d.y = tgt.y; d.a = tgt.a; }
+                    else { d.x += (tgt.x - d.x) * k; d.y += (tgt.y - d.y) * k; d.a = lerpAngle(d.a, tgt.a, k); }
+                }
                 const col = colorOf(st.colors?.[p.id]);
                 drawPlayer(g, d, s, col, isMe, now);
                 labels.push({ p, s, d, isMe, col });
@@ -605,11 +771,10 @@ export default function BattleRoyale() {
                 rr(g, sx - bw / 2 - 1, by - 3, bw + 2, 6, 3); g.fillStyle = 'rgba(8,10,20,0.7)'; g.fill();
                 const hp = clamp(s.hp, 0, 100) / 100;
                 if (hp > 0) {
-                    const hg = g.createLinearGradient(0, by - 2, 0, by + 2);
-                    const hc = hp > 0.6 ? ['#86efac', '#16a34a'] : hp > 0.3 ? ['#fde047', '#ca8a04'] : ['#fca5a5', '#dc2626'];
-                    hg.addColorStop(0, hc[0]); hg.addColorStop(1, hc[1]);
-                    rr(g, sx - bw / 2, by - 2, Math.max(4, bw * hp), 4, 2); g.fillStyle = hg; g.fill();
+                    rr(g, sx - bw / 2, by - 2, Math.max(4, bw * hp), 4, 2); g.fillStyle = hp > 0.6 ? '#22c55e' : hp > 0.3 ? '#eab308' : '#ef4444'; g.fill();
+                    rr(g, sx - bw / 2 + 1, by - 2, Math.max(2, bw * hp - 2), 1.5, 0.75); g.fillStyle = 'rgba(255,255,255,0.45)'; g.fill();
                 }
+                if (p.id === bounty.current) drawCrown(g, sx, by - (isMe ? 12 : 23), 9 + Math.sin(now / 240) * 0.8);
                 if (!isMe) {
                     g.font = '700 10px Outfit, system-ui, sans-serif';
                     g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.6)';
@@ -652,9 +817,14 @@ export default function BattleRoyale() {
             }
 
             // vignette
-            const vg = g.createRadialGradient(W / 2, W / 2, W * 0.35, W / 2, W / 2, W * 0.75);
-            vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.38)');
-            g.fillStyle = vg; g.fillRect(0, 0, W, W);
+            if (!vig || vigW !== W) {
+                vigW = W; vig = document.createElement('canvas'); vig.width = vig.height = Math.max(1, Math.round(W));
+                const vgc = vig.getContext('2d');
+                const vg = vgc.createRadialGradient(W / 2, W / 2, W * 0.35, W / 2, W / 2, W * 0.75);
+                vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.38)');
+                vgc.fillStyle = vg; vgc.fillRect(0, 0, W, W);
+            }
+            g.drawImage(vig, 0, 0, W, W);
         };
 
         const loop = (now) => {
@@ -697,6 +867,7 @@ export default function BattleRoyale() {
         if (a.id === gs?.winner) return -1; if (b.id === gs?.winner) return 1;
         return (sb.isAlive ? 1 : 0) - (sa.isAlive ? 1 : 0) || (sb.kills || 0) - (sa.kills || 0);
     });
+    const myRank = ranked.findIndex(p => p.id === myId);
     const winnerName = players.find(p => p.id === gs?.winner)?.name;
     const iWon = gs?.winner && gs.winner === myId;
 
@@ -730,6 +901,7 @@ export default function BattleRoyale() {
                         {roomCode} {copied ? <Check size={12} className="text-emerald-300" /> : <Copy size={11} className="opacity-70" />}
                     </button>
                 </div>
+                <button onClick={() => setHowTo(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={18} /></button>
                 <VoiceChat />
             </header>
 
@@ -756,7 +928,7 @@ export default function BattleRoyale() {
                         <AnimatePresence initial={false}>
                             {feed.map(f => (
                                 <motion.div key={f.id} layout initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -10 }}
-                                    className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold backdrop-blur-sm truncate ${f.mine ? 'bg-orange-500/35 border border-orange-300/40' : 'bg-black/45 border border-white/10'}`}>
+                                    className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold truncate ${f.mine ? 'bg-orange-500/35 border border-orange-300/40' : 'bg-black/45 border border-white/10'}`}>
                                     {f.type === 'kill' ? (
                                         <>
                                             <span className="truncate max-w-[80px]" style={{ color: mix(f.kc, 0.55) }}>{f.killer}</span>
@@ -785,9 +957,20 @@ export default function BattleRoyale() {
                         </AnimatePresence>
                     </div>
 
+                    <AnimatePresence>
+                        {announce && (
+                            <motion.div key={announce.id} initial={{ scale: 0.4, opacity: 0, y: 10 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 16 }}
+                                className="absolute inset-x-0 top-[22%] text-center pointer-events-none">
+                                <div className={`font-display font-black text-3xl tracking-wide ${announce.gold ? 'text-yellow-200 [text-shadow:0_3px_0_rgba(120,53,15,0.9),0_0_18px_rgba(250,204,21,0.6)]' : 'text-orange-100 [text-shadow:0_3px_0_rgba(124,45,18,0.9),0_0_16px_rgba(249,115,22,0.6)]'}`}>{announce.text}</div>
+                                <div className="text-xs font-bold text-white/85 mt-0.5">{announce.sub}</div>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+
                     {status === 'playing' && amIPlaying && my && !my.isAlive && (
                         <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }}
-                            className="absolute inset-x-0 top-1/3 mx-auto w-fit px-5 py-3 rounded-2xl bg-black/60 border border-red-400/30 text-center pointer-events-none backdrop-blur-sm">
+                            className="absolute inset-x-0 top-1/3 mx-auto w-fit px-5 py-3 rounded-2xl bg-black/60 border border-red-400/30 text-center pointer-events-none">
                             <div className="font-display font-extrabold text-2xl text-red-300 tracking-wide">Eliminated</div>
                             <div className="text-xs text-white/70 font-semibold mt-0.5">{my.kills || 0} kills · spectating</div>
                         </motion.div>
@@ -840,7 +1023,7 @@ export default function BattleRoyale() {
             {/* Lobby */}
             <AnimatePresence>
                 {status === 'waiting' && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-sm px-4">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 px-4">
                         <motion.div initial={{ scale: 0.92, y: 16 }} animate={{ scale: 1, y: 0 }} className="w-full max-w-sm rounded-[28px] p-[2px] bg-gradient-to-br from-orange-300 via-orange-600 to-amber-900">
                             <div className="rounded-[26px] bg-[radial-gradient(ellipse_at_top,#7c2d12,#1c0a04_70%)] px-5 pt-5 pb-5 text-center">
                                 <svg viewBox="0 0 64 64" className="w-16 h-16 mx-auto drop-shadow-[0_6px_14px_rgba(249,115,22,.6)]">
@@ -862,7 +1045,7 @@ export default function BattleRoyale() {
                                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                                     {players.map(p => (
                                         <div key={p.id} className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/10 border border-white/10">
-                                            <div className="w-6 h-6 rounded-full grid place-items-center text-[11px] font-black border border-white/80" style={{ background: `linear-gradient(160deg, ${mix(colorOf(gs?.colors?.[p.id]), 0.35)}, ${colorOf(gs?.colors?.[p.id])})` }}>{initialOf(p)}</div>
+                                            <Avatar p={p} color={colorOf(gs?.colors?.[p.id])} size={24} />
                                             <span className="text-xs font-bold max-w-[90px] truncate">{p.id === myId ? 'You' : p.name}</span>
                                             {p.id === gs?.hostId && <Crown size={12} className="text-yellow-300" />}
                                         </div>
@@ -884,10 +1067,12 @@ export default function BattleRoyale() {
                 )}
             </AnimatePresence>
 
+            <AnimatePresence>{howTo && <HowToCard onClose={closeHowTo} />}</AnimatePresence>
+
             {/* Results */}
             <AnimatePresence>
                 {status === 'finished' && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm px-4">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 px-4">
                         <motion.div initial={{ scale: 0.9, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 22 }}
                             className="w-full max-w-sm rounded-[28px] p-[2px] bg-gradient-to-br from-yellow-200 via-orange-500 to-amber-900">
                             <div className="rounded-[26px] bg-[radial-gradient(ellipse_at_top,#7c2d12,#1c0a04_70%)] px-5 pt-6 pb-5 text-center">
@@ -895,7 +1080,9 @@ export default function BattleRoyale() {
                                     {iWon ? <Crown size={34} className="text-amber-900" /> : <Skull size={32} className="text-amber-900" />}
                                 </div>
                                 <div className="mt-3 font-display font-extrabold text-3xl">{iWon ? 'You won! 🎉' : winnerName ? `${winnerName} wins` : 'No survivors'}</div>
-                                <div className="text-sm text-orange-100/70 font-semibold">{iWon ? 'Last one standing on the island' : amIPlaying ? 'So close — drop in again!' : 'The dust has settled'}</div>
+                                <div className="text-sm text-orange-100/75 font-semibold">
+                                    {amIPlaying && myRank >= 0 ? <>You placed <b className="text-white">#{myRank + 1}</b> of {ranked.length} · <b className="text-white">{my?.kills || 0}</b> kills</> : iWon ? 'Last one standing on the island' : 'The dust has settled'}
+                                </div>
                                 <div className="mt-4 rounded-2xl bg-black/30 border border-white/10 divide-y divide-white/5 max-h-[38vh] overflow-y-auto no-scrollbar">
                                     {ranked.map((p, i) => {
                                         const s = ps[p.id] || {};
@@ -903,7 +1090,7 @@ export default function BattleRoyale() {
                                         return (
                                             <div key={p.id} className={`flex items-center gap-2.5 px-3 py-2 ${p.id === myId ? 'bg-orange-400/10' : ''}`}>
                                                 <span className="w-5 text-sm font-black text-white/50">{i + 1}</span>
-                                                <div className="w-8 h-8 rounded-full grid place-items-center text-sm font-black border-2 border-white/80" style={{ background: `linear-gradient(160deg, ${mix(col, 0.35)}, ${col} 60%, ${mix(col, -0.35)})` }}>{initialOf(p)}</div>
+                                                <Avatar p={p} color={col} size={32} />
                                                 <span className="flex-1 text-left text-sm font-bold truncate">{p.id === myId ? 'You' : p.name}</span>
                                                 {p.id === gs?.winner && <Crown size={15} className="text-yellow-300" />}
                                                 <span className="flex items-center gap-1 text-sm font-black tabular-nums"><Skull size={13} className="text-rose-300" />{s.kills || 0}</span>
@@ -912,12 +1099,12 @@ export default function BattleRoyale() {
                                     })}
                                 </div>
                                 <div className="mt-4 flex gap-2">
+                                    <button onClick={leaveRoom} className="min-h-[48px] px-4 rounded-2xl bg-white/10 border border-white/15 font-semibold flex items-center gap-1.5"><HomeIcon size={18} /> Home</button>
                                     {isHost ? (
                                         <button onClick={restartGame} className="btn-primary flex-1" style={{ background: 'linear-gradient(135deg,#fb923c,#ea580c)' }}><RotateCcw size={18} /> Play again</button>
                                     ) : (
-                                        <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-sm font-bold text-white/70">Waiting for host…</div>
+                                        <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-sm font-bold text-white/70 grid place-items-center">Host can restart…</div>
                                     )}
-                                    <button onClick={leaveRoom} className="px-4 rounded-2xl bg-white/10 border border-white/15" aria-label="Leave"><LogOut size={18} /></button>
                                 </div>
                             </div>
                         </motion.div>

@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Pause, Play, RotateCcw, RotateCw, Home as HomeIcon, ChevronLeft, ChevronRight, ChevronDown, ArrowDownToLine, Archive } from 'lucide-react';
+import { ArrowLeft, Pause, Play, RotateCcw, RotateCw, Home as HomeIcon, ChevronLeft, ChevronRight, ChevronDown, ArrowDownToLine, Archive, Crown, HelpCircle, Star } from 'lucide-react';
 import { playSound, shake } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 // ── Block Drop ──────────────────────────────────────────────────
 // Falling 4-block pieces on a 10×20 well. Engine is a plain object driven by
 // requestAnimationFrame; React renders the chrome, HUD, controls and menus.
 
 const BEST_KEY = 'sv_blockdrop_best';
+const SEEN_KEY = 'sv_seen_blockdrop';
+const STAR_EVERY = 7;     // every 7th piece carries a star block
+const CALM_MS = 8000;     // clearing a star line slows gravity for a while
 const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } },
     set(k, v) { try { localStorage.setItem(k, String(v)); } catch { /* storage blocked */ } },
@@ -45,11 +49,12 @@ function createDropEngine(canvas, emit) {
         dropAcc: 0, lockT: 0, lockResets: 0, clearing: null, fx: [], popups: [], banner: null, slams: [], deathT: 0,
         cell: 18, dpr: 1, W: 0, H: 0, side: 0, gap: 0, wellX: 0, availW: 300, availH: 400,
         rep: { left: null, right: null, down: null }, plan: null, planT: 0, bg: null, sprites: {}, dirty: true,
+        pieces: 0, heldStar: false, calmT: 0, stars: 0, kick: 0, starSpr: null, streak: null,
     };
     let raf = 0, last = 0, lastKey = '', touch = null;
 
     function push() {
-        const ui = { phase: g.phase, score: g.demo ? 0 : g.score, best: Math.max(g.best, g.demo ? 0 : g.score), level: g.demo ? 1 : g.level, lines: g.demo ? 0 : g.lines, newBest: g.newBest, canHold: g.canHold };
+        const ui = { phase: g.phase, score: g.demo ? 0 : g.score, best: Math.max(g.best, g.demo ? 0 : g.score), level: g.demo ? 1 : g.level, lines: g.demo ? 0 : g.lines, newBest: g.newBest, canHold: g.canHold, stars: g.stars, calm: g.calmT > 0 };
         const key = Object.values(ui).join('|');
         if (key !== lastKey) { lastKey = key; emit(ui); }
     }
@@ -61,11 +66,12 @@ function createDropEngine(canvas, emit) {
         g.cell = c; g.side = Math.round(c * 2.5); g.gap = Math.round(c * 0.25);
         g.wellX = g.side + g.gap;
         g.W = g.wellX * 2 + COLS * c; g.H = 20 * c;
-        g.dpr = Math.min(window.devicePixelRatio || 1, 3);
+        g.dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.round(g.W * g.dpr); canvas.height = Math.round(g.H * g.dpr);
         canvas.style.width = g.W + 'px'; canvas.style.height = g.H + 'px';
         g.sprites = {};
         buildBg();
+        buildFx();
         g.dirty = true;
     }
     const mini = () => Math.max(5, Math.min(Math.floor(g.cell * 0.55), Math.floor((g.side - g.cell * 0.3) / 4)));
@@ -104,6 +110,37 @@ function createDropEngine(canvas, emit) {
         }
         g.bg = b;
     }
+
+    // star badge + hard-drop streak, painted once per size
+    function buildFx() {
+        const c = g.cell, s = Math.ceil(c * 1.6);
+        const st = document.createElement('canvas');
+        st.width = st.height = Math.ceil(s * g.dpr);
+        const x = st.getContext('2d');
+        x.scale(g.dpr, g.dpr);
+        const m = s / 2, R1 = c * 0.34, R2 = c * 0.15;
+        x.shadowColor = '#fff3a0'; x.shadowBlur = c * 0.35;
+        const gr = x.createLinearGradient(0, m - R1, 0, m + R1);
+        gr.addColorStop(0, '#fffbe0'); gr.addColorStop(0.6, '#ffd23d'); gr.addColorStop(1, '#ff9d1a');
+        x.fillStyle = gr;
+        x.beginPath();
+        for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? R2 : R1; x.lineTo(m + Math.cos(a) * r, m + Math.sin(a) * r); }
+        x.closePath(); x.fill();
+        x.shadowBlur = 0; x.strokeStyle = 'rgba(120,60,0,0.55)'; x.lineWidth = Math.max(0.8, c * 0.05); x.stroke();
+        g.starSpr = { cv: st, s };
+        const sk = document.createElement('canvas');
+        sk.width = 4; sk.height = 64;
+        const y = sk.getContext('2d');
+        const lg = y.createLinearGradient(0, 0, 0, 64);
+        lg.addColorStop(0, 'rgba(255,255,255,0)'); lg.addColorStop(1, 'rgba(255,255,255,0.32)');
+        y.fillStyle = lg; y.fillRect(0, 0, 4, 64);
+        g.streak = sk;
+    }
+    function starAt(px, py, k = 1) {
+        const sp = g.starSpr, s = sp.s * k, c = g.cell;
+        ctx.drawImage(sp.cv, px + c / 2 - s / 2, py + c / 2 - s / 2, s, s);
+    }
+    const colorOf = (v) => COLORS[v[0]] || '#fff';
 
     function sprite(color, size) {
         const key = color + size;
@@ -187,7 +224,18 @@ function createDropEngine(canvas, emit) {
         const dist = gy - p.y;
         g.slams.push({ type: p.type, m: p.m, x: p.x, y0: p.y, y1: gy, t: 0 });
         p.y = gy;
-        if (!g.demo) g.score += dist * 2;
+        if (!g.demo) {
+            g.score += dist * 2;
+            g.kick = 1;
+            // dust puffs under the piece where it lands
+            for (let cc = 0; cc < p.m.length; cc++) {
+                let low = -1;
+                for (let r = 0; r < p.m.length; r++) if (p.m[r][cc]) low = r;
+                if (low < 0) continue;
+                const X = g.wellX + (p.x + cc + 0.5) * g.cell, Y = (gy + low + 1 - HIDDEN) * g.cell;
+                for (let i = 0; i < 3; i++) g.fx.push({ x: X + (Math.random() - 0.5) * g.cell, y: Y, vx: (Math.random() - 0.5) * 90, vy: -30 - Math.random() * 70, life: 0, max: 260 + Math.random() * 160, color: COLORS[p.type] });
+            }
+        }
         sfx('place');
         lock(true);
     }
@@ -197,7 +245,7 @@ function createDropEngine(canvas, emit) {
         for (let r = 0; r < p.m.length; r++) for (let c = 0; c < p.m.length; c++) {
             if (!p.m[r][c]) continue;
             const by = p.y + r;
-            if (by >= 0) g.board[by][p.x + c] = p.type;
+            if (by >= 0) g.board[by][p.x + c] = p.m[r][c] === 2 ? p.type + '*' : p.type;
             if (by >= HIDDEN) above = false;
         }
         g.cur = null;
@@ -210,18 +258,28 @@ function createDropEngine(canvas, emit) {
             const n = full.length;
             g.combo++;
             if (!g.demo) {
-                const pts = LINE_PTS[n] * g.level + (g.combo > 0 ? 50 * g.combo * g.level : 0);
+                let starHits = 0;
+                for (const y of full) for (let x = 0; x < COLS; x++) if (String(g.board[y][x]).length > 1) starHits++;
+                const pts = (LINE_PTS[n] * g.level + (g.combo > 0 ? 50 * g.combo * g.level : 0)) * (starHits ? 2 : 1);
                 g.score += pts;
                 g.lines += n;
                 const midY = (full[0] + full[full.length - 1]) / 2 - HIDDEN;
                 g.popups.push({ text: LINE_NAME[n], sub: `+${pts}`, y: midY, t: 0, big: n === 4 });
                 if (g.combo > 0) g.popups.push({ text: `COMBO x${g.combo + 1}`, y: midY + 1.6, t: -120, small: true });
-                if (n === 4) playSound('combo'); else sfx('clear');
+                if (starHits) {
+                    g.stars += starHits;
+                    g.calmT = CALM_MS;
+                    g.popups.push({ text: 'STAR x2 · CALM', y: midY - 1.6, t: -60, small: true, gold: true });
+                    for (const y of full) for (let x = 0; x < COLS; x++) if (String(g.board[y][x]).length > 1) {
+                        for (let i = 0; i < 14; i++) { const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 160; g.fx.push({ x: g.wellX + (x + 0.5) * g.cell, y: (y - HIDDEN + 0.5) * g.cell, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60, life: 0, max: 600 + Math.random() * 300, color: i % 2 ? '#ffd23d' : '#fff3a0' }); }
+                    }
+                }
+                if (n === 4 || starHits) playSound('combo'); else sfx('clear');
                 const lv = 1 + Math.floor(g.lines / 10);
                 if (lv > g.level) { g.level = lv; g.banner = { text: `LEVEL ${lv}`, t: 0 }; setTimeout(() => playSound('boost', { haptic: false, shakeScreen: false }), 260); }
             }
             for (const y of full) for (let x = 0; x < COLS; x++) {
-                if (Math.random() < 0.55) g.fx.push({ x: g.wellX + (x + 0.5) * g.cell, y: (y - HIDDEN + 0.5) * g.cell, vx: (Math.random() - 0.5) * 220, vy: -60 - Math.random() * 160, life: 0, max: 450 + Math.random() * 300, color: COLORS[g.board[y][x]] || '#fff' });
+                if (Math.random() < 0.55) g.fx.push({ x: g.wellX + (x + 0.5) * g.cell, y: (y - HIDDEN + 0.5) * g.cell, vx: (Math.random() - 0.5) * 220, vy: -60 - Math.random() * 160, life: 0, max: 450 + Math.random() * 300, color: colorOf(g.board[y][x]) });
             }
         } else {
             g.combo = -1;
@@ -231,10 +289,17 @@ function createDropEngine(canvas, emit) {
     }
     function spawnNext() {
         g.canHold = true;
-        spawnType(takeNext());
+        g.pieces++;
+        spawnType(takeNext(), !g.demo && g.pieces % STAR_EVERY === 0);
     }
-    function spawnType(type) {
+    function spawnType(type, star) {
         const m = SHAPES[type].map(r => [...r]);
+        if (star) {
+            const cells = [];
+            for (let r = 0; r < m.length; r++) for (let c = 0; c < m.length; c++) if (m[r][c]) cells.push([r, c]);
+            const [sr, sc] = cells[Math.floor(Math.random() * cells.length)];
+            m[sr][sc] = 2;
+        }
         g.cur = { type, m, x: type === 'O' ? 4 : 3, y: type === 'I' ? HIDDEN - 1 : HIDDEN };
         g.dropAcc = 0; g.lockT = 0; g.lockResets = 0;
         if (collide(g.cur.m, g.cur.x, g.cur.y)) {
@@ -254,30 +319,32 @@ function createDropEngine(canvas, emit) {
     function holdPiece() {
         if (!g.cur || !g.canHold || g.clearing) return;
         const t = g.cur.type;
+        const hadStar = g.cur.m.some(row => row.includes(2));
         g.canHold = false;
-        if (g.held) { const h = g.held; g.held = t; spawnType(h); }
-        else { g.held = t; spawnType(takeNext()); }
+        if (g.held) { const h = g.held, hs = g.heldStar; g.held = t; g.heldStar = hadStar; spawnType(h, hs); }
+        else { g.held = t; g.heldStar = hadStar; spawnType(takeNext()); }
         sfx('pop');
         push();
     }
     function topOut() {
         g.cur = null;
         if (g.demo) { resetBoard(); return; }
-        g.phase = 'dying'; g.deathT = 0;
+        g.phase = 'dying'; g.deathT = 0; g.calmT = 0;
         if (g.score > g.best) { g.best = g.score; g.newBest = true; store.set(BEST_KEY, g.best); }
+        reportGame(g.newBest ? 'best' : 'lose', { bonus: Math.min(90, g.lines * 2 + g.stars * 3) });
         playSound('lose', { shakeScreen: false });
         shake('soft');
         push();
     }
 
     function resetBoard() {
-        g.board = emptyBoard(); g.held = null; g.canHold = true; g.queue = []; g.bag = [];
+        g.board = emptyBoard(); g.held = null; g.heldStar = false; g.canHold = true; g.queue = []; g.bag = [];
         while (g.queue.length < 4) refill();
         g.clearing = null; g.combo = -1; g.slams = [];
         spawnNext();
     }
     function newGame(demo) {
-        Object.assign(g, { demo, score: 0, level: 1, lines: 0, newBest: false, fx: [], popups: [], banner: null, deathT: 0, rep: { left: null, right: null, down: null } });
+        Object.assign(g, { demo, score: 0, level: 1, lines: 0, newBest: false, fx: [], popups: [], banner: null, deathT: 0, rep: { left: null, right: null, down: null }, pieces: 0, calmT: 0, stars: 0, kick: 0 });
         resetBoard();
     }
 
@@ -355,8 +422,9 @@ function createDropEngine(canvas, emit) {
                     g.planT += dt;
                     while (g.planT >= 70 && g.cur) { g.planT -= 70; demoStep(); }
                 }
+                if (g.calmT > 0) { g.calmT -= dt; if (g.calmT <= 0) { g.calmT = 0; push(); } }
                 if (g.cur) {
-                    const iv = g.demo ? 420 : GRAVITY[Math.min(g.level - 1, GRAVITY.length - 1)];
+                    const iv = g.demo ? 420 : GRAVITY[Math.min(g.level - 1, GRAVITY.length - 1)] * (g.calmT > 0 ? 1.7 : 1);
                     g.dropAcc += dt;
                     while (g.dropAcc >= iv) { g.dropAcc -= iv; if (!tryMove(0, 1)) { g.dropAcc = 0; break; } }
                     if (onGround()) {
@@ -376,6 +444,7 @@ function createDropEngine(canvas, emit) {
             g.fx = g.fx.filter(f => f.life < f.max);
             for (const q of g.popups) q.t += dt;
             g.popups = g.popups.filter(q => q.t < 1100);
+            g.kick = Math.max(0, g.kick - dt / 140);
             for (const sl of g.slams) sl.t += dt;
             g.slams = g.slams.filter(sl => sl.t < 180);
             if (g.banner) { g.banner.t += dt; if (g.banner.t > 1500) g.banner = null; }
@@ -400,13 +469,22 @@ function createDropEngine(canvas, emit) {
         ctx.drawImage(g.bg, 0, 0, g.W, g.H);
         ctx.save();
         ctx.beginPath(); ctx.rect(wx, 0, COLS * c, 20 * c); ctx.clip();
+        if (g.calmT > 0) {
+            // star calm: soft gold wash over the well while gravity is slowed
+            ctx.fillStyle = `rgba(255,210,61,${(0.05 * Math.min(1, g.calmT / 800)).toFixed(3)})`;
+            ctx.fillRect(wx, 0, COLS * c, 20 * c);
+        }
+        ctx.translate(0, g.kick * g.kick * c * 0.18);
         const deadRows = g.phase === 'dying' || g.phase === 'over' ? Math.floor(Math.min(1, g.deathT / 1000) * 20) : 0;
         for (let y = HIDDEN; y < ROWS; y++) {
             const vy = y - HIDDEN;
             const grey = vy >= 20 - deadRows;
             for (let x = 0; x < COLS; x++) {
                 const v = g.board[y][x];
-                if (v) block(grey ? COLORS.X : COLORS[v], wx + x * c, vy * c, c);
+                if (v) {
+                    block(grey ? COLORS.X : colorOf(v), wx + x * c, vy * c, c);
+                    if (v.length > 1 && !grey) starAt(wx + x * c, vy * c, 1 + 0.08 * Math.sin(performance.now() / 260 + x));
+                }
             }
         }
         // hard drop slam streaks
@@ -415,9 +493,10 @@ function createDropEngine(canvas, emit) {
             for (let r = 0; r < sl.m.length; r++) for (let cc = 0; cc < sl.m.length; cc++) {
                 if (!sl.m[r][cc]) continue;
                 const top = (sl.y0 + r - HIDDEN) * c, bot = (sl.y1 + r - HIDDEN) * c;
-                const gr = ctx.createLinearGradient(0, top, 0, bot);
-                gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(1, `rgba(255,255,255,${(0.28 * a).toFixed(3)})`);
-                ctx.fillStyle = gr; ctx.fillRect(wx + (sl.x + cc) * c + c * 0.2, top, c * 0.6, bot - top);
+                if (bot - top < 1) continue;
+                ctx.globalAlpha = a;
+                ctx.drawImage(g.streak, wx + (sl.x + cc) * c + c * 0.2, top, c * 0.6, bot - top);
+                ctx.globalAlpha = 1;
             }
         }
         const p = g.cur;
@@ -436,6 +515,7 @@ function createDropEngine(canvas, emit) {
             for (let r = 0; r < p.m.length; r++) for (let cc = 0; cc < p.m.length; cc++) {
                 if (!p.m[r][cc] || p.y + r < HIDDEN) continue;
                 block(col, wx + (p.x + cc) * c, (p.y + r - HIDDEN + fall) * c, c);
+                if (p.m[r][cc] === 2) starAt(wx + (p.x + cc) * c, (p.y + r - HIDDEN + fall) * c, 1 + 0.12 * Math.sin(performance.now() / 160));
             }
             // lock-delay hint: piece edges brighten softly while it settles
             if (onGround() && !g.demo) {
@@ -464,6 +544,7 @@ function createDropEngine(canvas, emit) {
         // hold + next
         const hb = holdBox();
         drawMini(g.held, hb, !g.canHold, hb.y, hb.h);
+        if (g.held && g.heldStar) starAt(hb.x + hb.w - c * 0.95, hb.y + c * 0.05, 0.7);
         const nb = nextBox();
         const slot = nb.h / 3;
         for (let i = 0; i < 3; i++) {
@@ -494,23 +575,26 @@ function createDropEngine(canvas, emit) {
             const k = q.t / 1100;
             ctx.globalAlpha = k < 0.75 ? 1 : 1 - (k - 0.75) / 0.25;
             const y = (q.y + 0.5) * c - k * c * 1.2;
-            ctx.save();
-            ctx.shadowColor = q.big ? '#ffe03d' : '#3df2ff'; ctx.shadowBlur = 12;
-            ctx.font = `900 ${Math.round(c * (q.big ? 1.25 : q.small ? 0.6 : 0.85))}px ui-monospace, Menlo, monospace`;
-            ctx.fillStyle = q.big ? '#fff3b0' : '#ffffff';
+            const pop = k < 0.1 ? 0.6 + (k / 0.1) * 0.55 : k < 0.2 ? 1.15 - ((k - 0.1) / 0.1) * 0.15 : 1;
+            ctx.font = `900 ${Math.round(c * (q.big ? 1.25 : q.small ? 0.6 : 0.85) * pop)}px ui-monospace, Menlo, monospace`;
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = q.big || q.gold ? 'rgba(255,224,61,0.3)' : 'rgba(61,242,255,0.3)'; ctx.lineWidth = c * 0.5; ctx.strokeText(q.text, cx, y);
+            ctx.strokeStyle = 'rgba(5,8,24,0.9)'; ctx.lineWidth = c * 0.18; ctx.strokeText(q.text, cx, y);
+            ctx.fillStyle = q.big ? '#fff3b0' : q.gold ? '#ffd23d' : '#ffffff';
             ctx.fillText(q.text, cx, y);
-            ctx.restore();
             if (q.sub) { ctx.font = `800 ${Math.round(c * 0.6)}px ui-monospace, Menlo, monospace`; ctx.fillStyle = '#9ef8ff'; ctx.fillText(q.sub, cx, y + c * 0.9); }
         }
         ctx.globalAlpha = 1;
         if (g.banner) {
             const bt = g.banner.t;
             ctx.globalAlpha = bt < 200 ? bt / 200 : bt > 1150 ? Math.max(0, 1 - (bt - 1150) / 350) : 1;
-            ctx.save();
-            ctx.shadowColor = '#c25cff'; ctx.shadowBlur = 14;
-            ctx.font = `900 ${Math.round(c * 1.2)}px ui-monospace, Menlo, monospace`; ctx.fillStyle = '#ffffff';
-            ctx.fillText(g.banner.text, cx, 20 * c * 0.33 - Math.min(1, bt / 300) * c * 0.3);
-            ctx.restore();
+            const by = 20 * c * 0.33 - Math.min(1, bt / 300) * c * 0.3;
+            ctx.font = `900 ${Math.round(c * 1.2)}px ui-monospace, Menlo, monospace`;
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = 'rgba(194,92,255,0.35)'; ctx.lineWidth = c * 0.6; ctx.strokeText(g.banner.text, cx, by);
+            ctx.strokeStyle = 'rgba(5,8,24,0.9)'; ctx.lineWidth = c * 0.2; ctx.strokeText(g.banner.text, cx, by);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(g.banner.text, cx, by);
             ctx.globalAlpha = 1;
         }
     }
@@ -599,12 +683,107 @@ function createDropEngine(canvas, emit) {
     return api;
 }
 
-function HudTile({ label, value }) {
+function HudTile({ label, value, gold }) {
     return (
-        <div className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 bg-black/40 border border-cyan-300/20">
-            <div className="text-[9px] font-bold uppercase tracking-[0.2em] text-white/45 leading-none">{label}</div>
-            <div className="font-mono font-black text-[18px] leading-tight tabular-nums text-cyan-200 truncate" style={{ textShadow: '0 0 12px rgba(61,242,255,0.55)' }}>{value}</div>
+        <div className="flex-1 min-w-0 rounded-xl px-2.5 py-1.5 bg-black/40 border border-cyan-300/20" style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,.07)' }}>
+            <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-white/50 leading-none">{label}</div>
+            <motion.div key={value} initial={{ scale: 1.22 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+                className={`origin-left font-mono font-black text-[18px] leading-tight tabular-nums truncate ${gold ? 'text-amber-300' : 'text-cyan-200'}`}
+                style={{ textShadow: gold ? '0 0 12px rgba(255,210,61,0.6)' : '0 0 12px rgba(61,242,255,0.55)' }}>{value}</motion.div>
         </div>
+    );
+}
+
+// score counts up on the end card (writes text directly, no React re-render per frame)
+function CountUp({ value }) {
+    const ref = useRef(null);
+    useEffect(() => {
+        const el = ref.current;
+        if (!el) return undefined;
+        let raf = 0;
+        const t0 = performance.now();
+        const tick = (t) => {
+            const k = Math.min(1, (t - t0) / 700);
+            el.textContent = Math.round(value * (1 - Math.pow(1 - k, 3))).toLocaleString('en-IN');
+            if (k < 1) raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [value]);
+    return <span ref={ref}>0</span>;
+}
+
+const CTA = 'rounded-2xl font-display text-lg font-black text-[#061433] bg-gradient-to-b from-[#b9fbff] to-[#3df2ff] shadow-[0_4px_0_#1e6b8a] active:translate-y-[2px] active:shadow-[0_2px_0_#1e6b8a] flex items-center justify-center gap-1.5';
+
+function EndCard({ open, score, best, newBest, stats, onHome, onAgain }) {
+    return (
+        <AnimatePresence>
+            {open && (
+                <motion.div key="end" className="fixed inset-0 z-[80] grid place-items-center px-6 bg-[#03040c]/75" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div initial={{ scale: 0.8, y: 24 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+                        className="w-full max-w-[320px] rounded-[26px] p-[2px] shadow-2xl" style={{ background: 'linear-gradient(180deg,#7af6ff,#4d84ff 50%,#c25cff)' }}>
+                        <div className="relative overflow-hidden rounded-[24px] px-5 py-6 text-center" style={{ background: 'linear-gradient(180deg,#1b2a6b,#0a0d26)' }}>
+                            <div className="pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(61,242,255,0.22), transparent)' }} />
+                            {newBest ? (
+                                <motion.div initial={{ scale: 0, rotate: -12 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: 'spring', stiffness: 420, damping: 12, delay: 0.25 }}
+                                    className="relative mx-auto inline-flex items-center gap-1.5 rounded-full bg-gradient-to-b from-yellow-200 to-amber-400 px-3 py-1 text-[11px] font-black tracking-[0.2em] text-amber-950 shadow-[0_4px_14px_rgba(251,191,36,0.45)]">
+                                    <Crown size={13} /> NEW BEST
+                                </motion.div>
+                            ) : <div className="relative text-[11px] font-black tracking-[0.35em] text-cyan-200/70">STACKED OUT</div>}
+                            <div className="relative mt-2 font-display text-6xl font-black tabular-nums leading-none text-white" style={{ textShadow: '0 4px 0 rgba(0,0,0,.35), 0 0 24px rgba(61,242,255,.4)' }}><CountUp value={score} /></div>
+                            <div className="relative mt-3 flex items-center justify-center gap-1.5 text-sm font-bold text-amber-200"><Crown size={16} className="fill-amber-300 text-amber-400" /> Best {best.toLocaleString('en-IN')}</div>
+                            <div className="relative mt-4 grid gap-2" style={{ gridTemplateColumns: `repeat(${stats.length}, minmax(0,1fr))` }}>
+                                {stats.map(([k, v]) => (
+                                    <div key={k} className="rounded-xl bg-black/30 border border-white/10 py-1.5">
+                                        <div className="text-[10px] font-black tracking-[0.18em] text-white/50">{k}</div>
+                                        <div className="font-mono text-base font-black text-cyan-200">{v}</div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div className="relative mt-5 flex gap-2">
+                                <button onClick={onHome} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><HomeIcon size={17} /> Home</button>
+                                <button onClick={onAgain} className={`flex-[1.5] min-h-[48px] ${CTA}`}><RotateCcw size={18} /> Play again</button>
+                            </div>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>
+    );
+}
+
+function HowTo({ open, onPlay }) {
+    const lines = [
+        ['Tap the well to rotate', 'swipe ← → to move · swipe ↓ to drop · swipe ↑ to hold'],
+        ['Fill a row to clear it', 'clear several at once and in a row for big combos'],
+        ['Star blocks', 'clear a line with a star: double points and gravity calms down for 8s'],
+    ];
+    return (
+        <AnimatePresence>
+            {open && (
+                <motion.div key="howto" className="fixed inset-0 z-[85] grid place-items-center px-6 bg-[#03040c]/75" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div initial={{ scale: 0.85, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                        className="w-full max-w-[320px] rounded-[24px] p-[2px]" style={{ background: 'linear-gradient(160deg,#7af6ff,#2a3a8a 50%,#c25cff)' }}>
+                        <div className="rounded-[22px] px-5 py-5" style={{ background: 'linear-gradient(180deg,#1b2a6b,#0a0d26)' }}>
+                            <div className="text-[11px] font-black tracking-[0.35em] text-cyan-300/80 text-center">HOW TO PLAY</div>
+                            <div className="mt-1 font-display text-2xl font-extrabold text-center">Block Drop</div>
+                            <div className="mt-4 space-y-2.5">
+                                {lines.map(([a, b], i) => (
+                                    <div key={a} className="flex items-start gap-3">
+                                        <span className="shrink-0 w-7 h-7 rounded-full grid place-items-center font-black text-sm text-[#061433]" style={{ background: i === 2 ? 'linear-gradient(180deg,#fff3a0,#ffb21d)' : 'linear-gradient(180deg,#b9fbff,#3df2ff)' }}>{i === 2 ? <Star size={14} fill="currentColor" /> : i + 1}</span>
+                                        <div className="min-w-0">
+                                            <div className="font-bold text-[14px] leading-tight">{a}</div>
+                                            <div className="text-[12px] text-white/60 leading-snug">{b}</div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <button onClick={onPlay} className={`mt-5 w-full min-h-[48px] ${CTA}`}><Play size={18} fill="currentColor" /> Play</button>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>
     );
 }
 
@@ -627,7 +806,8 @@ export default function BlockDrop() {
     const canvasRef = useRef(null);
     const slotRef = useRef(null);
     const engRef = useRef(null);
-    const [ui, setUi] = useState(() => ({ phase: 'start', score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, level: 1, lines: 0, newBest: false, canHold: true }));
+    const [ui, setUi] = useState(() => ({ phase: 'start', score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, level: 1, lines: 0, newBest: false, canHold: true, stars: 0, calm: false }));
+    const [howto, setHowto] = useState(() => store.get(SEEN_KEY, '0') !== '1');
 
     useEffect(() => {
         const eng = createDropEngine(canvasRef.current, setUi);
@@ -654,9 +834,15 @@ export default function BlockDrop() {
 
     const eng = () => engRef.current;
     const canPause = ui.phase === 'play' || ui.phase === 'pause';
-    const btnSub = 'flex-1 py-2 rounded-xl bg-white/10 border border-white/15 font-bold text-xs flex items-center justify-center gap-1 active:scale-95';
-    const btnMain = 'btn-primary w-full !py-2.5 text-sm';
-    const mainStyle = { background: 'linear-gradient(135deg,#3df2ff,#7a5cff)', boxShadow: '0 10px 25px -8px rgba(61,242,255,0.7)' };
+    const btnSub = 'flex-1 min-h-[44px] py-2 rounded-xl bg-white/10 border border-white/15 font-bold text-xs flex items-center justify-center gap-1 active:scale-95';
+    const openHelp = () => { eng()?.pause(); setHowto(true); };
+    const playFromHelp = () => {
+        store.set(SEEN_KEY, '1');
+        setHowto(false);
+        const e = eng();
+        if (!e) return;
+        if (ui.phase === 'pause') e.resume(); else if (ui.phase === 'start' || ui.phase === 'over') e.start();
+    };
 
     return (
         <div className="fixed inset-0 flex flex-col overflow-hidden select-none text-white bg-[radial-gradient(ellipse_at_top,#1b2a6b_0%,#0d1238_50%,#05060f_100%)]" style={{ touchAction: 'none' }}>
@@ -665,35 +851,44 @@ export default function BlockDrop() {
                 @keyframes bd-led { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
                 .bd-led { animation: bd-led 2.4s ease-in-out infinite; }
                 .bd-btn { background: linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0.03)); }
+                .bd-orb { position: absolute; border-radius: 9999px; will-change: transform; pointer-events: none; }
+                @keyframes bd-drift1 { from { transform: translate3d(-6vw, -3vh, 0) scale(1); } to { transform: translate3d(8vw, 5vh, 0) scale(1.12); } }
+                @keyframes bd-drift2 { from { transform: translate3d(6vw, 4vh, 0) scale(1.08); } to { transform: translate3d(-7vw, -5vh, 0) scale(0.95); } }
+                .bd-orb1 { width: 90vmax; height: 90vmax; left: -45vmax; top: -42vmax; background: radial-gradient(closest-side, rgba(61,242,255,0.13), transparent); animation: bd-drift1 18s ease-in-out infinite alternate; }
+                .bd-orb2 { width: 80vmax; height: 80vmax; right: -45vmax; bottom: -40vmax; background: radial-gradient(closest-side, rgba(194,92,255,0.13), transparent); animation: bd-drift2 22s ease-in-out infinite alternate; }
+                @keyframes bd-calm { 0%,100% { opacity: .7; } 50% { opacity: 1; } }
+                .bd-calm { animation: bd-calm 1.2s ease-in-out infinite; }
             `}</style>
+            <div className="bd-orb bd-orb1" />
+            <div className="bd-orb bd-orb2" />
 
-            <header className="shrink-0 flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
+            <header className="relative shrink-0 flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
                 <button onClick={() => navigate('/')} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Back"><ArrowLeft size={20} /></button>
                 <div className="flex-1 min-w-0">
                     <div className="font-display font-extrabold text-lg leading-tight truncate">Block Drop</div>
-                    <div className="text-[10px] font-mono uppercase tracking-[0.25em] text-cyan-300/70">Retro · Offline</div>
+                    <div className="text-[10px] font-mono uppercase tracking-[0.25em] text-cyan-300/70">{ui.calm ? <span className="bd-calm text-amber-300">★ Star calm</span> : 'Retro · Offline'}</div>
                 </div>
+                <button onClick={openHelp} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={20} /></button>
                 <button onClick={() => eng()?.togglePause()} disabled={!canPause}
                     className="p-2.5 rounded-xl bg-white/10 border border-white/15 disabled:opacity-30" aria-label={ui.phase === 'pause' ? 'Resume' : 'Pause'}>
                     {ui.phase === 'pause' ? <Play size={20} /> : <Pause size={20} />}
                 </button>
             </header>
 
-            <div className="shrink-0 flex gap-1.5 px-3 pb-2">
+            <div className="relative shrink-0 flex gap-1.5 px-3 pb-2">
                 <HudTile label="Score" value={ui.score} />
                 <HudTile label="Best" value={ui.best} />
-                <HudTile label="Level" value={ui.level} />
-                <HudTile label="Lines" value={ui.lines} />
+                <HudTile label="Stars" value={`★ ${ui.stars}`} gold />
             </div>
 
-            <div className="flex-1 min-h-0 w-full flex flex-col items-center gap-2 px-3 pb-[max(env(safe-area-inset-bottom),10px)]">
+            <div className="relative flex-1 min-h-0 w-full flex flex-col items-center gap-2 px-3 pb-[max(env(safe-area-inset-bottom),10px)]">
                 <div className="flex-1 min-h-0 w-full max-w-[440px] rounded-[24px] p-[3px]"
-                    style={{ background: 'linear-gradient(160deg,#7af6ff 0%,#2a3a8a 30%,#0c1030 70%,#c25cff 100%)', boxShadow: '0 18px 40px -14px rgba(0,0,0,.8), 0 0 30px rgba(61,242,255,.14)' }}>
+                    style={{ background: ui.calm ? 'linear-gradient(160deg,#fff3a0 0%,#7a5a1a 30%,#0c1030 70%,#ffd23d 100%)' : 'linear-gradient(160deg,#7af6ff 0%,#2a3a8a 30%,#0c1030 70%,#c25cff 100%)', boxShadow: '0 18px 40px -14px rgba(0,0,0,.8), 0 0 30px rgba(61,242,255,.14)' }}>
                     <div className="h-full rounded-[21px] flex flex-col px-[6px] pt-[6px] pb-[7px]" style={{ background: 'linear-gradient(180deg,#151b3d,#0a0d22)' }}>
                         <div className="shrink-0 h-[16px] flex items-center justify-between px-2 mb-[4px]">
                             <div className="flex items-center gap-1.5">
                                 <span className="bd-led w-2 h-2 rounded-full bg-cyan-300 shadow-[0_0_8px_#67e8f9]" />
-                                <span className="text-[9px] font-mono font-bold tracking-[0.3em] text-white/40">SV·RETRO</span>
+                                <span className="text-[10px] font-mono font-bold tracking-[0.3em] text-white/40">SV·RETRO</span>
                             </div>
                             <div className="flex gap-[3px]">{[0, 1, 2, 3].map(i => <span key={i} className="w-[14px] h-[3px] rounded-full bg-white/10" />)}</div>
                         </div>
@@ -707,37 +902,23 @@ export default function BlockDrop() {
                                         <div className="absolute inset-0 pointer-events-none bd-scan" />
                                         <div className="absolute inset-0 pointer-events-none" style={{ background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(0,0,0,0.45) 100%), linear-gradient(160deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0) 30%)' }} />
                                         <AnimatePresence>
-                                            {(ui.phase === 'start' || ui.phase === 'pause' || ui.phase === 'over') && (
+                                            {(ui.phase === 'start' || ui.phase === 'pause') && (
                                                 <motion.div key={ui.phase} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}
                                                     className="absolute inset-0 overflow-y-auto no-scrollbar flex p-2 bg-black/50">
-                                                    <motion.div initial={{ scale: 0.92, y: 8 }} animate={{ scale: 1, y: 0 }}
+                                                    <motion.div initial={{ scale: 0.9, y: 10 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 20 }}
                                                         className="m-auto w-full max-w-[240px] p-3.5 text-center rounded-2xl bg-[#0b1030]/92 border border-cyan-300/30 shadow-[0_0_30px_rgba(61,242,255,0.22)]">
                                                         {ui.phase === 'start' && (<>
-                                                            <div className="font-mono font-black uppercase text-[26px] leading-none tracking-[0.08em] text-transparent bg-clip-text bg-gradient-to-b from-white via-cyan-200 to-violet-400"
-                                                                style={{ filter: 'drop-shadow(0 0 10px rgba(61,242,255,0.55))' }}>Block<br />Drop</div>
-                                                            <div className="text-[9px] font-mono font-bold uppercase tracking-[0.3em] mt-1.5 text-white/50">Classic · Offline</div>
-                                                            <div className="mt-2 font-mono text-xs font-bold text-amber-200/90">BEST {ui.best}</div>
-                                                            <button onClick={() => eng()?.start()} className={`mt-3 ${btnMain}`} style={mainStyle}><Play size={15} fill="currentColor" />Play</button>
-                                                            <div className="mt-2.5 text-[9.5px] font-mono leading-relaxed text-white/50">
-                                                                Tap well = rotate · swipe ←→ = move<br />swipe ↓ = drop · swipe ↑ = hold
-                                                            </div>
+                                                            <div className="font-mono font-black uppercase text-[26px] leading-none tracking-[0.08em] text-transparent bg-clip-text bg-gradient-to-b from-white via-cyan-200 to-violet-400">Block<br />Drop</div>
+                                                            <div className="text-[10px] font-mono font-bold uppercase tracking-[0.3em] mt-1.5 text-white/50">Catch the stars</div>
+                                                            <div className="mt-2 font-mono text-xs font-bold text-amber-200/90 flex items-center justify-center gap-1"><Crown size={13} /> BEST {ui.best}</div>
+                                                            <button onClick={() => eng()?.start()} className={`mt-3 w-full min-h-[46px] ${CTA}`}><Play size={15} fill="currentColor" />Play</button>
                                                         </>)}
                                                         {ui.phase === 'pause' && (<>
                                                             <div className="font-mono font-black text-[22px] uppercase tracking-[0.15em] text-cyan-200">Paused</div>
                                                             <div className="font-mono text-[11px] font-bold mt-0.5 text-white/60">SCORE {ui.score} · LINES {ui.lines}</div>
-                                                            <button onClick={() => eng()?.resume()} className={`mt-2.5 ${btnMain}`} style={mainStyle}><Play size={15} fill="currentColor" />Resume</button>
+                                                            <button onClick={() => eng()?.resume()} className={`mt-2.5 w-full min-h-[46px] ${CTA}`}><Play size={15} fill="currentColor" />Resume</button>
                                                             <div className="mt-2 flex gap-1.5">
                                                                 <button onClick={() => eng()?.start()} className={btnSub}><RotateCcw size={13} />Restart</button>
-                                                                <button onClick={() => navigate('/')} className={btnSub}><HomeIcon size={13} />Home</button>
-                                                            </div>
-                                                        </>)}
-                                                        {ui.phase === 'over' && (<>
-                                                            <div className="font-mono font-black text-[22px] uppercase tracking-[0.12em] text-rose-300" style={{ textShadow: '0 0 14px rgba(255,61,110,0.6)' }}>Game over</div>
-                                                            <div className="font-mono font-black text-[36px] leading-none mt-1 tabular-nums">{ui.score}</div>
-                                                            <div className={`mt-1 font-mono text-[11px] font-bold ${ui.newBest ? 'text-amber-300' : 'text-white/55'}`}>{ui.newBest ? '★ NEW BEST ★' : `BEST ${ui.best}`}</div>
-                                                            <div className="font-mono text-[10px] mt-0.5 text-white/45">LINES {ui.lines} · LEVEL {ui.level}</div>
-                                                            <button onClick={() => eng()?.start()} className={`mt-2.5 ${btnMain}`} style={mainStyle}><RotateCcw size={14} />Play again</button>
-                                                            <div className="mt-2 flex gap-1.5">
                                                                 <button onClick={() => navigate('/')} className={btnSub}><HomeIcon size={13} />Home</button>
                                                             </div>
                                                         </>)}
@@ -767,12 +948,17 @@ export default function BlockDrop() {
                                 className={`bd-btn h-[52px] rounded-2xl border flex flex-col items-center justify-center gap-0.5 active:scale-[0.93] transition-transform ${dim ? 'opacity-40' : ''}`}
                                 style={{ borderColor: T.border, color: T.text, boxShadow: `inset 0 1px 0 rgba(255,255,255,.14), 0 0 14px ${T.glow}` }}>
                                 <Icon size={id === 'left' || id === 'right' ? 26 : 21} strokeWidth={2.6} />
-                                <span className="text-[9px] font-mono font-bold uppercase tracking-wider opacity-70 leading-none">{label}</span>
+                                <span className="text-[10px] font-mono font-bold uppercase tracking-wider opacity-75 leading-none">{label}</span>
                             </button>
                         );
                     })}
                 </div>
             </div>
+
+            <EndCard open={ui.phase === 'over' && !howto} score={ui.score} best={ui.best} newBest={ui.newBest}
+                stats={[['LINES', ui.lines], ['LEVEL', ui.level], ['STARS', ui.stars]]}
+                onHome={() => navigate('/')} onAgain={() => eng()?.start()} />
+            <HowTo open={howto} onPlay={playFromHelp} />
         </div>
     );
 }

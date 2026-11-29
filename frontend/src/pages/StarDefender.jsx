@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Pause, Play, RotateCcw, House, Trophy, Zap, Hand } from 'lucide-react';
+import { ArrowLeft, Pause, Play, RotateCcw, House, Zap, Hand, Crown, HelpCircle, Sparkles } from 'lucide-react';
 import { playSound, shake } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 // ── Star Defender: hold the line against marching alien formations ──
 const LW = 160;
@@ -15,6 +16,9 @@ const FORM_W = (COLS - 1) * SX + AW;
 const BW = 18;           // bunker size in cells
 const BH = 12;
 const BEST_KEY = 'sv_stardef_best';
+const SEEN_KEY = 'sv_seen_stardefender';
+const NOVA_KILLS = 14;   // twist: kills charge a Nova wave that wipes the lowest alien row
+const NOVA_C = '#7df9ff';
 
 // Original pixel sprites (two animation frames each)
 const ORB = [[
@@ -131,14 +135,17 @@ function makeBunkers(LH) {
                 cells[y * BW + x] = on ? 1 : 0;
             }
         }
-        out.push({ x: Math.round(14 + i * gap), y: Math.round(LH - 46), cells });
+        out.push({ x: Math.round(14 + i * gap), y: Math.round(LH - 46), cells, dirty: true, cv: null, S: 0 });
     }
     return out;
 }
 
 function makeStars(LH) {
     const s = [];
-    for (let i = 0; i < 46; i++) s.push({ x: Math.random() * LW, y: Math.random() * LH, ph: Math.random() * 6.3, sp: 0.6 + Math.random() * 1.6, big: Math.random() < 0.15 });
+    for (let i = 0; i < 60; i++) {
+        const layer = Math.random() < 0.25 ? 2 : Math.random() < 0.5 ? 1 : 0;
+        s.push({ x: Math.random() * LW, y: Math.random() * LH, ph: Math.random() * 6.3, sp: 0.6 + Math.random() * 1.6, big: layer === 2, v: [2.5, 5, 9][layer] });
+    }
     return s;
 }
 
@@ -163,6 +170,7 @@ function makeGame(LH, demo) {
         saucer: null, saucerT: demo ? 4 : 14 + Math.random() * 8,
         ship: { x: LW / 2, target: LW / 2 }, fireCd: 0.5, fireT: 1.6, dead: 0, inv: 0,
         state: 'play', waveT: 0, nextLife: 1500, firing: false, keyFire: false, keys: 0, auto: true, banner: '', bannerT: 0,
+        nova: 0, novaWave: null, novaReq: false, kills: 0, novas: 0,
     };
     setupWave(g);
     if (!demo) { g.banner = 'WAVE 1'; g.bannerT = 1.4; }
@@ -205,6 +213,7 @@ function bunkerHit(g, x, y0, y1) {
             const cy = Math.floor(y - bk.y);
             if (cy < 0 || cy >= BH) continue;
             if (bk.cells[cy * BW + cx]) {
+                bk.dirty = true;
                 for (let dy = -2; dy <= 2; dy++) {
                     for (let dx = -2; dx <= 2; dx++) {
                         const xx = cx + dx, yy = cy + dy;
@@ -243,6 +252,39 @@ function update(g, dt, ev) {
     }
     for (let i = g.pops.length - 1; i >= 0; i--) { g.pops[i].t -= dt; g.pops[i].y -= 10 * dt; if (g.pops[i].t <= 0) g.pops.splice(i, 1); }
     if (g.bannerT > 0) g.bannerT -= dt;
+    for (const st of g.stars) { st.y += st.v * dt; if (st.y > g.LH) { st.y -= g.LH; st.x = Math.random() * LW; } }
+
+    // ── nova: an energy wave rises from the ship and wipes the lowest living row
+    if (g.novaReq) {
+        g.novaReq = false;
+        if (!g.demo && g.nova >= NOVA_KILLS && !g.novaWave && g.state === 'play' && g.dead <= 0 && g.alive > 0) {
+            let row = -1;
+            for (const a of g.aliens) if (a.alive) row = Math.max(row, a.r);
+            g.nova = 0;
+            g.novas += 1;
+            g.novaWave = { y: sy, row, done: false };
+            ev.push('nova');
+        }
+    }
+    if (g.novaWave) {
+        const w = g.novaWave;
+        w.y -= 230 * dt;
+        for (let i = g.ab.length - 1; i >= 0; i--) if (g.ab[i].y + 4 > w.y) { sparks(g, g.ab[i].x, g.ab[i].y, NOVA_C, 4); g.ab.splice(i, 1); }
+        if (!w.done && w.y <= g.fy + w.row * SY + 8) {
+            w.done = true;
+            let n = 0;
+            for (const a of g.aliens) {
+                if (!a.alive || a.r !== w.row) continue;
+                a.alive = false; g.alive -= 1; n += 1;
+                const K = KINDS[a.k], ax = alienX(g, a), ay = alienY(g, a);
+                g.score += K.pts;
+                shatter(g, K.rows[g.frame], ax, ay, K.color, 48);
+                g.pops.push({ x: ax + kindW(a.k) / 2, y: ay, text: `+${K.pts}`, t: 0.7, color: NOVA_C, small: true });
+            }
+            if (n) ev.push('novaHit');
+        }
+        if (w.y < -10) g.novaWave = null;
+    }
 
     // ── player ship
     if (!g.demo) {
@@ -296,6 +338,7 @@ function update(g, dt, ev) {
                 const ax = alienX(g, a), ay = alienY(g, a), w = kindW(a.k);
                 for (const bk of g.bunkers) {
                     if (ax + w <= bk.x || ax >= bk.x + BW || ay + 8 <= bk.y || ay >= bk.y + BH) continue;
+                    bk.dirty = true;
                     for (let y = Math.max(0, Math.floor(ay - bk.y)); y < Math.min(BH, Math.ceil(ay + 8 - bk.y)); y++)
                         for (let x = Math.max(0, Math.floor(ax - bk.x)); x < Math.min(BW, Math.ceil(ax + w - bk.x)); x++) bk.cells[y * BW + x] = 0;
                 }
@@ -361,7 +404,10 @@ function update(g, dt, ev) {
                     g.alive -= 1;
                     const K = KINDS[a.k];
                     g.score += K.pts;
+                    g.kills += 1;
+                    if (g.nova < NOVA_KILLS) { g.nova += 1; if (g.nova === NOVA_KILLS) ev.push('novaReady'); }
                     shatter(g, K.rows[g.frame], ax, ay, K.color, 38);
+                    g.pops.push({ x: ax + w / 2, y: ay, text: `+${K.pts}`, t: 0.6, color: K.color, small: true });
                     ev.push('kill');
                     hit = true;
                     break;
@@ -422,6 +468,7 @@ function update(g, dt, ev) {
             g.wave += 1;
             g.waveT = 1.9;
             g.ab = [];
+            g.novaWave = null;
             g.banner = `WAVE ${g.wave}`;
             g.bannerT = 1.9;
             ev.push('wave');
@@ -460,13 +507,71 @@ function makeSprite(rows, color, S, glow) {
     oc.drawImage(base, 0, 0);
     return { cv: out, pad };
 }
-function buildSprites(S, dpr) {
+function glowSprite(px, rgb, a) {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = Math.max(4, Math.round(px));
+    const x = cv.getContext('2d');
+    const m = cv.width / 2;
+    const rg = x.createRadialGradient(m, m, 0, m, m, m);
+    rg.addColorStop(0, `rgba(${rgb},${a})`); rg.addColorStop(0.35, `rgba(${rgb},${a * 0.4})`); rg.addColorStop(1, `rgba(${rgb},0)`);
+    x.fillStyle = rg; x.fillRect(0, 0, cv.width, cv.height);
+    return cv;
+}
+function buildSprites(S, dpr, LH) {
     const glow = 5 * dpr;
     const sp = {};
     for (const k of Object.keys(KINDS)) sp[k] = KINDS[k].rows.map((r) => makeSprite(r, KINDS[k].color, S, glow));
     sp.ship = makeSprite(SHIP, SHIP_C, S, glow);
     sp.saucer = makeSprite(SAUCER, SAUCER_C, S, glow * 1.4);
+    sp.glowWhite = glowSprite(10 * S, '255,255,255', 0.6);
+    sp.glowPink = glowSprite(10 * S, '255,157,240', 0.6);
+    sp.glowGold = glowSprite(10 * S, '255,210,122', 0.6);
+    sp.glowNova = glowSprite(24 * S, '125,249,255', 0.9);
+    sp.glowShip = glowSprite(26 * S, '255,230,109', 0.35);
+    // deep-space backdrop: gradient + two soft nebulae, painted once
+    const bg = document.createElement('canvas');
+    bg.width = Math.round(LW * S); bg.height = Math.round(LH * S);
+    const x = bg.getContext('2d');
+    const lg = x.createLinearGradient(0, 0, 0, bg.height);
+    lg.addColorStop(0, '#060318'); lg.addColorStop(0.6, '#02040a'); lg.addColorStop(1, '#050a12');
+    x.fillStyle = lg; x.fillRect(0, 0, bg.width, bg.height);
+    for (const [cx, cy, r, rgb] of [[0.2, 0.22, 0.75, '255,106,213'], [0.85, 0.55, 0.65, '94,242,255']]) {
+        const rg = x.createRadialGradient(cx * bg.width, cy * bg.height, 0, cx * bg.width, cy * bg.height, r * bg.width);
+        rg.addColorStop(0, `rgba(${rgb},0.09)`); rg.addColorStop(1, `rgba(${rgb},0)`);
+        x.fillStyle = rg; x.fillRect(0, 0, bg.width, bg.height);
+    }
+    sp.bg = bg;
     return sp;
+}
+// each bunker is cached on its own little canvas and repainted only when it takes damage
+function bunkerCanvas(bk, S, dpr) {
+    const pad = Math.ceil(5 * dpr);
+    if (!bk.cv || bk.S !== S) {
+        bk.cv = document.createElement('canvas');
+        bk.cv.width = Math.ceil(BW * S) + pad * 2; bk.cv.height = Math.ceil(BH * S) + pad * 2;
+        bk.S = S; bk.dirty = true;
+    }
+    if (bk.dirty) {
+        const x = bk.cv.getContext('2d');
+        x.clearRect(0, 0, bk.cv.width, bk.cv.height);
+        x.fillStyle = BUNKER_C; x.shadowColor = BUNKER_C; x.shadowBlur = 4 * dpr;
+        for (let y = 0; y < BH; y++) {
+            let cx = 0;
+            while (cx < BW) {
+                if (!bk.cells[y * BW + cx]) { cx++; continue; }
+                const start = cx;
+                while (cx < BW && bk.cells[y * BW + cx]) cx++;
+                const x0 = Math.round(start * S), y0 = Math.round(y * S);
+                x.fillRect(pad + x0, pad + y0, Math.round(cx * S) - x0, Math.max(1, Math.round((y + 1) * S) - y0));
+            }
+        }
+        x.shadowBlur = 0;
+        x.globalCompositeOperation = 'source-atop';
+        x.fillStyle = 'rgba(255,255,255,0.18)'; x.fillRect(0, 0, bk.cv.width, pad + Math.round(S * 2));
+        x.globalCompositeOperation = 'source-over';
+        bk.dirty = false;
+    }
+    return { cv: bk.cv, pad };
 }
 
 function draw(ctx, g, view, sprites, time) {
@@ -475,20 +580,19 @@ function draw(ctx, g, view, sprites, time) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = '#02040a';
-    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.drawImage(sprites.bg, 0, 0, ctx.canvas.width, ctx.canvas.height);
     const R = (x, y, w, h) => {
         const x0 = Math.round(x * S), y0 = Math.round(y * S);
         ctx.fillRect(x0, y0, Math.max(1, Math.round((x + w) * S) - x0), Math.max(1, Math.round((y + h) * S) - y0));
     };
     const spr = (s, x, y) => ctx.drawImage(s.cv, Math.round(x * S) - s.pad, Math.round(y * S) - s.pad);
+    const glow = (cv, cx, cy, w, h = w) => ctx.drawImage(cv, cx * S - (w * S) / 2, cy * S - (h * S) / 2, w * S, h * S);
 
-    // stars
+    // parallax starfield drifting down
     for (const st of g.stars) {
-        ctx.globalAlpha = 0.18 + 0.3 * (0.5 + 0.5 * Math.sin(time * st.sp + st.ph));
-        ctx.fillStyle = st.big ? '#bfe3ff' : '#8fa8d8';
-        R(st.x, st.y, st.big ? 1 : 0.5, st.big ? 1 : 0.5);
+        ctx.globalAlpha = (st.big ? 0.35 : 0.16) + 0.3 * (0.5 + 0.5 * Math.sin(time * st.sp + st.ph));
+        ctx.fillStyle = st.big ? '#d6ecff' : '#8fa8d8';
+        if (st.big) R(st.x, st.y, 1, 1.6); else R(st.x, st.y, 0.5, 0.5);
     }
     ctx.globalAlpha = 1;
 
@@ -496,35 +600,26 @@ function draw(ctx, g, view, sprites, time) {
     ctx.fillStyle = 'rgba(93,255,143,0.55)';
     R(2, LH - 5, LW - 4, 0.6);
 
-    // bunkers (row runs keep draw calls low)
-    ctx.fillStyle = BUNKER_C;
-    ctx.shadowColor = BUNKER_C;
-    ctx.shadowBlur = 4 * dpr;
+    // bunkers (cached, repainted only on damage)
     for (const bk of g.bunkers) {
-        for (let y = 0; y < BH; y++) {
-            let x = 0;
-            while (x < BW) {
-                if (!bk.cells[y * BW + x]) { x++; continue; }
-                const start = x;
-                while (x < BW && bk.cells[y * BW + x]) x++;
-                R(bk.x + start, bk.y + y, x - start, 1);
-            }
-        }
+        const b = bunkerCanvas(bk, S, dpr);
+        ctx.drawImage(b.cv, Math.round(bk.x * S) - b.pad, Math.round(bk.y * S) - b.pad);
     }
-    ctx.shadowBlur = 0;
 
-    // aliens
+    // aliens (gentle bob between march steps)
     for (const a of g.aliens) if (a.alive) spr(sprites[a.k][g.frame], alienX(g, a), alienY(g, a));
     if (g.saucer) spr(sprites.saucer, g.saucer.x, g.saucer.y);
 
-    // bullets
-    ctx.shadowBlur = 6 * dpr;
-    ctx.shadowColor = '#ffffff';
+    // bullets: additive glow blits, then crisp cores
+    ctx.globalCompositeOperation = 'lighter';
+    for (const b of g.pb) glow(sprites.glowWhite, b.x + 0.5, b.y + 2, 7, 10);
+    for (const q of g.ab) glow(q.kind ? sprites.glowGold : sprites.glowPink, q.x + 0.5, q.y + 2, 7, 10);
+    if (!g.demo && g.dead <= 0) glow(sprites.glowShip, g.ship.x, shipY(g) + 4, 26, 16);
+    ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#ffffff';
     for (const b of g.pb) R(b.x, b.y, 1, 4);
     for (const q of g.ab) {
         const col = q.kind ? '#ffd27a' : '#ff9df0';
-        ctx.shadowColor = col;
         ctx.fillStyle = col;
         if (q.kind === 0) {
             const o = Math.floor(q.t * 14) % 2 ? 0.6 : -0.6;
@@ -535,10 +630,27 @@ function draw(ctx, g, view, sprites, time) {
             R(q.x - 1, q.y + cy + 0.5, 3, 0.8);
         }
     }
-    ctx.shadowBlur = 0;
 
     // player
-    if (!g.demo && g.dead <= 0 && !(g.inv > 0 && Math.floor(time * 12) % 2)) spr(sprites.ship, g.ship.x - 6.5, shipY(g));
+    if (!g.demo && g.dead <= 0 && !(g.inv > 0 && Math.floor(time * 12) % 2)) {
+        spr(sprites.ship, g.ship.x - 6.5, shipY(g));
+        // engine flicker
+        ctx.fillStyle = Math.floor(time * 30) % 2 ? '#ff9d3d' : '#ffe66d';
+        R(g.ship.x - 2.5, shipY(g) + 8, 1, 1 + (Math.floor(time * 24) % 2));
+        R(g.ship.x + 1.5, shipY(g) + 8, 1, 1 + (Math.floor(time * 24 + 1) % 2));
+    }
+
+    // nova wave
+    if (g.novaWave) {
+        const w = g.novaWave;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.9;
+        glow(sprites.glowNova, LW / 2, w.y, LW * 1.6, 26);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = '#e9feff';
+        R(0, w.y - 0.5, LW, 1);
+    }
 
     // pixel debris
     ctx.globalCompositeOperation = 'lighter';
@@ -550,26 +662,28 @@ function draw(ctx, g, view, sprites, time) {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
 
-    // text: popups + banner
+    // text: popups + banner (outlined, no per-frame shadow blur)
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
     for (const p of g.pops) {
-        ctx.globalAlpha = Math.min(1, p.t * 2);
-        ctx.font = `900 ${Math.round(6 * S)}px ui-monospace, Menlo, Consolas, monospace`;
-        ctx.shadowBlur = 8 * dpr;
-        ctx.shadowColor = p.color;
+        ctx.globalAlpha = Math.min(1, p.t * 2.5);
+        ctx.font = `900 ${Math.round((p.small ? 4.5 : 6) * S)}px ui-monospace, Menlo, Consolas, monospace`;
+        ctx.strokeStyle = 'rgba(2,4,10,0.85)'; ctx.lineWidth = 1.6 * S;
+        ctx.strokeText(p.text, p.x * S, p.y * S);
         ctx.fillStyle = p.color;
         ctx.fillText(p.text, p.x * S, p.y * S);
     }
+    ctx.globalAlpha = 1;
     if (!g.demo && g.bannerT > 0 && g.banner) {
         ctx.globalAlpha = Math.min(1, g.bannerT * 3);
         ctx.font = `900 ${Math.round(12 * S)}px ui-monospace, Menlo, Consolas, monospace`;
-        ctx.shadowBlur = 16 * dpr;
-        ctx.shadowColor = '#5ef2ff';
+        const X = (LW / 2) * S, Y = (LH * 0.55) * S;
+        ctx.strokeStyle = 'rgba(94,242,255,0.3)'; ctx.lineWidth = 6 * S; ctx.strokeText(g.banner, X, Y);
+        ctx.strokeStyle = 'rgba(2,4,10,0.9)'; ctx.lineWidth = 2.2 * S; ctx.strokeText(g.banner, X, Y);
         ctx.fillStyle = '#e8fbff';
-        ctx.fillText(g.banner, (LW / 2) * S, (LH * 0.55) * S);
+        ctx.fillText(g.banner, X, Y);
     }
-    ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
 }
 
@@ -583,15 +697,17 @@ function SpriteIcon({ rows, color, px = 3 }) {
     );
 }
 
+const CTA = 'rounded-2xl font-display text-lg font-black text-white bg-gradient-to-b from-[#f0a6ff] to-[#9333ea] shadow-[0_4px_0_#5b1a8a] active:translate-y-[2px] active:shadow-[0_2px_0_#5b1a8a] flex items-center justify-center gap-1.5';
+
 function Card({ children }) {
     return (
         <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="absolute inset-0 z-20 grid place-items-center bg-[#020409]/70 backdrop-blur-[2px] px-4"
+            className="absolute inset-0 z-20 grid place-items-center bg-[#020409]/75 px-4"
         >
             <motion.div
-                initial={{ scale: 0.9, y: 12 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 24 }}
-                className="w-full max-w-[290px] text-center rounded-3xl px-5 py-6 border border-fuchsia-300/20 bg-[linear-gradient(180deg,rgba(34,18,58,.95),rgba(8,6,20,.95))] shadow-[0_20px_50px_rgba(0,0,0,.6),inset_0_1px_0_rgba(255,255,255,.12)]"
+                initial={{ scale: 0.85, y: 14 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                className="w-full max-w-[290px] text-center rounded-3xl px-5 py-6 border border-fuchsia-300/20 bg-[linear-gradient(180deg,rgba(34,18,58,.96),rgba(8,6,20,.96))] shadow-[0_20px_50px_rgba(0,0,0,.6),inset_0_1px_0_rgba(255,255,255,.12)]"
             >
                 {children}
             </motion.div>
@@ -599,13 +715,107 @@ function Card({ children }) {
     );
 }
 
+// score counts up on the end card (writes text directly, no React re-render per frame)
+function CountUp({ value }) {
+    const ref = useRef(null);
+    useEffect(() => {
+        const el = ref.current;
+        if (!el) return undefined;
+        let raf = 0;
+        const t0 = performance.now();
+        const tick = (t) => {
+            const k = Math.min(1, (t - t0) / 700);
+            el.textContent = Math.round(value * (1 - Math.pow(1 - k, 3))).toLocaleString('en-IN');
+            if (k < 1) raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [value]);
+    return <span ref={ref}>0</span>;
+}
+
+function EndCard({ result, best, onHome, onAgain }) {
+    return (
+        <AnimatePresence>
+            {result && (
+                <motion.div key="end" className="fixed inset-0 z-[80] grid place-items-center px-6 bg-[#04030c]/75" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div initial={{ scale: 0.8, y: 24 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+                        className="w-full max-w-[320px] rounded-[26px] p-[2px] shadow-2xl" style={{ background: 'linear-gradient(180deg,#ff6ad5,#7c3aed 50%,#5ef2ff)' }}>
+                        <div className="relative overflow-hidden rounded-[24px] px-5 py-6 text-center" style={{ background: 'linear-gradient(180deg,#2a1350,#0a0718)' }}>
+                            <div className="pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(255,106,213,0.25), transparent)' }} />
+                            {result.isBest ? (
+                                <motion.div initial={{ scale: 0, rotate: -12 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: 'spring', stiffness: 420, damping: 12, delay: 0.25 }}
+                                    className="relative mx-auto inline-flex items-center gap-1.5 rounded-full bg-gradient-to-b from-yellow-200 to-amber-400 px-3 py-1 text-[11px] font-black tracking-[0.2em] text-amber-950 shadow-[0_4px_14px_rgba(251,191,36,0.45)]">
+                                    <Crown size={13} /> NEW BEST
+                                </motion.div>
+                            ) : <div className="relative text-[11px] font-black tracking-[0.35em] text-fuchsia-200/70">GAME OVER</div>}
+                            <div className="relative mt-2 font-display text-6xl font-black tabular-nums leading-none text-white" style={{ textShadow: '0 4px 0 rgba(0,0,0,.35), 0 0 24px rgba(255,106,213,.45)' }}><CountUp value={result.score} /></div>
+                            <div className="relative mt-3 flex items-center justify-center gap-1.5 text-sm font-bold text-amber-200"><Crown size={16} className="fill-amber-300 text-amber-400" /> Best {best.toLocaleString('en-IN')}</div>
+                            <div className="relative mt-4 grid grid-cols-3 gap-2">
+                                {[['WAVE', result.wave], ['KILLS', result.kills], ['NOVAS', result.novas]].map(([k, v]) => (
+                                    <div key={k} className="rounded-xl bg-black/30 border border-white/10 py-1.5">
+                                        <div className="text-[10px] font-black tracking-[0.18em] text-white/50">{k}</div>
+                                        <div className="font-mono text-base font-black text-cyan-200">{v}</div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div className="relative mt-5 flex gap-2">
+                                <button onClick={onHome} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><House size={17} /> Home</button>
+                                <button onClick={onAgain} className={`flex-[1.5] min-h-[48px] ${CTA}`}><RotateCcw size={18} /> Play again</button>
+                            </div>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>
+    );
+}
+
+function HowTo({ open, onPlay }) {
+    const lines = [
+        ['Drag anywhere to steer', 'auto-fire is on (switch to hold-to-fire any time)'],
+        ['Stop the formation', 'hide behind bunkers · 3 lives · bonus saucer for big points'],
+        ['Nova', `every ${NOVA_KILLS} kills charge a Nova: tap it to wipe the lowest alien row`],
+    ];
+    return (
+        <AnimatePresence>
+            {open && (
+                <motion.div key="howto" className="fixed inset-0 z-[85] grid place-items-center px-6 bg-[#04030c]/75" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div initial={{ scale: 0.85, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                        className="w-full max-w-[320px] rounded-[24px] p-[2px]" style={{ background: 'linear-gradient(160deg,#ff6ad5,#3a1a5e 50%,#5ef2ff)' }}>
+                        <div className="rounded-[22px] px-5 py-5" style={{ background: 'linear-gradient(180deg,#2a1350,#0a0718)' }}>
+                            <div className="text-[11px] font-black tracking-[0.35em] text-fuchsia-300/80 text-center">HOW TO PLAY</div>
+                            <div className="mt-1 font-display text-2xl font-extrabold text-center">Star Defender</div>
+                            <div className="mt-4 space-y-2.5">
+                                {lines.map(([a, b], i) => (
+                                    <div key={a} className="flex items-start gap-3">
+                                        <span className="shrink-0 w-7 h-7 rounded-full grid place-items-center font-black text-sm text-[#1a0a2e]" style={{ background: i === 2 ? 'linear-gradient(180deg,#d8feff,#5ef2ff)' : 'linear-gradient(180deg,#ffc8f2,#ff6ad5)' }}>{i === 2 ? <Sparkles size={14} /> : i + 1}</span>
+                                        <div className="min-w-0">
+                                            <div className="font-bold text-[14px] leading-tight">{a}</div>
+                                            <div className="text-[12px] text-white/60 leading-snug">{b}</div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <button onClick={onPlay} className={`mt-5 w-full min-h-[48px] ${CTA}`}><Play size={18} fill="currentColor" /> Play</button>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>
+    );
+}
+
+const seenHowTo = () => { try { return localStorage.getItem(SEEN_KEY) === '1'; } catch { return true; } };
+
 export default function StarDefender() {
     const navigate = useNavigate();
     const [phase, setPhase] = useState('menu'); // menu | playing | paused | over
-    const [hud, setHud] = useState({ score: 0, lives: 3, wave: 1 });
+    const [hud, setHud] = useState({ score: 0, lives: 3, wave: 1, nova: 0 });
     const [best, setBest] = useState(readBest);
     const [auto, setAuto] = useState(true);
     const [result, setResult] = useState(null);
+    const [howto, setHowto] = useState(() => !seenHowTo());
 
     const wrapRef = useRef(null);
     const canvasRef = useRef(null);
@@ -618,7 +828,7 @@ export default function StarDefender() {
 
     const goPhase = useCallback((p) => { phaseRef.current = p; setPhase(p); }, []);
 
-    // ── canvas sizing (crisp with devicePixelRatio) ──
+    // ── canvas sizing (crisp, DPR capped at 2) ──
     useEffect(() => {
         const wrap = wrapRef.current;
         const cv = canvasRef.current;
@@ -629,7 +839,7 @@ export default function StarDefender() {
             const aspect = clamp(h / w, 1.35, 2.0);
             const cssW = Math.floor(Math.min(w, h / aspect, 460));
             const cssH = Math.floor(cssW * aspect);
-            const dpr = Math.min(3, window.devicePixelRatio || 1);
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
             cv.style.width = `${cssW}px`;
             cv.style.height = `${cssH}px`;
             cv.width = Math.round(cssW * dpr);
@@ -638,7 +848,7 @@ export default function StarDefender() {
             const LH = (LW * cssH) / cssW;
             const prev = viewRef.current;
             viewRef.current = { cssW, cssH, dpr, S, LH };
-            if (!prev || Math.abs(prev.S - S) > 0.01) spritesRef.current = buildSprites(S, dpr);
+            if (!prev || Math.abs(prev.S - S) > 0.01 || Math.abs(prev.LH - LH) > 0.5) spritesRef.current = buildSprites(S, dpr, LH);
             const g = G.current;
             if (!g) G.current = makeGame(LH, true);
             else if (Math.abs(g.LH - LH) > 0.5) {
@@ -661,7 +871,7 @@ export default function StarDefender() {
         let raf = 0;
         let last = 0;
         let running = false;
-        let shown = { score: -1, lives: -1, wave: -1 };
+        let shown = { score: -1, lives: -1, wave: -1, nova: -1 };
 
         const handle = (g, ev) => {
             for (const e of ev) {
@@ -672,13 +882,17 @@ export default function StarDefender() {
                 else if (e === 'bonus') playSound('coin');
                 else if (e === 'wave') playSound('combo', { shakeScreen: false });
                 else if (e === 'life') playSound('clear');
+                else if (e === 'novaReady') playSound('boost');
+                else if (e === 'nova') { playSound('explode', { shakeScreen: false }); shake('soft'); }
+                else if (e === 'novaHit') playSound('combo', { shakeScreen: false });
                 else if (e === 'die') { playSound('explode', { shakeScreen: false }); shake('medium'); }
                 else if (e === 'over') {
                     const prev = readBest();
                     const isBest = g.score > prev;
                     if (isBest) { saveBest(g.score); setBest(g.score); }
-                    setResult({ score: g.score, wave: g.wave, isBest });
+                    setResult({ score: g.score, wave: g.wave, isBest, kills: g.kills, novas: g.novas });
                     goPhase('over');
+                    reportGame(isBest ? 'best' : 'lose', { bonus: Math.min(90, (g.wave - 1) * 12 + Math.floor(g.kills / 4)) });
                     playSound('lose');
                 }
             }
@@ -698,8 +912,8 @@ export default function StarDefender() {
                 const ev = [];
                 if (g.state !== 'over') update(g, dt, ev);
                 if (ev.length && !g.demo) handle(g, ev);
-                if (!g.demo && (g.score !== shown.score || g.lives !== shown.lives || g.wave !== shown.wave)) {
-                    shown = { score: g.score, lives: g.lives, wave: g.wave };
+                if (!g.demo && (g.score !== shown.score || g.lives !== shown.lives || g.wave !== shown.wave || g.nova !== shown.nova)) {
+                    shown = { score: g.score, lives: g.lives, wave: g.wave, nova: g.nova };
                     setHud(shown);
                 }
             }
@@ -717,6 +931,10 @@ export default function StarDefender() {
             if (e.type === 'keydown' && (e.key === 'Escape' || e.key === 'p' || e.key === 'P')) {
                 if (phaseRef.current === 'playing') goPhase('paused');
                 else if (phaseRef.current === 'paused') goPhase('playing');
+                return;
+            }
+            if (e.type === 'keydown' && (e.key === 'n' || e.key === 'N' || e.key === 'x' || e.key === 'X')) {
+                if (g && !g.demo && phaseRef.current === 'playing') g.novaReq = true;
                 return;
             }
             if (e.key in keyDir) {
@@ -747,7 +965,7 @@ export default function StarDefender() {
         const view = viewRef.current;
         if (!view) return;
         G.current = makeGame(view.LH, false);
-        setHud({ score: 0, lives: 3, wave: 1 });
+        setHud({ score: 0, lives: 3, wave: 1, nova: 0 });
         setResult(null);
         goPhase('playing');
         playSound('turn');
@@ -757,8 +975,20 @@ export default function StarDefender() {
         autoRef.current = v;
         setAuto(v);
     };
+    const fireNova = (e) => {
+        e.stopPropagation();
+        const g = G.current;
+        if (g && !g.demo && phaseRef.current === 'playing') g.novaReq = true;
+    };
+    const openHelp = () => { if (phaseRef.current === 'playing') goPhase('paused'); setHowto(true); };
+    const playFromHelp = () => {
+        try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* storage blocked */ }
+        setHowto(false);
+        if (phaseRef.current === 'paused') goPhase('playing');
+        else if (phaseRef.current === 'menu') startGame();
+    };
 
-    // ── drag anywhere to steer; in hold mode, touching also fires ──
+    // ── drag anywhere to steer (instant on pointerdown); in hold mode, touching also fires ──
     const onDown = (e) => {
         if (e.target.closest?.('button')) return;
         const g = G.current;
@@ -779,6 +1009,8 @@ export default function StarDefender() {
         if (G.current) G.current.firing = false;
     };
 
+    const novaReady = hud.nova >= NOVA_KILLS;
+
     return (
         <div className="fixed inset-0 flex flex-col text-white select-none overflow-hidden bg-[radial-gradient(ellipse_at_top,#3a1a5e_0%,#140c2e_50%,#04030c_100%)]">
             <style>{`
@@ -786,14 +1018,24 @@ export default function StarDefender() {
                 .sd-vig{background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.6) 100%);}
                 .sd-glass{background:linear-gradient(160deg,rgba(255,255,255,.08) 0%,transparent 30%);}
                 .sd-title{text-shadow:0 0 18px rgba(255,106,213,.55),0 3px 0 #3d0f3a;}
+                .sd-orb{position:absolute;border-radius:9999px;will-change:transform;pointer-events:none;}
+                @keyframes sd-d1{from{transform:translate3d(-6vw,-3vh,0) scale(1)}to{transform:translate3d(8vw,5vh,0) scale(1.12)}}
+                @keyframes sd-d2{from{transform:translate3d(6vw,4vh,0) scale(1.08)}to{transform:translate3d(-7vw,-5vh,0) scale(.95)}}
+                .sd-orb1{width:90vmax;height:90vmax;left:-45vmax;top:-45vmax;background:radial-gradient(closest-side,rgba(255,106,213,.14),transparent);animation:sd-d1 18s ease-in-out infinite alternate;}
+                .sd-orb2{width:85vmax;height:85vmax;right:-45vmax;bottom:-42vmax;background:radial-gradient(closest-side,rgba(94,242,255,.12),transparent);animation:sd-d2 22s ease-in-out infinite alternate;}
+                @keyframes sd-ready{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+                .sd-ready{animation:sd-ready .8s ease-in-out infinite;}
             `}</style>
+            <div className="sd-orb sd-orb1" />
+            <div className="sd-orb sd-orb2" />
 
-            <header className="flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
+            <header className="relative flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
                 <button onClick={() => navigate('/')} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Back"><ArrowLeft size={20} /></button>
                 <div className="flex-1 text-center">
                     <div className="font-display font-extrabold text-lg leading-tight tracking-wide">Star Defender</div>
                     <div className="text-[10px] font-bold tracking-[0.25em] text-fuchsia-200/70">RETRO CLASSIC</div>
                 </div>
+                <button onClick={openHelp} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={20} /></button>
                 <button
                     onClick={() => (phase === 'playing' ? goPhase('paused') : phase === 'paused' ? goPhase('playing') : null)}
                     disabled={phase !== 'playing' && phase !== 'paused'}
@@ -805,18 +1047,19 @@ export default function StarDefender() {
             </header>
 
             {/* HUD */}
-            <div className="px-3 pb-2">
+            <div className="relative px-3 pb-2">
                 <div className="mx-auto max-w-[460px] flex items-center gap-3 rounded-2xl bg-black/40 border border-white/10 px-3 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,.08)]">
                     <div className="min-w-0">
-                        <div className="text-[9px] font-black tracking-[0.3em] text-fuchsia-200/70">SCORE</div>
-                        <div className="font-mono text-2xl font-black leading-none tabular-nums text-white" style={{ textShadow: '0 0 12px rgba(255,106,213,.6)' }}>{String(hud.score).padStart(5, '0')}</div>
+                        <div className="text-[10px] font-black tracking-[0.25em] text-fuchsia-200/70">SCORE</div>
+                        <motion.div key={hud.score} initial={{ scale: 1.15 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+                            className="origin-left font-mono text-2xl font-black leading-none tabular-nums text-white" style={{ textShadow: '0 0 12px rgba(255,106,213,.6)' }}>{String(hud.score).padStart(5, '0')}</motion.div>
                     </div>
                     <div className="min-w-0">
-                        <div className="text-[9px] font-black tracking-[0.3em] text-amber-200/70">HI</div>
+                        <div className="text-[10px] font-black tracking-[0.25em] text-amber-200/70 flex items-center gap-0.5"><Crown size={9} />HI</div>
                         <div className="font-mono text-base font-black leading-none tabular-nums text-amber-200 mt-1">{String(Math.max(best, hud.score)).padStart(5, '0')}</div>
                     </div>
                     <div className="min-w-0">
-                        <div className="text-[9px] font-black tracking-[0.3em] text-cyan-200/70">WAVE</div>
+                        <div className="text-[10px] font-black tracking-[0.25em] text-cyan-200/70">WAVE</div>
                         <div className="font-mono text-base font-black leading-none tabular-nums text-cyan-200 mt-1">{hud.wave}</div>
                     </div>
                     <div className="ml-auto flex items-center gap-1" aria-label={`${hud.lives} lives`}>
@@ -824,7 +1067,7 @@ export default function StarDefender() {
                     </div>
                     <button
                         onClick={toggleAuto}
-                        className={`flex items-center gap-1 text-[10px] font-black px-2 py-1.5 rounded-lg border ${auto ? 'bg-amber-300/15 border-amber-300/40 text-amber-200' : 'bg-white/10 border-white/15 text-white/80'}`}
+                        className={`min-h-[36px] flex items-center gap-1 text-[10px] font-black px-2 py-1.5 rounded-lg border ${auto ? 'bg-amber-300/15 border-amber-300/40 text-amber-200' : 'bg-white/10 border-white/15 text-white/80'}`}
                         aria-label="Fire mode"
                     >
                         {auto ? <Zap size={12} /> : <Hand size={12} />}{auto ? 'AUTO' : 'HOLD'}
@@ -844,13 +1087,24 @@ export default function StarDefender() {
                             <div className="sd-vig absolute inset-0 pointer-events-none" />
                             <div className="sd-glass absolute inset-0 pointer-events-none" />
 
+                            {/* nova: charge meter + big thumb button */}
+                            {phase === 'playing' && (
+                                <button data-fx="off" onPointerDown={fireNova} disabled={!novaReady} aria-label="Fire nova"
+                                    className={`absolute right-2 bottom-[28%] z-10 w-[60px] h-[60px] rounded-full grid place-items-center border-2 transition-opacity ${novaReady ? 'sd-ready border-cyan-200 opacity-100' : 'border-white/15 opacity-55'}`}
+                                    style={{ background: novaReady ? 'radial-gradient(circle at 35% 30%, #e9feff, #5ef2ff 45%, #1b6f8a)' : `conic-gradient(rgba(94,242,255,.55) ${(hud.nova / NOVA_KILLS) * 360}deg, rgba(255,255,255,.08) 0deg)`, boxShadow: novaReady ? '0 0 22px rgba(94,242,255,.75)' : 'none' }}>
+                                    <span className={`w-[48px] h-[48px] rounded-full grid place-items-center ${novaReady ? '' : 'bg-[#0b0820]'}`}>
+                                        <Sparkles size={22} className={novaReady ? 'text-[#06303a]' : 'text-cyan-200/70'} />
+                                    </span>
+                                </button>
+                            )}
+
                             <AnimatePresence>
                                 {phase === 'menu' && (
                                     <Card key="menu">
                                         <div className="text-[10px] font-black tracking-[0.35em] text-fuchsia-300/80">RETRO CLASSIC</div>
                                         <div className="sd-title mt-1 font-mono text-[32px] leading-[1.05] font-black text-fuchsia-50">STAR<br />DEFENDER</div>
                                         <div className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-amber-200 bg-black/40 border border-white/10 px-3 py-1 rounded-full">
-                                            <Trophy size={13} /> Best {best.toLocaleString('en-IN')}
+                                            <Crown size={13} /> Best {best.toLocaleString('en-IN')}
                                         </div>
                                         <div className="mt-4 grid grid-cols-4 gap-1 rounded-2xl bg-black/40 border border-white/10 px-2 py-2.5 items-end">
                                             {[['a', '30'], ['b', '20'], ['c', '10']].map(([k, pts]) => (
@@ -867,38 +1121,26 @@ export default function StarDefender() {
                                         <div className="mt-3 grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/40 border border-white/10">
                                             {[[true, 'Auto-fire'], [false, 'Hold to fire']].map(([v, label]) => (
                                                 <button key={label} onClick={() => { autoRef.current = v; setAuto(v); }}
-                                                    className={`py-2 rounded-xl text-xs font-black ${auto === v ? 'bg-amber-300 text-slate-900 shadow-[0_0_14px_rgba(252,211,77,.5)]' : 'text-white/70'}`}>
+                                                    className={`min-h-[40px] py-2 rounded-xl text-xs font-black ${auto === v ? 'bg-amber-300 text-slate-900 shadow-[0_0_14px_rgba(252,211,77,.5)]' : 'text-white/70'}`}>
                                                     {label}
                                                 </button>
                                             ))}
                                         </div>
-                                        <button onClick={startGame} className="btn-primary w-full mt-4" style={{ background: 'linear-gradient(135deg,#e879f9,#9333ea)' }}>
-                                            <Play size={18} /> Play
+                                        <button onClick={startGame} className={`w-full mt-4 min-h-[48px] ${CTA}`}>
+                                            <Play size={18} fill="currentColor" /> Play
                                         </button>
-                                        <div className="mt-3 text-[11px] text-white/55">Drag anywhere to move · 3 lives</div>
+                                        <div className="mt-3 text-[11px] text-white/55">Drag to move · {NOVA_KILLS} kills charge a Nova</div>
                                     </Card>
                                 )}
                                 {phase === 'paused' && (
                                     <Card key="pause">
                                         <div className="sd-title font-mono text-2xl font-black text-fuchsia-50">PAUSED</div>
                                         <div className="mt-1 text-sm text-white/60">Score {hud.score.toLocaleString('en-IN')} · Wave {hud.wave}</div>
-                                        <button onClick={() => goPhase('playing')} className="btn-primary w-full mt-4" style={{ background: 'linear-gradient(135deg,#e879f9,#9333ea)' }}><Play size={18} /> Resume</button>
+                                        <button onClick={() => goPhase('playing')} className={`w-full mt-4 min-h-[48px] ${CTA}`}><Play size={18} fill="currentColor" /> Resume</button>
                                         <div className="mt-2 grid grid-cols-2 gap-2">
-                                            <button onClick={startGame} className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-sm font-bold"><RotateCcw size={15} /> Restart</button>
-                                            <button onClick={() => navigate('/')} className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-sm font-bold"><House size={15} /> Home</button>
+                                            <button onClick={startGame} className="min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-sm font-bold"><RotateCcw size={15} /> Restart</button>
+                                            <button onClick={() => navigate('/')} className="min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-sm font-bold"><House size={15} /> Home</button>
                                         </div>
-                                    </Card>
-                                )}
-                                {phase === 'over' && result && (
-                                    <Card key="over">
-                                        <div className="text-[10px] font-black tracking-[0.35em] text-fuchsia-300/80">REACHED WAVE {result.wave}</div>
-                                        <div className="sd-title mt-1 font-mono text-3xl font-black text-fuchsia-50">GAME OVER</div>
-                                        <div className="mt-3 font-mono text-4xl font-black tabular-nums text-white" style={{ textShadow: '0 0 16px rgba(255,106,213,.6)' }}>{result.score.toLocaleString('en-IN')}</div>
-                                        {result.isBest
-                                            ? <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-black text-slate-900 bg-amber-300 px-3 py-1 rounded-full"><Trophy size={13} /> New best!</div>
-                                            : <div className="mt-2 text-sm text-white/60">Best {best.toLocaleString('en-IN')}</div>}
-                                        <button onClick={startGame} className="btn-primary w-full mt-4" style={{ background: 'linear-gradient(135deg,#e879f9,#9333ea)' }}><RotateCcw size={18} /> Play again</button>
-                                        <button onClick={() => navigate('/')} className="mt-2 w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-sm font-bold"><House size={15} /> Home</button>
                                     </Card>
                                 )}
                             </AnimatePresence>
@@ -906,6 +1148,10 @@ export default function StarDefender() {
                     </div>
                 </div>
             </main>
+
+            <EndCard result={phase === 'over' && !howto ? result : null} best={Math.max(best, result?.score || 0)}
+                onHome={() => navigate('/')} onAgain={startGame} />
+            <HowTo open={howto} onPlay={playFromHelp} />
         </div>
     );
 }

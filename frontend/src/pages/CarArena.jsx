@@ -1,15 +1,22 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Copy, Check, Crown, RotateCcw, Timer, Coins, Trophy, LogOut, ChevronsUp, ChevronsDown, Flag } from 'lucide-react';
+import { ArrowLeft, Copy, Check, Crown, RotateCcw, Timer, Coins, Trophy, ChevronsUp, ChevronsDown, Flag, HelpCircle, Home as HomeIcon } from 'lucide-react';
 import { AppContext } from '../context/AppContext';
 import { playSound, shake } from '../utils/audio';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
+import PortraitAvatar from '../components/Avatar';
+import { reportGame } from '../utils/rewards';
 
 // ── Car Arena ───────────────────────────────────────────────────
 // Server protocol (unchanged): carInput {accel, steer} · startGame · restartGame
 // Server runs the physics at 20 ticks/s; world is 0..100, cars bounce at 2..98.
+// Smoothness: every car is dead-reckoned with the SAME physics the server runs (simTick), from the latest
+// snapshot's exact arrival time, using its current accel/steer (yours = your live input) → no 20 Hz stepping.
+// Car bodies, coins, glows and the vignette are cached sprites (no per-frame gradients).
+// Twist (client-only): "Revenge Mark" — whoever rams you is tagged with a red target for 8 s; ram them back
+// in time for a REVENGE! callout.
 
 const HEX = { red: '#ef4444', blue: '#3b82f6', green: '#22c55e', yellow: '#facc15', purple: '#a855f7', orange: '#f97316', pink: '#ec4899', cyan: '#22d3ee', gray: '#94a3b8' };
 const colorOf = (c) => HEX[c] || (typeof c === 'string' && c.startsWith('#') ? c : '#94a3b8');
@@ -29,6 +36,128 @@ const rr = (g, x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x 
 
 const TRACK_MIN = -12, TRACK_SPAN = 124, TRACK_PX = 1600;
 const CAR_L = 5.2, CAR_W = 2.7;
+const SEEN_KEY = 'sv_seen_cararena';
+const REVENGE_MS = 8000;
+const isPortrait = (a) => typeof a === 'string' && /^a\d+$/.test(a);
+
+// one server physics tick (mirror of backend cararena loop, no collisions)
+function simTick(c, accel, steer) {
+    if (steer) {
+        const moveSign = c.v >= 0 ? 1 : -1;
+        const eff = Math.min(1, Math.abs(c.v) / 1.0);
+        c.a += steer * 0.15 * moveSign * eff;
+    }
+    if (accel) c.v += accel * 0.15;
+    c.v *= 0.95;
+    c.v = Math.max(-1, Math.min(2, c.v));
+    c.x += Math.cos(c.a) * c.v; c.y += Math.sin(c.a) * c.v;
+    if (c.x < 2 || c.x > 98) { c.v *= -0.5; c.x = Math.max(2, Math.min(98, c.x)); }
+    if (c.y < 2 || c.y > 98) { c.v *= -0.5; c.y = Math.max(2, Math.min(98, c.y)); }
+}
+function predict(s, accel, steer, ticks) {
+    const c = { x: s.x, y: s.y, a: s.angle || 0, v: s.velocity || 0 };
+    const whole = Math.floor(ticks), frac = ticks - whole;
+    for (let i = 0; i < whole; i++) simTick(c, accel, steer);
+    if (frac > 0) {
+        const n = { ...c }; simTick(n, accel, steer);
+        c.x += (n.x - c.x) * frac; c.y += (n.y - c.y) * frac; c.a += (n.a - c.a) * frac; c.v += (n.v - c.v) * frac;
+    }
+    return c;
+}
+
+// ── cached sprites (world units → px) ──
+const sprites = new Map();
+function sprite(key, wUnits, hUnits, ppu, paint) {
+    const k = `${key}@${ppu}`;
+    let c = sprites.get(k);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = Math.ceil(wUnits * ppu); c.height = Math.ceil(hUnits * ppu);
+    const g = c.getContext('2d');
+    g.setTransform(ppu, 0, 0, ppu, c.width / 2, c.height / 2);
+    paint(g);
+    sprites.set(k, c);
+    return c;
+}
+// car body (no wheels / no lights state), centred, facing +x. Covers (CAR_L+0.4) × (CAR_W+0.4)
+const carSprite = (col, ppu) => sprite(`car:${col}`, CAR_L + 0.4, CAR_W + 0.4, ppu, (g) => {
+    const bg = g.createLinearGradient(0, -CAR_W / 2, 0, CAR_W / 2);
+    bg.addColorStop(0, mix(col, -0.45)); bg.addColorStop(0.2, mix(col, 0.35)); bg.addColorStop(0.5, col); bg.addColorStop(0.8, mix(col, -0.1)); bg.addColorStop(1, mix(col, -0.55));
+    rr(g, -CAR_L / 2, -CAR_W / 2, CAR_L, CAR_W, 0.95); g.fillStyle = bg; g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.4)'; g.lineWidth = 0.12; g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 0.17; g.lineCap = 'butt';
+    for (const sy of [-0.27, 0.27]) {
+        g.beginPath(); g.moveTo(1.15, sy); g.lineTo(CAR_L / 2 - 0.25, sy); g.stroke();
+        g.beginPath(); g.moveTo(-CAR_L / 2 + 0.55, sy); g.lineTo(-1.75, sy); g.stroke();
+    }
+    const gl = g.createLinearGradient(0.2, 0, 1.15, 0); gl.addColorStop(0, '#0b1220'); gl.addColorStop(1, '#3b4a63');
+    g.fillStyle = gl; g.beginPath(); g.moveTo(1.15, -0.92); g.lineTo(1.15, 0.92); g.lineTo(0.25, 1.1); g.lineTo(0.25, -1.1); g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 0.1; g.beginPath(); g.moveTo(0.95, -0.7); g.lineTo(0.5, -0.2); g.stroke();
+    const rg = g.createLinearGradient(0, -1.05, 0, 1.05); rg.addColorStop(0, mix(col, 0.45)); rg.addColorStop(1, mix(col, -0.2));
+    rr(g, -1.35, -1.02, 1.6, 2.04, 0.35); g.fillStyle = rg; g.fill();
+    g.fillStyle = '#111827'; g.beginPath(); g.moveTo(-1.35, -0.95); g.lineTo(-1.35, 0.95); g.lineTo(-1.8, 0.8); g.lineTo(-1.8, -0.8); g.closePath(); g.fill();
+    g.fillStyle = '#0f172a'; rr(g, -CAR_L / 2 - 0.08, -CAR_W / 2 + 0.08, 0.42, CAR_W - 0.16, 0.12); g.fill();
+    g.fillStyle = '#fffbe6';
+    for (const ly of [-0.85, 0.85]) { g.beginPath(); g.ellipse(CAR_L / 2 - 0.22, ly, 0.24, 0.2, 0, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = '#b91c1c';
+    for (const ly of [-0.8, 0.8]) { rr(g, -CAR_L / 2 + 0.02, ly - 0.22, 0.22, 0.44, 0.08); g.fill(); }
+    g.fillStyle = 'rgba(255,255,255,0.22)'; g.beginPath(); g.ellipse(0.4, -CAR_W / 2 + 0.38, 1.9, 0.18, 0, 0, Math.PI * 2); g.fill();
+});
+const beamSprite = (ppu) => sprite('beam', 8.2, 6.2, ppu, (g) => { // headlight cone, origin at its left edge centre
+    g.translate(-4.1, 0);
+    const hg = g.createLinearGradient(0, 0, 8, 0);
+    hg.addColorStop(0, 'rgba(255,246,200,0.26)'); hg.addColorStop(1, 'rgba(255,246,200,0)');
+    g.fillStyle = hg;
+    g.beginPath(); g.moveTo(0, -0.95); g.lineTo(8, -3); g.lineTo(8, 3); g.lineTo(0, 0.95); g.closePath(); g.fill();
+});
+const glowSprite = (rgb, ppu) => sprite(`glow:${rgb}`, 2, 2, ppu, (g) => {
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    gr.addColorStop(0, `rgba(${rgb},1)`); gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr; g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill();
+});
+const coinFace = (ppu) => sprite('coin', 2.6, 2.6, ppu, (g) => {
+    g.fillStyle = '#a16207'; g.beginPath(); g.ellipse(0.12, 0, 1.25, 1.25, 0, 0, Math.PI * 2); g.fill();
+    const cg = g.createLinearGradient(-1.2, -1.2, 1.2, 1.2);
+    cg.addColorStop(0, '#fff7c2'); cg.addColorStop(0.45, '#facc15'); cg.addColorStop(1, '#ca8a04');
+    g.fillStyle = cg; g.beginPath(); g.ellipse(0, 0, 1.2, 1.2, 0, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = 'rgba(161,98,7,0.8)'; g.lineWidth = 0.12; g.beginPath(); g.ellipse(0, 0, 0.82, 0.82, 0, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = 'rgba(161,98,7,0.85)'; g.font = '900 1.3px Outfit, system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('$', 0, 0.08);
+});
+
+function Avatar({ p, color, size = 28 }) {
+    if (isPortrait(p?.avatar)) return <PortraitAvatar id={p.avatar} size={size} />;
+    return (
+        <div className="rounded-full grid place-items-center font-black border-2 border-white/80 shrink-0"
+            style={{ width: size, height: size, fontSize: size * 0.42, background: `linear-gradient(160deg, ${mix(color, 0.35)}, ${color} 60%, ${mix(color, -0.35)})` }}>{initialOf(p)}</div>
+    );
+}
+
+function HowToCard({ onClose }) {
+    return (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] grid place-items-center p-5 bg-black/60" onClick={onClose}>
+            <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 22 }} onClick={e => e.stopPropagation()}
+                className="w-full max-w-[330px] rounded-[28px] p-5 bg-[radial-gradient(ellipse_at_top,#713f12,#1a1103_75%)] border border-yellow-200/25 shadow-[0_30px_70px_-20px_rgba(0,0,0,0.95)]">
+                <div className="font-display font-extrabold text-2xl text-center">How to play</div>
+                <div className="mt-4 space-y-3">
+                    {[
+                        ['🕹️', 'Point the stick where you want to drive. GAS floors it, BRAKE reverses.'],
+                        ['🪙', 'Grab coins. Ram rivals at full speed to steal 20% of theirs.'],
+                        ['🎯', 'Got rammed? The bully gets a red Revenge Mark — hit them back within 8 s!'],
+                    ].map(([e, t]) => (
+                        <div key={t} className="flex items-start gap-3 text-[14px] leading-snug text-yellow-50/90">
+                            <span className="w-9 h-9 shrink-0 rounded-xl bg-white/10 grid place-items-center text-lg">{e}</span>
+                            <span className="pt-1">{t}</span>
+                        </div>
+                    ))}
+                </div>
+                <button onClick={onClose} className="btn-primary w-full mt-5 text-lg text-amber-950" style={{ background: 'linear-gradient(135deg,#fde047,#eab308)' }}>Play</button>
+            </motion.div>
+        </motion.div>
+    );
+}
 
 // ── the arena floor, painted once ───────────────────────────────
 function buildTrack() {
@@ -203,6 +332,27 @@ export default function CarArena() {
 
     const [copied, setCopied] = useState(false);
     const [speed, setSpeed] = useState(0);
+    const [howTo, setHowTo] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const [callout, setCallout] = useState(null);
+    const snap = useRef({ t: 0, ps: {} });       // latest raw snapshot + exact arrival time
+    const revenge = useRef({});                  // rammerId -> until (ms, performance.now)
+    const revengeCount = useRef(0);
+    const reported = useRef(false);
+    const closeHowTo = () => { setHowTo(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
+
+    useEffect(() => {
+        if (!socket) return;
+        const on = (st) => {
+            if (!st || st.gameType !== 'cararena') return;
+            const copy = {};
+            for (const [id, p] of Object.entries(st.playersState || {})) copy[id] = { x: p.x, y: p.y, angle: p.angle, velocity: p.velocity, accel: p.accel || 0, steer: p.steer || 0, isAlive: p.isAlive };
+            snap.current = { t: performance.now(), ps: copy, playing: st.status === 'playing' };
+        };
+        socket.on('gameStateUpdate', on);
+        return () => socket.off('gameStateUpdate', on);
+    }, [socket]);
+
+    useEffect(() => { if (!callout) return; const id = setTimeout(() => setCallout(null), 1500); return () => clearTimeout(id); }, [callout]);
 
     const addFloat = (x, y, text, color, big = false) => fx.current.floats.push({ x, y, text, color, big, t: performance.now() });
     const burst = (x, y, colors, n = 12, power = 10) => {
@@ -222,11 +372,15 @@ export default function CarArena() {
         const sn = seen.current;
 
         if (sn.prevStatus !== gs.status) {
-            if (gs.status === 'finished' && sn.prevStatus) {
-                if (gs.winner && gs.winner === myId) playSound('win'); else if (amIPlaying) playSound('lose');
+            if (gs.status === 'finished' && sn.prevStatus && !reported.current) {
+                reported.current = true;
+                const won = gs.winner && gs.winner === myId;
+                if (amIPlaying) reportGame(won ? 'win' : 'lose', { bonus: Math.min(40, (gs.playersState?.[myId]?.coins || 0) + revengeCount.current * 5) });
+                if (won) playSound('win'); else if (amIPlaying) playSound('lose');
             }
             if (gs.status === 'playing' && sn.prevStatus && sn.prevStatus !== 'playing') {
                 disp.current = {}; fx.current.floats = []; fx.current.clearSkids = true;
+                reported.current = false; revenge.current = {}; revengeCount.current = 0;
                 playSound('turn');
             }
             sn.prevStatus = gs.status;
@@ -249,11 +403,20 @@ export default function CarArena() {
                 ramLoss += h.amount;
                 playSound('hit', { shakeScreen: false }); shake('soft');
                 addFloat(v?.x ?? 50, (v?.y ?? 50) - 3, `-${h.amount}`, '#fca5a5', true);
+                revenge.current[h.rammer] = now + REVENGE_MS; // Revenge Mark (twist)
             } else if (h.rammer === myId) {
                 ramGain += h.amount;
                 playSound('coin', { shakeScreen: false });
                 const me = gs.playersState?.[myId];
-                addFloat(me?.x ?? 50, (me?.y ?? 50) - 3, `+${h.amount} STOLEN`, '#fde047', true);
+                const isRevenge = (revenge.current[h.victim] || 0) > now;
+                if (isRevenge) {
+                    delete revenge.current[h.victim];
+                    revengeCount.current++;
+                    const nm = players.find(p => p.id === h.victim)?.name || 'them';
+                    setCallout({ id: h.id, text: 'REVENGE!', sub: `You paid ${nm} back` });
+                    playSound('combo', { shakeScreen: false });
+                }
+                addFloat(me?.x ?? 50, (me?.y ?? 50) - 3, `+${h.amount} ${isRevenge ? 'REVENGE' : 'STOLEN'}`, '#fde047', true);
             } else {
                 const me = gs.playersState?.[myId];
                 if (me && v && Math.hypot(v.x - me.x, v.y - me.y) < 34) playSound('hit', { haptic: false, shakeScreen: false });
@@ -291,7 +454,7 @@ export default function CarArena() {
 
     useEffect(() => {
         const cv = canvasRef.current; if (!cv) return;
-        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         cv.width = Math.round(size * dpr); cv.height = Math.round(size * dpr);
     }, [size]);
 
@@ -346,79 +509,57 @@ export default function CarArena() {
             }
         };
 
-        const drawCar = (g, d, s, col, isMe, now) => {
+        const drawCar = (g, d, s, col, isMe, now, ppu, pid) => {
             const braking = (s.accel || 0) < 0 && s.velocity > 0.1;
             g.save(); g.translate(d.x, d.y);
             if (isMe) {
                 g.strokeStyle = `rgba(255,255,255,${0.35 + Math.sin(now / 300) * 0.12})`; g.lineWidth = 0.22;
                 g.beginPath(); g.ellipse(0, 0, 4.1, 4.1, 0, 0, Math.PI * 2); g.stroke();
             }
+            const marked = (revenge.current[pid] || 0) > now;
+            if (marked) { // Revenge Mark target ring
+                const k = 0.5 + 0.5 * Math.sin(now / 140);
+                g.strokeStyle = `rgba(248,113,113,${0.55 + k * 0.35})`; g.lineWidth = 0.35;
+                g.beginPath(); g.arc(0, 0, 4.4 + k * 0.3, 0, Math.PI * 2); g.stroke();
+                g.beginPath();
+                for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) { g.moveTo(Math.cos(a) * 3.6, Math.sin(a) * 3.6); g.lineTo(Math.cos(a) * 5.2, Math.sin(a) * 5.2); }
+                g.stroke();
+            }
             g.save(); g.translate(0.35, 0.6); g.rotate(d.a);
             g.fillStyle = 'rgba(0,0,0,0.38)'; rr(g, -CAR_L / 2 - 0.1, -CAR_W / 2 - 0.1, CAR_L + 0.2, CAR_W + 0.2, 1); g.fill();
             g.restore();
             g.rotate(d.a);
-            if (s.velocity >= -0.05) {
-                const hg = g.createLinearGradient(CAR_L / 2, 0, CAR_L / 2 + 8, 0);
-                hg.addColorStop(0, 'rgba(255,246,200,0.26)'); hg.addColorStop(1, 'rgba(255,246,200,0)');
-                g.fillStyle = hg;
-                g.beginPath(); g.moveTo(CAR_L / 2 - 0.1, -0.95); g.lineTo(CAR_L / 2 + 8, -3); g.lineTo(CAR_L / 2 + 8, 3); g.lineTo(CAR_L / 2 - 0.1, 0.95); g.closePath(); g.fill();
-            }
-            if (braking) {
-                const bg = g.createRadialGradient(-CAR_L / 2, 0, 0, -CAR_L / 2, 0, 2.2);
-                bg.addColorStop(0, 'rgba(255,40,40,0.45)'); bg.addColorStop(1, 'rgba(255,40,40,0)');
-                g.fillStyle = bg; g.beginPath(); g.arc(-CAR_L / 2, 0, 2.2, 0, Math.PI * 2); g.fill();
-            }
-            // exhaust flame at speed
+            if (s.velocity >= -0.05) g.drawImage(beamSprite(ppu), CAR_L / 2 - 0.1, -3.1, 8.2, 6.2);
+            if (braking) { g.globalAlpha = 0.45; g.drawImage(glowSprite('255,40,40', ppu), -CAR_L / 2 - 2.2, -2.2, 4.4, 4.4); g.globalAlpha = 1; }
             if ((s.accel || 0) > 0 && Math.abs(s.velocity) > 1.45) {
                 const fl = 0.9 + Math.sin(now / 45) * 0.25 + Math.abs(s.velocity) * 0.2;
-                const eg = g.createLinearGradient(-CAR_L / 2, 0, -CAR_L / 2 - fl, 0);
-                eg.addColorStop(0, 'rgba(255,250,210,0.95)'); eg.addColorStop(0.45, 'rgba(255,170,40,0.8)'); eg.addColorStop(1, 'rgba(255,80,0,0)');
-                g.fillStyle = eg;
-                for (const oy of [-0.5, 0.5]) { g.beginPath(); g.moveTo(-CAR_L / 2 + 0.05, oy - 0.22); g.lineTo(-CAR_L / 2 - fl, oy); g.lineTo(-CAR_L / 2 + 0.05, oy + 0.22); g.closePath(); g.fill(); }
+                for (const oy of [-0.5, 0.5]) {
+                    g.fillStyle = 'rgba(255,150,40,0.75)';
+                    g.beginPath(); g.moveTo(-CAR_L / 2 + 0.05, oy - 0.22); g.lineTo(-CAR_L / 2 - fl, oy); g.lineTo(-CAR_L / 2 + 0.05, oy + 0.22); g.closePath(); g.fill();
+                    g.fillStyle = 'rgba(255,250,210,0.95)';
+                    g.beginPath(); g.moveTo(-CAR_L / 2 + 0.05, oy - 0.12); g.lineTo(-CAR_L / 2 - fl * 0.45, oy); g.lineTo(-CAR_L / 2 + 0.05, oy + 0.12); g.closePath(); g.fill();
+                }
             }
-            // wheels
             g.fillStyle = '#09090c';
             for (const wy of [-1, 1]) {
                 rr(g, -1.6 - 0.62, wy * (CAR_W / 2 - 0.02) - 0.3, 1.24, 0.6, 0.2); g.fill();
                 g.save(); g.translate(1.55, wy * (CAR_W / 2 - 0.02)); g.rotate((s.steer || 0) * 0.45);
                 rr(g, -0.62, -0.3, 1.24, 0.6, 0.2); g.fill(); g.restore();
             }
-            // body
-            const bg = g.createLinearGradient(0, -CAR_W / 2, 0, CAR_W / 2);
-            bg.addColorStop(0, mix(col, -0.45)); bg.addColorStop(0.2, mix(col, 0.35)); bg.addColorStop(0.5, col); bg.addColorStop(0.8, mix(col, -0.1)); bg.addColorStop(1, mix(col, -0.55));
-            rr(g, -CAR_L / 2, -CAR_W / 2, CAR_L, CAR_W, 0.95); g.fillStyle = bg; g.fill();
-            g.strokeStyle = 'rgba(0,0,0,0.4)'; g.lineWidth = 0.12; g.stroke();
-            // racing stripes
-            g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 0.17; g.lineCap = 'butt';
-            for (const sy of [-0.27, 0.27]) {
-                g.beginPath(); g.moveTo(1.15, sy); g.lineTo(CAR_L / 2 - 0.25, sy); g.stroke();
-                g.beginPath(); g.moveTo(-CAR_L / 2 + 0.55, sy); g.lineTo(-1.75, sy); g.stroke();
-            }
-            // glass + roof
-            const gl = g.createLinearGradient(0.2, 0, 1.15, 0); gl.addColorStop(0, '#0b1220'); gl.addColorStop(1, '#3b4a63');
-            g.fillStyle = gl; g.beginPath(); g.moveTo(1.15, -0.92); g.lineTo(1.15, 0.92); g.lineTo(0.25, 1.1); g.lineTo(0.25, -1.1); g.closePath(); g.fill();
-            g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 0.1; g.beginPath(); g.moveTo(0.95, -0.7); g.lineTo(0.5, -0.2); g.stroke();
-            const rg = g.createLinearGradient(0, -1.05, 0, 1.05); rg.addColorStop(0, mix(col, 0.45)); rg.addColorStop(1, mix(col, -0.2));
-            rr(g, -1.35, -1.02, 1.6, 2.04, 0.35); g.fillStyle = rg; g.fill();
-            g.fillStyle = '#111827'; g.beginPath(); g.moveTo(-1.35, -0.95); g.lineTo(-1.35, 0.95); g.lineTo(-1.8, 0.8); g.lineTo(-1.8, -0.8); g.closePath(); g.fill();
-            // spoiler
-            g.fillStyle = '#0f172a'; rr(g, -CAR_L / 2 - 0.08, -CAR_W / 2 + 0.08, 0.42, CAR_W - 0.16, 0.12); g.fill();
-            // lights
-            g.fillStyle = '#fffbe6';
-            for (const ly of [-0.85, 0.85]) { g.beginPath(); g.ellipse(CAR_L / 2 - 0.22, ly, 0.24, 0.2, 0, 0, Math.PI * 2); g.fill(); }
-            g.fillStyle = braking ? '#ff3b3b' : '#b91c1c';
-            for (const ly of [-0.8, 0.8]) { rr(g, -CAR_L / 2 + 0.02, ly - 0.22, 0.22, 0.44, 0.08); g.fill(); }
-            // specular
-            g.fillStyle = 'rgba(255,255,255,0.22)'; g.beginPath(); g.ellipse(0.4, -CAR_W / 2 + 0.38, 1.9, 0.18, 0, 0, Math.PI * 2); g.fill();
+            g.drawImage(carSprite(col, ppu), -(CAR_L + 0.4) / 2, -(CAR_W + 0.4) / 2, CAR_L + 0.4, CAR_W + 0.4);
+            if (braking) { g.fillStyle = '#ff3b3b'; for (const ly of [-0.8, 0.8]) { rr(g, -CAR_L / 2 + 0.02, ly - 0.22, 0.22, 0.44, 0.08); g.fill(); } }
             g.restore();
         };
 
+        let vig = null, vigW = 0;
         const draw = (now, dt) => {
             const cv = canvasRef.current; if (!cv) return;
             const g = cv.getContext('2d');
             const W = sizeRef.current, dpr = cv.width / W;
             const st = S.current.gs, L = live.current;
-            const tk = Math.min(1.4, (now - S.current.at) / 50);
+            const SN = snap.current;
+            const ticks = SN.playing ? Math.min(3, Math.max(0, (now - SN.t) / 50)) : 0;
+            const ppu = Math.max(4, Math.ceil((W / 60) * dpr)); // fixed sprite resolution per screen size
 
             if (fx.current.clearSkids) { sk.save(); sk.setTransform(1, 0, 0, 1, 0, 0); sk.clearRect(0, 0, 1024, 1024); sk.restore(); fx.current.clearSkids = false; }
             if (now - fx.current.skidFadeAt > 1200) {
@@ -426,16 +567,19 @@ export default function CarArena() {
                 sk.save(); sk.setTransform(1, 0, 0, 1, 0, 0); sk.globalCompositeOperation = 'destination-out'; sk.fillStyle = 'rgba(0,0,0,0.07)'; sk.fillRect(0, 0, 1024, 1024); sk.restore();
             }
 
-            // update displayed cars (extrapolate server physics, then smooth)
-            const k = 1 - Math.exp(-dt * 18);
+            // update displayed cars: dead-reckon with the server's own physics from the latest snapshot, then smooth
+            const k = 1 - Math.exp(-dt * 22);
             const cars = [];
             for (const p of st?.players || []) {
                 const s = st.playersState?.[p.id];
                 if (!s || !s.isAlive) continue;
-                const tx = s.x + Math.cos(s.angle) * s.velocity * tk, ty = s.y + Math.sin(s.angle) * s.velocity * tk;
+                const base = SN.ps[p.id] || s;
+                const isMine = p.id === L.myId;
+                const pr = predict(base, isMine ? sent.current.accel : base.accel || 0, isMine ? sent.current.steer : base.steer || 0, ticks);
+                const tx = pr.x, ty = pr.y;
                 let d = disp.current[p.id];
-                if (!d || Math.hypot(tx - d.x, ty - d.y) > 14) d = disp.current[p.id] = { x: tx, y: ty, a: s.angle, trail: [], rear: null };
-                d.x += (tx - d.x) * k; d.y += (ty - d.y) * k; d.a += normA(s.angle - d.a) * k;
+                if (!d || Math.hypot(tx - d.x, ty - d.y) > 14) d = disp.current[p.id] = { x: tx, y: ty, a: pr.a, trail: [], rear: null };
+                d.x += (tx - d.x) * k; d.y += (ty - d.y) * k; d.a += normA(pr.a - d.a) * k;
                 cars.push({ p, s, d, isMe: p.id === L.myId, col: colorOf(st.colors?.[p.id]) });
 
                 // skid marks
@@ -479,16 +623,9 @@ export default function CarArena() {
                 const sx = Math.cos(ph), w = Math.max(0.12, Math.abs(sx)), bob = Math.sin(now / 400 + ph) * 0.18;
                 g.save(); g.translate(coin.x, coin.y);
                 g.fillStyle = 'rgba(0,0,0,0.3)'; g.beginPath(); g.ellipse(0.25, 1.35, 1.0 * (0.5 + w * 0.5), 0.35, 0, 0, Math.PI * 2); g.fill();
-                const glow = g.createRadialGradient(0, 0, 0, 0, 0, 2.6);
-                glow.addColorStop(0, 'rgba(253,224,71,0.35)'); glow.addColorStop(1, 'rgba(253,224,71,0)');
-                g.fillStyle = glow; g.beginPath(); g.arc(0, 0, 2.6, 0, Math.PI * 2); g.fill();
+                g.globalAlpha = 0.35; g.drawImage(glowSprite('253,224,71', ppu), -2.6, -2.6, 5.2, 5.2); g.globalAlpha = 1;
                 g.translate(0, bob - 0.15);
-                g.fillStyle = '#a16207'; g.beginPath(); g.ellipse(sx > 0 ? 0.12 : -0.12, 0, 1.25 * w, 1.25, 0, 0, Math.PI * 2); g.fill();
-                const cg = g.createLinearGradient(-1.2 * w, -1.2, 1.2 * w, 1.2);
-                cg.addColorStop(0, '#fff7c2'); cg.addColorStop(0.45, '#facc15'); cg.addColorStop(1, '#ca8a04');
-                g.fillStyle = cg; g.beginPath(); g.ellipse(0, 0, 1.2 * w, 1.2, 0, 0, Math.PI * 2); g.fill();
-                g.strokeStyle = 'rgba(161,98,7,0.8)'; g.lineWidth = 0.12; g.beginPath(); g.ellipse(0, 0, 0.82 * w, 0.82, 0, 0, Math.PI * 2); g.stroke();
-                if (w > 0.45) { g.fillStyle = 'rgba(161,98,7,0.85)'; g.font = '900 1.3px Outfit, system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.save(); g.scale(w, 1); g.fillText('$', 0, 0.08); g.restore(); }
+                g.save(); g.scale(w, 1); g.drawImage(coinFace(ppu), -1.3, -1.3, 2.6, 2.6); g.restore();
                 const glint = (now / 900 + (coin.x || 0)) % 3;
                 if (glint < 0.35) {
                     const a = glint / 0.35, gl = Math.sin(a * Math.PI);
@@ -512,7 +649,7 @@ export default function CarArena() {
             }
 
             // cars (me on top)
-            cars.sort((a, b) => a.isMe - b.isMe).forEach(({ d, s, col, isMe }) => drawCar(g, d, s, col, isMe, now));
+            cars.sort((a, b) => a.isMe - b.isMe).forEach(({ p, d, s, col, isMe }) => drawCar(g, d, s, col, isMe, now, ppu, p.id));
 
             // sparks
             const sp = fx.current.sparks;
@@ -582,9 +719,14 @@ export default function CarArena() {
                 }
             }
 
-            const vg = g.createRadialGradient(W / 2, W / 2, W * 0.36, W / 2, W / 2, W * 0.76);
-            vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.35)');
-            g.fillStyle = vg; g.fillRect(0, 0, W, W);
+            if (!vig || vigW !== W) {
+                vigW = W; vig = document.createElement('canvas'); vig.width = vig.height = Math.max(1, Math.round(W));
+                const vc = vig.getContext('2d');
+                const vg = vc.createRadialGradient(W / 2, W / 2, W * 0.36, W / 2, W / 2, W * 0.76);
+                vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.35)');
+                vc.fillStyle = vg; vc.fillRect(0, 0, W, W);
+            }
+            g.drawImage(vig, 0, 0, W, W);
         };
 
         const loop = (now) => {
@@ -650,6 +792,7 @@ export default function CarArena() {
                         {roomCode} {copied ? <Check size={12} className="text-emerald-300" /> : <Copy size={11} className="opacity-70" />}
                     </button>
                 </div>
+                <button onClick={() => setHowTo(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={18} /></button>
                 <VoiceChat />
             </header>
 
@@ -675,7 +818,7 @@ export default function CarArena() {
 
                     {/* standings */}
                     {players.length > 0 && (
-                        <div className="absolute left-2 top-2 rounded-xl bg-black/50 border border-white/10 backdrop-blur-sm px-2 py-1.5 pointer-events-none min-w-[104px]">
+                        <div className="absolute left-2 top-2 rounded-xl bg-black/50 border border-white/10 px-2 py-1.5 pointer-events-none min-w-[104px]">
                             {ranked.slice(0, 4).map((p, i) => (
                                 <div key={p.id} className="flex items-center gap-1.5 text-[11px] font-bold leading-[18px]">
                                     <span className="w-3 text-white/50">{i + 1}</span>
@@ -687,9 +830,20 @@ export default function CarArena() {
                         </div>
                     )}
 
+                    <AnimatePresence>
+                        {callout && (
+                            <motion.div key={callout.id} initial={{ scale: 0.4, opacity: 0, y: 10 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ opacity: 0, y: -14 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 16 }}
+                                className="absolute inset-x-0 top-[24%] text-center pointer-events-none">
+                                <div className="font-display font-black text-3xl tracking-wide text-rose-200 [text-shadow:0_3px_0_rgba(127,29,29,0.9),0_0_16px_rgba(248,113,113,0.6)]">{callout.text}</div>
+                                <div className="text-xs font-bold text-white/85 mt-0.5">{callout.sub}</div>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+
                     {/* speedometer */}
                     {status === 'playing' && amIPlaying && (
-                        <div className="absolute left-2 bottom-2 w-[74px] h-[52px] rounded-xl bg-black/50 border border-white/10 backdrop-blur-sm pointer-events-none flex flex-col items-center justify-end pb-1">
+                        <div className="absolute left-2 bottom-2 w-[74px] h-[52px] rounded-xl bg-black/50 border border-white/10 pointer-events-none flex flex-col items-center justify-end pb-1">
                             <svg viewBox="0 0 60 34" className="absolute top-1 w-[62px]">
                                 <path d="M6 30 A24 24 0 0 1 54 30" fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth="5" strokeLinecap="round" />
                                 <path d="M6 30 A24 24 0 0 1 54 30" fill="none" stroke="url(#caSpd)" strokeWidth="5" strokeLinecap="round" strokeDasharray={`${75.4 * speedFrac} 80`} />
@@ -732,7 +886,7 @@ export default function CarArena() {
             {/* Lobby */}
             <AnimatePresence>
                 {status === 'waiting' && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-sm px-4">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 px-4">
                         <motion.div initial={{ scale: 0.92, y: 16 }} animate={{ scale: 1, y: 0 }} className="w-full max-w-sm rounded-[28px] p-[2px] bg-gradient-to-br from-yellow-200 via-yellow-500 to-amber-900">
                             <div className="rounded-[26px] bg-[radial-gradient(ellipse_at_top,#713f12,#1a1103_70%)] px-5 pt-5 pb-5 text-center">
                                 <svg viewBox="0 0 80 56" className="w-20 h-14 mx-auto drop-shadow-[0_8px_14px_rgba(250,204,21,.45)]">
@@ -748,7 +902,7 @@ export default function CarArena() {
                                 </svg>
                                 <div className="mt-2 font-display font-extrabold text-2xl">Car Arena</div>
                                 <div className="text-xs text-yellow-100/70 font-semibold">Most coins when the clock hits zero wins</div>
-                                <div className="mt-4 text-[10px] uppercase tracking-[0.3em] text-yellow-200/70 font-bold">Room code</div>
+                                <div className="mt-4 text-[11px] uppercase tracking-[0.3em] text-yellow-200/70 font-bold">Share this code</div>
                                 <button onClick={copyCode} className="mt-1.5 mx-auto flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-black/35 border border-white/15">
                                     <span className="font-mono font-black text-3xl tracking-[0.28em] text-white">{roomCode}</span>
                                     {copied ? <Check size={20} className="text-emerald-300" /> : <Copy size={18} className="text-yellow-200" />}
@@ -756,7 +910,7 @@ export default function CarArena() {
                                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                                     {players.map(p => (
                                         <div key={p.id} className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/10 border border-white/10">
-                                            <div className="w-6 h-6 rounded-full grid place-items-center text-[11px] font-black border border-white/80" style={{ background: `linear-gradient(160deg, ${mix(colorOf(gs?.colors?.[p.id]), 0.35)}, ${colorOf(gs?.colors?.[p.id])})` }}>{initialOf(p)}</div>
+                                            <Avatar p={p} color={colorOf(gs?.colors?.[p.id])} size={24} />
                                             <span className="text-xs font-bold max-w-[90px] truncate">{p.id === myId ? 'You' : p.name}</span>
                                             {p.id === gs?.hostId && <Crown size={12} className="text-yellow-300" />}
                                         </div>
@@ -778,10 +932,12 @@ export default function CarArena() {
                 )}
             </AnimatePresence>
 
+            <AnimatePresence>{howTo && <HowToCard onClose={closeHowTo} />}</AnimatePresence>
+
             {/* Results */}
             <AnimatePresence>
                 {status === 'finished' && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm px-4">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 px-4">
                         <motion.div initial={{ scale: 0.9, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 22 }}
                             className="w-full max-w-sm rounded-[28px] p-[2px] bg-gradient-to-br from-yellow-100 via-yellow-500 to-amber-900">
                             <div className="rounded-[26px] bg-[radial-gradient(ellipse_at_top,#713f12,#1a1103_70%)] px-5 pt-6 pb-5 text-center">
@@ -789,14 +945,16 @@ export default function CarArena() {
                                     {iWon ? <Crown size={34} className="text-amber-900" /> : <Flag size={30} className="text-amber-900" />}
                                 </div>
                                 <div className="mt-3 font-display font-extrabold text-3xl">{iWon ? 'You won! 🎉' : winnerName ? `${winnerName} wins` : 'Race over'}</div>
-                                <div className="text-sm text-yellow-100/70 font-semibold">{iWon ? 'Richest driver in the arena' : amIPlaying ? `You finished #${myRank} — run it back!` : 'The dust has settled'}</div>
+                                <div className="text-sm text-yellow-100/75 font-semibold">
+                                    {amIPlaying ? <>You placed <b className="text-white">#{myRank}</b> of {ranked.length} · <b className="text-white">{my?.coins || 0}</b> coins{revengeCount.current ? <> · <span className="text-rose-200">{revengeCount.current} revenge</span></> : null}</> : 'The dust has settled'}
+                                </div>
                                 <div className="mt-4 rounded-2xl bg-black/30 border border-white/10 divide-y divide-white/5 max-h-[38vh] overflow-y-auto no-scrollbar">
                                     {ranked.map((p, i) => {
                                         const col = colorOf(gs?.colors?.[p.id]);
                                         return (
                                             <div key={p.id} className={`flex items-center gap-2.5 px-3 py-2 ${p.id === myId ? 'bg-yellow-400/10' : ''}`}>
                                                 <span className="w-5 text-sm font-black text-white/50">{i + 1}</span>
-                                                <div className="w-8 h-8 rounded-full grid place-items-center text-sm font-black border-2 border-white/80" style={{ background: `linear-gradient(160deg, ${mix(col, 0.35)}, ${col} 60%, ${mix(col, -0.35)})` }}>{initialOf(p)}</div>
+                                                <Avatar p={p} color={col} size={32} />
                                                 <span className="flex-1 text-left text-sm font-bold truncate">{p.id === myId ? 'You' : p.name}</span>
                                                 {p.id === gs?.winner && <Crown size={15} className="text-yellow-300" />}
                                                 <span className="flex items-center gap-1 text-sm font-black tabular-nums"><Coins size={13} className="text-yellow-300" />{ps[p.id]?.coins || 0}</span>
@@ -805,12 +963,12 @@ export default function CarArena() {
                                     })}
                                 </div>
                                 <div className="mt-4 flex gap-2">
+                                    <button onClick={leaveRoom} className="min-h-[48px] px-4 rounded-2xl bg-white/10 border border-white/15 font-semibold flex items-center gap-1.5"><HomeIcon size={18} /> Home</button>
                                     {isHost ? (
                                         <button onClick={restartGame} className="btn-primary flex-1 text-amber-950" style={{ background: 'linear-gradient(135deg,#fde047,#eab308)' }}><RotateCcw size={18} /> Play again</button>
                                     ) : (
-                                        <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-sm font-bold text-white/70">Waiting for host…</div>
+                                        <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-sm font-bold text-white/70 grid place-items-center">Host can restart…</div>
                                     )}
-                                    <button onClick={leaveRoom} className="px-4 rounded-2xl bg-white/10 border border-white/15" aria-label="Leave"><LogOut size={18} /></button>
                                 </div>
                             </div>
                         </motion.div>

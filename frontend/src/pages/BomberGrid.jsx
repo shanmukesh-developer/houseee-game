@@ -1,15 +1,21 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Copy, Check, Crown, RotateCcw, Timer, Users, Skull, Flame, Zap, Bomb, LogOut } from 'lucide-react';
+import { ArrowLeft, Copy, Check, Crown, RotateCcw, Timer, Users, Skull, Flame, Zap, Bomb, HelpCircle, Home as HomeIcon } from 'lucide-react';
 import { AppContext } from '../context/AppContext';
 import { playSound, shake } from '../utils/audio';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
+import PortraitAvatar from '../components/Avatar';
+import { reportGame } from '../utils/rewards';
 
 // ── Bomber Grid ─────────────────────────────────────────────────
 // Server protocol (unchanged): moveBomber {x,y} (cell coords, floats) · placeBomb · startGame · restartGame
 // Grid 15×15: 0 floor · 1 steel · 2 crate. Bomb fuse 2.5s, blasts last 0.5s. Server ticks every 100ms.
+// Smoothness: rivals come from an interpolated snapshot buffer (server is only 10 Hz); you are predicted locally;
+// heroes, bombs, sparks and power-ups are cached sprites (no per-frame gradients).
+// Twist (client-only): "Danger Lines" — every lit bomb previews its exact blast cross on the floor, glowing hotter as
+// the fuse burns; dodge a blast by one tile and you get a CLOSE CALL! pop.
 
 const N = 15;
 const FUSE = 2500;
@@ -22,7 +28,138 @@ const mix = (hex, amt) => {
     r = Math.round(r + (t - r) * p); g = Math.round(g + (t - g) * p); b = Math.round(b + (t - b) * p);
     return `rgb(${r},${g},${b})`;
 };
-const initialOf = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && String(p.avatar).length <= 2) ? p.avatar : (p?.name?.[0] || '?').toUpperCase();
+const isPortrait = (a) => typeof a === 'string' && /^a\d+$/.test(a);
+const initialOf = (p) => (p?.avatar && !isPortrait(p.avatar) && String(p.avatar).length <= 2) ? p.avatar : (p?.name?.[0] || '?').toUpperCase();
+const SEEN_KEY = 'sv_seen_bombergrid';
+
+// snapshot interpolation buffer: [{ t, m: { id: { x, y, alive } } }]
+function sampleSnap(buf, id, t) {
+    if (!buf.length) return null;
+    let i = buf.length - 1;
+    while (i > 0 && buf[i].t > t) i--;
+    const A = buf[i], B = buf[i + 1];
+    const pa = A.m[id];
+    if (!pa) return B?.m[id] || null;
+    if (B && B.t > A.t) {
+        const pb = B.m[id];
+        if (!pb || !pb.alive) return pa;
+        const k = Math.max(0, Math.min(1, (t - A.t) / (B.t - A.t)));
+        if (Math.hypot(pb.x - pa.x, pb.y - pa.y) > 3) return k < 0.5 ? pa : pb;
+        return { x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k, alive: true };
+    }
+    const p0 = buf[i - 1]?.m[id];
+    if (!p0 || t <= A.t) return pa;
+    const span = A.t - buf[i - 1].t;
+    if (span <= 0 || Math.hypot(pa.x - p0.x, pa.y - p0.y) > 1.5) return pa;
+    const k = Math.min(t - A.t, 100) / span;
+    return { x: pa.x + (pa.x - p0.x) * k, y: pa.y + (pa.y - p0.y) * k, alive: pa.alive };
+}
+
+// exact blast cross of a bomb, same rules as the server (stops at steel, includes the first crate)
+function blastCells(grid, b) {
+    const out = [[b.x, b.y]];
+    for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+        for (let s = 1; s <= (b.radius || 1); s++) {
+            const tx = b.x + dx * s, ty = b.y + dy * s;
+            if (tx < 0 || tx > 14 || ty < 0 || ty > 14) break;
+            const c = grid?.[ty]?.[tx];
+            if (c === 1) break;
+            out.push([tx, ty]);
+            if (c === 2) break;
+        }
+    }
+    return out;
+}
+
+// cached sprites (size in device px for one cell)
+const spriteCache = new Map();
+function cached(key, px, scale, paint) {
+    const k = `${key}@${px}`;
+    let c = spriteCache.get(k);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = c.height = Math.max(4, Math.round(px * scale));
+    const g = c.getContext('2d');
+    g.setTransform(c.width / scale, 0, 0, c.width / scale, c.width / 2, c.height / 2); // unit = one cell, origin centre
+    paint(g);
+    spriteCache.set(k, c);
+    return c;
+}
+const heroBody = (col, px) => cached(`hero:${col}`, px, 1, (g) => {
+    const R = 0.36;
+    const bg = g.createRadialGradient(-R * 0.35, -R * 0.45, R * 0.08, 0, 0, R);
+    bg.addColorStop(0, mix(col, 0.55)); bg.addColorStop(0.55, col); bg.addColorStop(1, mix(col, -0.45));
+    g.fillStyle = bg; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 0.045; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.45)'; g.beginPath(); g.ellipse(-R * 0.35, -R * 0.55, R * 0.38, R * 0.18, -0.5, 0, Math.PI * 2); g.fill();
+});
+const bombBody = (px) => cached('bomb', px, 1, (g) => {
+    const bg = g.createRadialGradient(-0.1, -0.08, 0.02, 0, 0.04, 0.33);
+    bg.addColorStop(0, '#6b7280'); bg.addColorStop(0.45, '#1f2937'); bg.addColorStop(1, '#030712');
+    g.fillStyle = bg; g.beginPath(); g.arc(0, 0.04, 0.31, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.ellipse(-0.11, -0.08, 0.1, 0.055, -0.6, 0, Math.PI * 2); g.fill();
+    g.save(); g.translate(0.15, -0.2); g.rotate(0.6);
+    g.fillStyle = '#9ca3af'; rr(g, -0.07, -0.05, 0.14, 0.1, 0.03); g.fill(); g.restore();
+});
+const glowDot = (rgb, px) => cached(`glow:${rgb}`, px, 1.3, (g) => {
+    const sg = g.createRadialGradient(0, 0, 0, 0, 0, 0.64);
+    sg.addColorStop(0, `rgba(${rgb},0.95)`); sg.addColorStop(0.35, `rgba(${rgb},0.45)`); sg.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = sg; g.beginPath(); g.arc(0, 0, 0.64, 0, Math.PI * 2); g.fill();
+});
+const powerSprite = (type, px) => cached(`pu:${type}`, px, 1.2, (g) => {
+    const info = PU[type] || PU.bomb;
+    const glow = g.createRadialGradient(0, 0, 0, 0, 0, 0.58);
+    glow.addColorStop(0, info.color + '88'); glow.addColorStop(1, info.color + '00');
+    g.fillStyle = glow; g.beginPath(); g.arc(0, 0, 0.58, 0, Math.PI * 2); g.fill();
+    const tg = g.createLinearGradient(0, -0.34, 0, 0.34);
+    tg.addColorStop(0, mix(info.color, 0.4)); tg.addColorStop(1, mix(info.color, -0.35));
+    rr(g, -0.32, -0.32, 0.64, 0.64, 0.14); g.fillStyle = tg; g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 0.04; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.3)'; rr(g, -0.26, -0.28, 0.52, 0.2, 0.08); g.fill();
+    g.fillStyle = '#fff'; g.strokeStyle = '#fff';
+    if (type === 'bomb') {
+        g.beginPath(); g.arc(-0.02, 0.04, 0.15, 0, Math.PI * 2); g.fill();
+        g.lineWidth = 0.04; g.beginPath(); g.moveTo(0.08, -0.08); g.quadraticCurveTo(0.15, -0.2, 0.2, -0.17); g.stroke();
+    } else if (type === 'fire') {
+        g.beginPath(); g.moveTo(0, -0.2); g.quadraticCurveTo(0.2, 0, 0.12, 0.16); g.quadraticCurveTo(0, 0.24, -0.12, 0.16); g.quadraticCurveTo(-0.2, 0, 0, -0.2); g.fill();
+    } else {
+        g.beginPath(); g.moveTo(0.05, -0.2); g.lineTo(-0.12, 0.03); g.lineTo(0, 0.03); g.lineTo(-0.05, 0.2); g.lineTo(0.13, -0.04); g.lineTo(0.01, -0.04); g.closePath(); g.fill();
+    }
+});
+
+function Avatar({ p, color, size = 28 }) {
+    if (isPortrait(p?.avatar)) return <PortraitAvatar id={p.avatar} size={size} />;
+    return (
+        <div className="rounded-full grid place-items-center font-black border-2 border-white/80 shrink-0"
+            style={{ width: size, height: size, fontSize: size * 0.42, background: `linear-gradient(160deg, ${mix(color, 0.35)}, ${color} 60%, ${mix(color, -0.35)})` }}>{initialOf(p)}</div>
+    );
+}
+
+function HowToCard({ onClose }) {
+    return (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] grid place-items-center p-5 bg-black/60" onClick={onClose}>
+            <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 22 }} onClick={e => e.stopPropagation()}
+                className="w-full max-w-[330px] rounded-[28px] p-5 bg-[radial-gradient(ellipse_at_top,#7f1d1d,#1a0508_75%)] border border-red-200/25 shadow-[0_30px_70px_-20px_rgba(0,0,0,0.95)]">
+                <div className="font-display font-extrabold text-2xl text-center">How to play</div>
+                <div className="mt-4 space-y-3">
+                    {[
+                        ['🕹️', 'Walk with the left stick. Tap BOMB to drop one where you stand.'],
+                        ['🔥', 'Red danger lines show exactly where each blast will reach — get out!'],
+                        ['🎁', 'Blast crates for power-ups. Last bomber standing wins.'],
+                    ].map(([e, t]) => (
+                        <div key={t} className="flex items-start gap-3 text-[14px] leading-snug text-red-50/90">
+                            <span className="w-9 h-9 shrink-0 rounded-xl bg-white/10 grid place-items-center text-lg">{e}</span>
+                            <span className="pt-1.5">{t}</span>
+                        </div>
+                    ))}
+                </div>
+                <button onClick={onClose} className="btn-primary w-full mt-5 text-lg" style={{ background: 'linear-gradient(135deg,#f87171,#dc2626)' }}>Play</button>
+            </motion.div>
+        </motion.div>
+    );
+}
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmtTime = (s) => { const t = Math.max(0, Math.floor(s || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const rr = (g, x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
@@ -162,6 +299,30 @@ export default function BomberGrid() {
     live.current = { socket, roomCode, myId, status };
 
     const [copied, setCopied] = useState(false);
+    const [howTo, setHowTo] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const snaps = useRef([]);
+    const tickMs = useRef(100);
+    const reported = useRef(false);
+    const closeCalls = useRef(0);
+    const closeHowTo = () => { setHowTo(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
+
+    // raw snapshots straight from the socket (accurate arrival times for interpolation)
+    useEffect(() => {
+        if (!socket) return;
+        const on = (st) => {
+            if (!st || st.gameType !== 'bombergrid') return;
+            const t = performance.now();
+            const buf = snaps.current;
+            const m = {};
+            for (const [id, p] of Object.entries(st.playersState || {})) m[id] = { x: p.x, y: p.y, alive: p.isAlive };
+            const last = buf[buf.length - 1];
+            if (last) { const d = t - last.t; if (d > 20 && d < 400) tickMs.current += (d - tickMs.current) * 0.1; }
+            buf.push({ t, m });
+            if (buf.length > 12) buf.shift();
+        };
+        socket.on('gameStateUpdate', on);
+        return () => socket.off('gameStateUpdate', on);
+    }, [socket]);
 
     const addFloat = (x, y, text, color, big = false) => fx.current.floats.push({ x, y, text, color, big, t: performance.now() });
 
@@ -174,11 +335,15 @@ export default function BomberGrid() {
         const sn = seen.current, F = fx.current;
 
         if (sn.prevStatus !== gs.status) {
-            if (gs.status === 'finished' && sn.prevStatus) {
-                if (gs.winner && gs.winner === myId) playSound('win'); else if (amIPlaying) playSound('lose');
+            if (gs.status === 'finished' && sn.prevStatus && !reported.current) {
+                reported.current = true;
+                const won = gs.winner && gs.winner === myId;
+                if (amIPlaying) reportGame(won ? 'win' : 'lose', { bonus: Math.min(40, (gs.playersState?.[myId]?.kills || 0) * 10 + closeCalls.current * 2) });
+                if (won) playSound('win'); else if (amIPlaying) playSound('lose');
             }
             if (gs.status === 'playing' && sn.prevStatus && sn.prevStatus !== 'playing') {
                 me.current.ready = false; disp.current = {}; F.floats = []; F.parts = []; F.blasts.clear(); F.bombSeen.clear(); F.deaths = {};
+                reported.current = false; closeCalls.current = 0;
                 playSound('turn');
             }
             sn.prevStatus = gs.status;
@@ -209,6 +374,12 @@ export default function BomberGrid() {
             const near = m.ready && mine?.isAlive !== false && newCells.some(e => Math.abs(e.x - Math.round(m.x)) + Math.abs(e.y - Math.round(m.y)) <= 3);
             playSound('explode', { shakeScreen: false, haptic: near });
             if (near) shake('hard');
+            // CLOSE CALL: a flame landed right next to you and you're still standing
+            const cx = Math.round(m.x), cy = Math.round(m.y);
+            if (mine?.isAlive && m.ready && newCells.some(e => Math.abs(e.x - cx) + Math.abs(e.y - cy) === 1) && !newCells.some(e => e.x === cx && e.y === cy)) {
+                closeCalls.current++;
+                addFloat(m.x + 0.5, m.y - 0.3, 'CLOSE CALL!', '#fde047', true);
+            }
         }
 
         // crates destroyed → wood chips
@@ -281,7 +452,7 @@ export default function BomberGrid() {
 
     useEffect(() => {
         const cv = canvasRef.current; if (!cv) return;
-        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         cv.width = Math.round(size * dpr); cv.height = Math.round(size * dpr);
     }, [size]);
 
@@ -357,9 +528,11 @@ export default function BomberGrid() {
             }
         };
 
-        const drawHero = (g, d, col, isMe, now, face, moving) => {
+        const drawHero = (g, d, col, isMe, now, face, moving, px) => {
             const R = 0.36;
-            const hop = moving ? Math.abs(Math.sin(now / 90)) * 0.06 : Math.sin(now / 500) * 0.015;
+            const ph = now / 90;
+            const hop = moving ? Math.abs(Math.sin(ph)) * 0.06 : Math.sin(now / 500) * 0.015;
+            const sq = moving ? (1 - Math.abs(Math.sin(ph))) * 0.08 : 0; // squash at the bottom of each hop
             g.save(); g.translate(d.x + 0.5, d.y + 0.5);
             g.fillStyle = 'rgba(0,0,0,0.3)'; g.beginPath(); g.ellipse(0.04, 0.3, R * 0.95, R * 0.42, 0, 0, Math.PI * 2); g.fill();
             if (isMe) {
@@ -367,10 +540,7 @@ export default function BomberGrid() {
                 g.beginPath(); g.ellipse(0, 0.26, R * 1.25, R * 0.6, 0, 0, Math.PI * 2); g.stroke();
             }
             g.translate(0, -0.06 - hop);
-            const bg = g.createRadialGradient(-R * 0.35, -R * 0.45, R * 0.08, 0, 0, R);
-            bg.addColorStop(0, mix(col, 0.55)); bg.addColorStop(0.55, col); bg.addColorStop(1, mix(col, -0.45));
-            g.fillStyle = bg; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
-            g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 0.045; g.stroke();
+            g.drawImage(heroBody(col, px), -0.5 * (1 + sq), -0.5 * (1 - sq) + sq * 0.2, 1 + sq, 1 - sq);
             // little antenna fuse
             g.strokeStyle = mix(col, -0.4); g.lineWidth = 0.05; g.lineCap = 'round';
             g.beginPath(); g.moveTo(0.05, -R); g.quadraticCurveTo(0.12, -R - 0.12, 0.2, -R - 0.1); g.stroke();
@@ -381,7 +551,6 @@ export default function BomberGrid() {
                 g.fillStyle = '#fff'; g.beginPath(); g.ellipse(sx + ex * 0.5, -0.04 + ey * 0.5, 0.085, 0.105, 0, 0, Math.PI * 2); g.fill();
                 g.fillStyle = '#111827'; g.beginPath(); g.arc(sx + ex, -0.03 + ey, 0.045, 0, Math.PI * 2); g.fill();
             }
-            g.fillStyle = 'rgba(255,255,255,0.45)'; g.beginPath(); g.ellipse(-R * 0.35, -R * 0.55, R * 0.38, R * 0.18, -0.5, 0, Math.PI * 2); g.fill();
             g.restore();
         };
 
@@ -403,28 +572,29 @@ export default function BomberGrid() {
 
             // power-ups
             for (const pu of st?.powerups || []) {
-                const info = PU[pu.type] || PU.bomb;
                 const bob = Math.sin(now / 300 + pu.x * 1.3 + pu.y) * 0.05;
-                g.save(); g.translate(pu.x + 0.5, pu.y + 0.5);
-                const glow = g.createRadialGradient(0, 0, 0, 0, 0, 0.55);
-                glow.addColorStop(0, info.color + '88'); glow.addColorStop(1, info.color + '00');
-                g.fillStyle = glow; g.beginPath(); g.arc(0, 0, 0.55, 0, Math.PI * 2); g.fill();
-                g.translate(0, bob - 0.03);
-                const tg = g.createLinearGradient(0, -0.34, 0, 0.34);
-                tg.addColorStop(0, mix(info.color, 0.4)); tg.addColorStop(1, mix(info.color, -0.35));
-                rr(g, -0.32, -0.32, 0.64, 0.64, 0.14); g.fillStyle = tg; g.fill();
-                g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 0.04; g.stroke();
-                g.fillStyle = 'rgba(255,255,255,0.3)'; rr(g, -0.26, -0.28, 0.52, 0.2, 0.08); g.fill();
-                g.fillStyle = '#fff'; g.strokeStyle = '#fff';
-                if (pu.type === 'bomb') {
-                    g.beginPath(); g.arc(-0.02, 0.04, 0.15, 0, Math.PI * 2); g.fill();
-                    g.lineWidth = 0.04; g.beginPath(); g.moveTo(0.08, -0.08); g.quadraticCurveTo(0.15, -0.2, 0.2, -0.17); g.stroke();
-                } else if (pu.type === 'fire') {
-                    g.beginPath(); g.moveTo(0, -0.2); g.quadraticCurveTo(0.2, 0, 0.12, 0.16); g.quadraticCurveTo(0, 0.24, -0.12, 0.16); g.quadraticCurveTo(-0.2, 0, 0, -0.2); g.fill();
-                } else {
-                    g.beginPath(); g.moveTo(0.05, -0.2); g.lineTo(-0.12, 0.03); g.lineTo(0, 0.03); g.lineTo(-0.05, 0.2); g.lineTo(0.13, -0.04); g.lineTo(0.01, -0.04); g.closePath(); g.fill();
+                g.drawImage(powerSprite(pu.type, px), pu.x + 0.5 - 0.6, pu.y + 0.5 - 0.6 + bob - 0.03, 1.2, 1.2);
+            }
+
+            // Danger Lines (twist): preview every lit bomb's blast cross, hotter as the fuse burns down
+            if (st?.bombs?.length && L.status === 'playing') {
+                const heat = new Map();
+                for (const b of st.bombs) {
+                    const seenAt = F.bombSeen.get(b.id) ?? now;
+                    const urg = clamp((now - seenAt) / FUSE, 0, 1);
+                    for (const [x, y] of blastCells(grid, b)) {
+                        const key = y * N + x;
+                        if ((heat.get(key) ?? -1) < urg) heat.set(key, urg);
+                    }
                 }
-                g.restore();
+                const pulse = 0.5 + 0.5 * Math.sin(now / 110);
+                for (const [key, urg] of heat) {
+                    const x = key % N, y = (key - x) / N;
+                    g.fillStyle = `rgba(255,${Math.round(120 - urg * 90)},60,${0.1 + urg * 0.22 + (urg > 0.7 ? pulse * 0.1 : 0)})`;
+                    g.fillRect(x + 0.06, y + 0.06, 0.88, 0.88);
+                    g.strokeStyle = `rgba(255,180,120,${0.25 + urg * 0.45})`; g.lineWidth = 0.035;
+                    g.strokeRect(x + 0.1, y + 0.1, 0.8, 0.8);
+                }
             }
 
             // blocks
@@ -451,9 +621,9 @@ export default function BomberGrid() {
                 const rate = 4 + (1 - frac) * 14;
                 const pulse = 1 + Math.sin(now / 1000 * rate) * (0.03 + (1 - frac) * 0.05);
                 g.save(); g.translate(b.x + 0.5, b.y + 0.5);
-                const warm = g.createRadialGradient(0, 0.05, 0, 0, 0.05, 0.6);
-                warm.addColorStop(0, `rgba(255,60,30,${0.15 + (1 - frac) * 0.4})`); warm.addColorStop(1, 'rgba(255,60,30,0)');
-                g.fillStyle = warm; g.beginPath(); g.arc(0, 0.05, 0.6, 0, Math.PI * 2); g.fill();
+                g.globalAlpha = 0.2 + (1 - frac) * 0.5;
+                g.drawImage(glowDot('255,60,30', px), -0.65, -0.6, 1.3, 1.3);
+                g.globalAlpha = 1;
                 g.fillStyle = 'rgba(0,0,0,0.35)'; g.beginPath(); g.ellipse(0.03, 0.3, 0.3, 0.12, 0, 0, Math.PI * 2); g.fill();
                 // countdown ring
                 g.strokeStyle = 'rgba(0,0,0,0.25)'; g.lineWidth = 0.06;
@@ -461,21 +631,14 @@ export default function BomberGrid() {
                 g.strokeStyle = frac > 0.4 ? 'rgba(255,255,255,0.85)' : 'rgba(255,170,120,0.95)';
                 g.beginPath(); g.arc(0, 0.03, 0.44, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); g.stroke();
                 g.scale(pulse, pulse);
-                const bg = g.createRadialGradient(-0.1, -0.08, 0.02, 0, 0.04, 0.33);
-                bg.addColorStop(0, '#6b7280'); bg.addColorStop(0.45, '#1f2937'); bg.addColorStop(1, '#030712');
-                g.fillStyle = bg; g.beginPath(); g.arc(0, 0.04, 0.31, 0, Math.PI * 2); g.fill();
+                g.drawImage(bombBody(px), -0.5, -0.5, 1, 1);
                 g.fillStyle = `rgba(255,80,40,${(1 - frac) * 0.35})`; g.beginPath(); g.arc(0, 0.04, 0.31, 0, Math.PI * 2); g.fill();
-                g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.ellipse(-0.11, -0.08, 0.1, 0.055, -0.6, 0, Math.PI * 2); g.fill();
-                g.save(); g.translate(0.15, -0.2); g.rotate(0.6);
-                g.fillStyle = '#9ca3af'; rr(g, -0.07, -0.05, 0.14, 0.1, 0.03); g.fill(); g.restore();
                 g.strokeStyle = '#d6b98c'; g.lineWidth = 0.035; g.lineCap = 'round';
                 const fuseLen = 0.08 + frac * 0.14;
                 const tipX = 0.2 + fuseLen * 0.8, tipY = -0.27 - fuseLen * 0.6;
                 g.beginPath(); g.moveTo(0.19, -0.25); g.quadraticCurveTo(0.22 + fuseLen * 0.3, -0.36, tipX, tipY); g.stroke();
                 // fuse sparks
-                const sg = g.createRadialGradient(tipX, tipY, 0, tipX, tipY, 0.16);
-                sg.addColorStop(0, 'rgba(255,255,220,1)'); sg.addColorStop(0.4, 'rgba(255,190,60,0.85)'); sg.addColorStop(1, 'rgba(255,90,0,0)');
-                g.fillStyle = sg; g.beginPath(); g.arc(tipX, tipY, 0.16, 0, Math.PI * 2); g.fill();
+                g.drawImage(glowDot('255,210,90', px), tipX - 0.2, tipY - 0.2, 0.4, 0.4);
                 g.strokeStyle = 'rgba(255,220,120,0.9)'; g.lineWidth = 0.02;
                 for (let i = 0; i < 4; i++) {
                     const a = now / 70 + i * 1.7, l = 0.08 + ((now / 37 + i * 13) % 7) / 70;
@@ -539,7 +702,8 @@ export default function BomberGrid() {
             g.globalAlpha = 1;
 
             // players
-            const k = 1 - Math.exp(-dt * 18);
+            const k = 1 - Math.exp(-dt * 30);
+            const renderT = now - Math.min(220, tickMs.current * 1.25 + 15);
             const list = (st?.players || []).filter(p => st.playersState?.[p.id]?.isAlive)
                 .sort((a, b) => (a.id === L.myId) - (b.id === L.myId));
             for (const p of list) {
@@ -549,12 +713,13 @@ export default function BomberGrid() {
                 if (!d) d = disp.current[p.id] = { x: s.x, y: s.y, face: { x: 0, y: 1 }, movedAt: 0 };
                 if (isMe && m.ready) { d.moving = now - m.lastMoveAt < 120; d.x = m.x; d.y = m.y; d.face = m.face; }
                 else {
-                    const ddx = s.x - d.x, ddy = s.y - d.y;
-                    if (Math.abs(ddx) + Math.abs(ddy) > 0.02) { d.face = Math.abs(ddx) > Math.abs(ddy) ? { x: Math.sign(ddx), y: 0 } : { x: 0, y: Math.sign(ddy) }; d.movedAt = now; }
-                    if (Math.hypot(ddx, ddy) > 3) { d.x = s.x; d.y = s.y; } else { d.x += ddx * k; d.y += ddy * k; }
+                    const tgt = sampleSnap(snaps.current, p.id, renderT) || s;
+                    const ddx = tgt.x - d.x, ddy = tgt.y - d.y;
+                    if (Math.abs(ddx) + Math.abs(ddy) > 0.01) { d.face = Math.abs(ddx) > Math.abs(ddy) ? { x: Math.sign(ddx), y: 0 } : { x: 0, y: Math.sign(ddy) }; d.movedAt = now; }
+                    if (Math.hypot(ddx, ddy) > 3) { d.x = tgt.x; d.y = tgt.y; } else { d.x += ddx * k; d.y += ddy * k; }
                     d.moving = now - d.movedAt < 150;
                 }
-                drawHero(g, d, colorOf(st.colors?.[p.id]), isMe, now, d.face, d.moving);
+                drawHero(g, d, colorOf(st.colors?.[p.id]), isMe, now, d.face, d.moving, px);
                 labels.push({ hero: true, x: d.x + 0.5, y: d.y + 0.5, p, isMe, col: colorOf(st.colors?.[p.id]) });
             }
 
@@ -620,6 +785,7 @@ export default function BomberGrid() {
         const sa = ps[a.id] || {}, sb = ps[b.id] || {};
         return (sb.isAlive ? 1 : 0) - (sa.isAlive ? 1 : 0) || (sb.kills || 0) - (sa.kills || 0);
     });
+    const myRank = ranked.findIndex(p => p.id === myId);
     const winnerName = players.find(p => p.id === gs?.winner)?.name;
     const iWon = gs?.winner && gs.winner === myId;
 
@@ -650,6 +816,7 @@ export default function BomberGrid() {
                         {roomCode} {copied ? <Check size={12} className="text-emerald-300" /> : <Copy size={11} className="opacity-70" />}
                     </button>
                 </div>
+                <button onClick={() => setHowTo(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={18} /></button>
                 <VoiceChat />
             </header>
 
@@ -672,7 +839,7 @@ export default function BomberGrid() {
                     <canvas ref={canvasRef} className="block" style={{ width: size, height: size, touchAction: 'none' }} />
                     {status === 'playing' && amIPlaying && my && !my.isAlive && (
                         <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }}
-                            className="absolute inset-x-0 top-1/3 mx-auto w-fit px-5 py-3 rounded-2xl bg-black/65 border border-red-400/30 text-center pointer-events-none backdrop-blur-sm">
+                            className="absolute inset-x-0 top-1/3 mx-auto w-fit px-5 py-3 rounded-2xl bg-black/65 border border-red-400/30 text-center pointer-events-none">
                             <div className="font-display font-extrabold text-2xl text-red-300 tracking-wide">Blown up!</div>
                             <div className="text-xs text-white/70 font-semibold mt-0.5">{my.kills || 0} K.O. · spectating</div>
                         </motion.div>
@@ -721,7 +888,7 @@ export default function BomberGrid() {
             {/* Lobby */}
             <AnimatePresence>
                 {status === 'waiting' && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-sm px-4">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 px-4">
                         <motion.div initial={{ scale: 0.92, y: 16 }} animate={{ scale: 1, y: 0 }} className="w-full max-w-sm rounded-[28px] p-[2px] bg-gradient-to-br from-red-200 via-red-600 to-red-950">
                             <div className="rounded-[26px] bg-[radial-gradient(ellipse_at_top,#7f1d1d,#1a0508_70%)] px-5 pt-5 pb-5 text-center">
                                 <svg viewBox="0 0 64 64" className="w-16 h-16 mx-auto drop-shadow-[0_8px_14px_rgba(239,68,68,.5)]">
@@ -744,7 +911,7 @@ export default function BomberGrid() {
                                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                                     {players.map(p => (
                                         <div key={p.id} className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/10 border border-white/10">
-                                            <div className="w-6 h-6 rounded-full grid place-items-center text-[11px] font-black border border-white/80" style={{ background: `linear-gradient(160deg, ${mix(colorOf(gs?.colors?.[p.id]), 0.35)}, ${colorOf(gs?.colors?.[p.id])})` }}>{initialOf(p)}</div>
+                                            <Avatar p={p} color={colorOf(gs?.colors?.[p.id])} size={24} />
                                             <span className="text-xs font-bold max-w-[90px] truncate">{p.id === myId ? 'You' : p.name}</span>
                                             {p.id === gs?.hostId && <Crown size={12} className="text-yellow-300" />}
                                         </div>
@@ -766,10 +933,12 @@ export default function BomberGrid() {
                 )}
             </AnimatePresence>
 
+            <AnimatePresence>{howTo && <HowToCard onClose={closeHowTo} />}</AnimatePresence>
+
             {/* Results */}
             <AnimatePresence>
                 {status === 'finished' && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm px-4">
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 px-4">
                         <motion.div initial={{ scale: 0.9, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 22 }}
                             className="w-full max-w-sm rounded-[28px] p-[2px] bg-gradient-to-br from-yellow-200 via-red-500 to-red-950">
                             <div className="rounded-[26px] bg-[radial-gradient(ellipse_at_top,#7f1d1d,#1a0508_70%)] px-5 pt-6 pb-5 text-center">
@@ -777,7 +946,9 @@ export default function BomberGrid() {
                                     {iWon ? <Crown size={34} className="text-amber-900" /> : <Bomb size={30} className="text-amber-900" />}
                                 </div>
                                 <div className="mt-3 font-display font-extrabold text-3xl">{iWon ? 'You won! 🎉' : winnerName ? `${winnerName} wins` : "It's a draw"}</div>
-                                <div className="text-sm text-red-100/70 font-semibold">{iWon ? 'Master of the grid' : amIPlaying ? 'Close one — light another fuse!' : 'The smoke has cleared'}</div>
+                                <div className="text-sm text-red-100/75 font-semibold">
+                                    {amIPlaying && myRank >= 0 ? <>You placed <b className="text-white">#{myRank + 1}</b> of {ranked.length} · <b className="text-white">{my?.kills || 0}</b> K.O.{closeCalls.current ? <> · <span className="text-yellow-200">{closeCalls.current} close calls</span></> : null}</> : iWon ? 'Master of the grid' : 'The smoke has cleared'}
+                                </div>
                                 <div className="mt-4 rounded-2xl bg-black/30 border border-white/10 divide-y divide-white/5 max-h-[38vh] overflow-y-auto no-scrollbar">
                                     {ranked.map((p, i) => {
                                         const s = ps[p.id] || {};
@@ -785,7 +956,7 @@ export default function BomberGrid() {
                                         return (
                                             <div key={p.id} className={`flex items-center gap-2.5 px-3 py-2 ${p.id === myId ? 'bg-red-400/10' : ''}`}>
                                                 <span className="w-5 text-sm font-black text-white/50">{i + 1}</span>
-                                                <div className="w-8 h-8 rounded-full grid place-items-center text-sm font-black border-2 border-white/80" style={{ background: `linear-gradient(160deg, ${mix(col, 0.35)}, ${col} 60%, ${mix(col, -0.35)})` }}>{initialOf(p)}</div>
+                                                <Avatar p={p} color={col} size={32} />
                                                 <span className="flex-1 text-left text-sm font-bold truncate">{p.id === myId ? 'You' : p.name}</span>
                                                 {p.id === gs?.winner && <Crown size={15} className="text-yellow-300" />}
                                                 <span className="flex items-center gap-1 text-sm font-black tabular-nums"><Skull size={13} className="text-rose-300" />{s.kills || 0}</span>
@@ -794,12 +965,12 @@ export default function BomberGrid() {
                                     })}
                                 </div>
                                 <div className="mt-4 flex gap-2">
+                                    <button onClick={leaveRoom} className="min-h-[48px] px-4 rounded-2xl bg-white/10 border border-white/15 font-semibold flex items-center gap-1.5"><HomeIcon size={18} /> Home</button>
                                     {isHost ? (
                                         <button onClick={restartGame} className="btn-primary flex-1" style={{ background: 'linear-gradient(135deg,#f87171,#dc2626)' }}><RotateCcw size={18} /> Play again</button>
                                     ) : (
-                                        <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-sm font-bold text-white/70">Waiting for host…</div>
+                                        <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-sm font-bold text-white/70 grid place-items-center">Host can restart…</div>
                                     )}
-                                    <button onClick={leaveRoom} className="px-4 rounded-2xl bg-white/10 border border-white/15" aria-label="Leave"><LogOut size={18} /></button>
                                 </div>
                             </div>
                         </motion.div>

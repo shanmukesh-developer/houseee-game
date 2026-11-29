@@ -218,7 +218,7 @@ export default function Home() {
                                         {hero.solo ? 'Solo' : 'Multiplayer'}
                                     </span>
                                     <h1 className="mt-2 text-4xl font-black leading-none drop-shadow-lg">{hero.title}</h1>
-                                    <p className="text-sm text-white/80 mt-1">{hero.subtitle} · {hero.players} players</p>
+                                    <p className="text-sm text-white/80 mt-1">{hero.subtitle} · {hero.players === '1' ? 'Solo' : `${hero.players} players`}</p>
                                 </div>
                                 <button disabled={pending} onClick={() => host(hero.key)}
                                     className="absolute right-4 bottom-5 w-16 h-16 rounded-full grid place-items-center text-slate-900 font-black shadow-[0_10px_25px_-6px_rgba(0,0,0,0.8)] disabled:opacity-60"
@@ -296,7 +296,7 @@ export default function Home() {
                             </div>
                             <div className="px-5 pb-5 -mt-8 relative">
                                 <h3 className="text-3xl font-black">{sheetGame.title}</h3>
-                                <p className="text-sm mt-1 font-semibold" style={{ color: sheetGame.accent }}>{sheetGame.subtitle} · {sheetGame.players} players</p>
+                                <p className="text-sm mt-1 font-semibold" style={{ color: sheetGame.accent }}>{sheetGame.subtitle} · {sheetGame.players === '1' ? 'Solo' : `${sheetGame.players} players`}</p>
                                 <p className="text-slate-300 text-sm mt-3 leading-relaxed">{sheetGame.howTo}</p>
                                 <button disabled={pending} onClick={() => host(sheetGame.key)} className="mt-5 w-full btn-primary text-lg"
                                     style={{ background: `linear-gradient(135deg, ${sheetGame.accent}, ${sheetGame.to})` }}>

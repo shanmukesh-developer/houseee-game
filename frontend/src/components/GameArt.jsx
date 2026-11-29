@@ -307,14 +307,133 @@ function Scene({ game, id }) {
             );
         }
         case 'snake': {
-            const body = [[3, 8], [4, 8], [5, 8], [6, 8], [6, 7], [6, 6], [7, 6], [8, 6], [9, 6], [10, 6], [10, 7]];
+            // glossy neon snake chasing a gem on a dark grid
+            const pts = [[30, 104], [52, 104], [70, 98], [82, 84], [86, 66], [98, 54], [118, 52], [136, 58]];
             return (
                 <g>
-                    <rect x="20" y="14" width="160" height="112" rx="8" fill="#c7d98a" />
-                    {body.map(([c, r], i) => <rect key={i} x={20 + c * 12 + 1} y={14 + r * 12 + 1 - 30} width="10" height="10" rx="1.5" fill="#24350c" />)}
-                    <rect x={20 + 10 * 12 + 3} y={14 + 7 * 12 - 30 + 3} width="2.5" height="2.5" fill="#c7d98a" />
-                    <rect x={20 + 13 * 12 + 2} y={14 + 4 * 12 - 30 + 2} width="8" height="8" rx="4" fill="#24350c" />
-                    <text x="28" y="118" fontSize="9" fontWeight="900" fill="#24350c" fontFamily="monospace">SCORE 0420</text>
+                    <defs>
+                        <linearGradient id={`${id}-snk`} x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#065f46" /><stop offset="1" stopColor="#4ade80" /></linearGradient>
+                        <radialGradient id={`${id}-gem`} cx="35%" cy="30%" r="70%"><stop offset="0" stopColor="#fff" /><stop offset="0.35" stopColor="#fb7185" /><stop offset="1" stopColor="#9f1239" /></radialGradient>
+                    </defs>
+                    <rect x="14" y="10" width="172" height="120" rx="14" fill="#04140f" opacity="0.55" />
+                    <g stroke="#34d399" strokeOpacity="0.12">
+                        {[...Array(13)].map((_, i) => <line key={`v${i}`} x1={14 + i * 14} y1="10" x2={14 + i * 14} y2="130" />)}
+                        {[...Array(9)].map((_, i) => <line key={`h${i}`} x1="14" y1={10 + i * 14} x2="186" y2={10 + i * 14} />)}
+                    </g>
+                    <path d={`M${pts.map(p => p.join(' ')).join(' L')}`} fill="none" stroke="#022c22" strokeWidth="17" strokeLinecap="round" strokeLinejoin="round" transform="translate(0 3)" opacity="0.6" />
+                    <path d={`M${pts.map(p => p.join(' ')).join(' L')}`} fill="none" stroke={`url(#${id}-snk)`} strokeWidth="15" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d={`M${pts.map(p => p.join(' ')).join(' L')}`} fill="none" stroke="#bbf7d0" strokeOpacity="0.55" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" transform="translate(-1.5 -3)" />
+                    {pts.slice(0, -1).map(([x, y], i) => <circle key={i} cx={x} cy={y} r="2.2" fill="#064e3b" opacity="0.45" />)}
+                    <g transform="translate(140 58)">
+                        <ellipse rx="12" ry="10" fill="#22c55e" stroke="#065f46" strokeWidth="1.5" />
+                        <circle cx="3" cy="-4" r="3.4" fill="#fff" /><circle cx="4" cy="-4" r="1.7" fill="#052e16" />
+                        <circle cx="3" cy="4" r="3.4" fill="#fff" /><circle cx="4" cy="4" r="1.7" fill="#052e16" />
+                        <path d="M12 0 l7 -2 m-7 2 l7 2" stroke="#f43f5e" strokeWidth="1.6" strokeLinecap="round" />
+                    </g>
+                    <g transform="translate(168 30)" filter={`url(#${id}-glow)`}>
+                        <circle r="13" fill="none" stroke="#fde047" strokeWidth="2" strokeDasharray="5 3" opacity="0.9" />
+                        <path d="M0 -9 L8 0 L0 10 L-8 0 Z" fill={`url(#${id}-gem)`} stroke="#fff" strokeWidth="1" />
+                    </g>
+                </g>
+            );
+        }
+        case 'dropball': {
+            // a shiny ball plunging through gaps in glowing bars
+            const bars = [[26, 0, 70, 120], [52, 0, 40, 98], [78, 0, 104, 156], [104, 0, 60, 110]];
+            return (
+                <g>
+                    <defs>
+                        <radialGradient id={`${id}-ball`} cx="35%" cy="30%" r="70%"><stop offset="0" stopColor="#fff" /><stop offset="0.3" stopColor="#fdba74" /><stop offset="1" stopColor="#c2410c" /></radialGradient>
+                        <linearGradient id={`${id}-bar`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#f0abfc" /><stop offset="1" stopColor="#7e22ce" /></linearGradient>
+                        <linearGradient id={`${id}-trail`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#fde68a" stopOpacity="0" /><stop offset="1" stopColor="#fde68a" stopOpacity="0.85" /></linearGradient>
+                    </defs>
+                    <path d="M20 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 l6 -6 l6 6 z" fill="#f43f5e" opacity="0.85" />
+                    {bars.map(([y, , gapA, gapB], i) => (
+                        <g key={i} opacity={0.65 + i * 0.1}>
+                            <rect x="8" y={y + 2} width={gapA - 8} height="9" rx="4.5" fill="#000" opacity="0.3" />
+                            <rect x="8" y={y} width={gapA - 8} height="9" rx="4.5" fill={`url(#${id}-bar)`} />
+                            <rect x={gapB} y={y + 2} width={192 - gapB} height="9" rx="4.5" fill="#000" opacity="0.3" />
+                            <rect x={gapB} y={y} width={192 - gapB} height="9" rx="4.5" fill={`url(#${id}-bar)`} />
+                            <rect x="10" y={y + 1.2} width={gapA - 12} height="2.4" rx="1.2" fill="#fff" opacity="0.5" />
+                            <rect x={gapB + 2} y={y + 1.2} width={188 - gapB} height="2.4" rx="1.2" fill="#fff" opacity="0.5" />
+                        </g>
+                    ))}
+                    <rect x="94" y="64" width="16" height="44" rx="8" fill={`url(#${id}-trail)`} />
+                    <g filter={`url(#${id}-glow)`}><ellipse cx="102" cy="114" rx="10" ry="11.5" fill={`url(#${id}-ball)`} /></g>
+                    <text x="128" y="96" fontSize="13" fontWeight="900" fill="#fde047" fontFamily="Outfit, sans-serif" transform="rotate(-8 128 96)">×3!</text>
+                </g>
+            );
+        }
+        case 'laneracer': {
+            // perspective road, glossy car slipping past traffic
+            const car = (x, y, s, body, dark) => (
+                <g transform={`translate(${x} ${y}) scale(${s})`}>
+                    <rect x="-13" y="20" width="26" height="5" rx="2.5" fill="#000" opacity="0.35" />
+                    <rect x="-12" y="-22" width="24" height="44" rx="8" fill={body} stroke={dark} strokeWidth="1.5" />
+                    <rect x="-9" y="-12" width="18" height="12" rx="3" fill="#0f172a" opacity="0.85" />
+                    <rect x="-8" y="-11" width="7" height="4" rx="1.5" fill="#fff" opacity="0.35" />
+                    <rect x="-9" y="6" width="18" height="8" rx="3" fill="#0f172a" opacity="0.7" />
+                    <rect x="-11" y="-20" width="4" height="10" rx="2" fill="#fff" opacity="0.45" />
+                    <rect x="-14" y="-16" width="3" height="8" rx="1.5" fill="#111827" /><rect x="11" y="-16" width="3" height="8" rx="1.5" fill="#111827" />
+                    <rect x="-14" y="8" width="3" height="8" rx="1.5" fill="#111827" /><rect x="11" y="8" width="3" height="8" rx="1.5" fill="#111827" />
+                </g>
+            );
+            return (
+                <g>
+                    <path d="M70 0 L130 0 L196 140 L4 140 Z" fill="#1f2937" />
+                    <path d="M70 0 L130 0 L196 140 L4 140 Z" fill="#fff" opacity="0.04" />
+                    <path d="M70 0 L76 0 L14 140 L4 140 Z" fill="#ef4444" opacity="0.8" />
+                    <path d="M124 0 L130 0 L196 140 L186 140 Z" fill="#ef4444" opacity="0.8" />
+                    {[0, 1, 2, 3, 4].map(i => (
+                        <g key={i} fill="#fde68a" opacity="0.85">
+                            <path d={`M${90 - i * 6.5} ${i * 30} l2.2 0 l-3 18 l-2.6 0 z`} />
+                            <path d={`M${110 + i * 6.5} ${i * 30} l2.2 0 l3 18 l-2.6 0 z`} />
+                        </g>
+                    ))}
+                    {car(84, 30, 0.55, '#38bdf8', '#0369a1')}
+                    {car(124, 52, 0.7, '#facc15', '#a16207')}
+                    {car(70, 104, 1.05, '#f43f5e', '#9f1239')}
+                    <g stroke="#fff" strokeOpacity="0.55" strokeWidth="2" strokeLinecap="round">
+                        <line x1="48" y1="92" x2="40" y2="122" /><line x1="96" y1="92" x2="104" y2="124" /><line x1="58" y1="88" x2="54" y2="104" />
+                    </g>
+                    <circle cx="70" cy="104" r="30" fill="none" stroke="#a5f3fc" strokeOpacity="0.35" strokeWidth="2" strokeDasharray="4 5" />
+                </g>
+            );
+        }
+        case 'spaceraid': {
+            // nebula, ringed planet, sleek fighter blasting drones
+            return (
+                <g>
+                    <defs>
+                        <radialGradient id={`${id}-neb`} cx="30%" cy="40%" r="70%"><stop offset="0" stopColor="#c026d3" stopOpacity="0.55" /><stop offset="1" stopColor="#c026d3" stopOpacity="0" /></radialGradient>
+                        <radialGradient id={`${id}-pl`} cx="35%" cy="30%" r="70%"><stop offset="0" stopColor="#fde68a" /><stop offset="0.5" stopColor="#f97316" /><stop offset="1" stopColor="#7c2d12" /></radialGradient>
+                        <linearGradient id={`${id}-ship`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#e0f2fe" /><stop offset="0.5" stopColor="#38bdf8" /><stop offset="1" stopColor="#1e3a8a" /></linearGradient>
+                    </defs>
+                    <rect width="200" height="140" fill="#020617" opacity="0.55" />
+                    <rect width="200" height="140" fill={`url(#${id}-neb)`} />
+                    {[...Array(28)].map((_, i) => <circle key={i} cx={(i * 47) % 200} cy={(i * 29) % 140} r={i % 5 === 0 ? 1.4 : 0.8} fill="#fff" opacity={0.4 + (i % 3) * 0.2} />)}
+                    <g transform="translate(160 34)">
+                        <circle r="20" fill={`url(#${id}-pl)`} />
+                        <ellipse rx="32" ry="7" fill="none" stroke="#fde68a" strokeOpacity="0.75" strokeWidth="2.5" transform="rotate(-18)" />
+                    </g>
+                    <g fill="#f472b6" filter={`url(#${id}-glow)`}>
+                        <rect x="92" y="77" width="18" height="3" rx="1.5" /><rect x="120" y="77" width="18" height="3" rx="1.5" />
+                    </g>
+                    <g transform="translate(58 78)">
+                        <path d="M-30 0 l-10 -4 l4 4 l-4 4 z" fill="#fb923c" filter={`url(#${id}-glow)`} />
+                        <path d="M-28 -9 L14 -4 L30 0 L14 4 L-28 9 L-22 0 Z" fill={`url(#${id}-ship)`} stroke="#0c4a6e" strokeWidth="1.2" />
+                        <path d="M-14 -9 L-4 -20 L4 -20 L0 -6 Z" fill="#0ea5e9" stroke="#0c4a6e" strokeWidth="1" />
+                        <path d="M-14 9 L-4 20 L4 20 L0 6 Z" fill="#0ea5e9" stroke="#0c4a6e" strokeWidth="1" />
+                        <ellipse cx="6" cy="-1" rx="7" ry="3" fill="#0f172a" /><ellipse cx="4" cy="-2" rx="3" ry="1.2" fill="#fff" opacity="0.6" />
+                    </g>
+                    {[[150, 82], [172, 104], [140, 112]].map(([x, y], i) => (
+                        <g key={i} transform={`translate(${x} ${y})`}>
+                            <circle r="8" fill="#84cc16" stroke="#365314" strokeWidth="1.5" />
+                            <circle r="3" fill="#fef08a" />
+                            <path d="M-11 0 h-4 M11 0 h4" stroke="#84cc16" strokeWidth="2" />
+                        </g>
+                    ))}
+                    <g transform="translate(150 82)" opacity="0.9"><circle r="13" fill="none" stroke="#fde047" strokeWidth="2" /><circle r="18" fill="none" stroke="#fde047" strokeOpacity="0.4" strokeWidth="1.5" /></g>
                 </g>
             );
         }
@@ -394,26 +513,6 @@ function Scene({ game, id }) {
                             {v != null && <text x={c * 24 + 12} y={r * 27 + 18} textAnchor="middle" fontSize={t[v][0] >= 1000 ? 7 : 10} fontWeight="900" fill={t[v][2]} fontFamily="Outfit, sans-serif">{t[v][0]}</text>}
                         </g>
                     )))}
-                </g>
-            );
-        }
-        case 'dropball':
-        case 'laneracer':
-        case 'spaceraid': {
-            const px = (x, y, w = 1, h = 1) => <rect x={64 + x * 4} y={26 + y * 4} width={w * 4 - 0.6} height={h * 4 - 0.6} fill="#0f380f" />;
-            const scene = {
-                dropball: [...[[0, 6, 6], [9, 6, 9]].map(([x, y, w]) => px(x, y, w, 1)), ...[[3, 13, 9], [0, 13, 1]].map(([x, y, w]) => px(x, y, w, 1)), px(7, 4, 2, 2), ...[0, 2, 4, 6, 8, 10, 12, 14, 16].map(x => px(x, 0, 1, 1))],
-                laneracer: [px(0, 0, 1, 18), px(17, 0, 1, 18), ...[2, 7, 12].map(y => px(6, y, 1, 2)), ...[2, 7, 12].map(y => px(11, y, 1, 2)), px(13, 11, 3, 1), px(12, 12, 1, 3), px(14, 12, 1, 1), px(16, 12, 1, 3), px(13, 14, 3, 1), px(3, 2, 2, 1), px(2, 3, 4, 2), px(3, 5, 2, 1)],
-                spaceraid: [px(1, 8, 3, 1), px(2, 7, 1, 3), px(4, 8, 1, 1), ...[6, 8, 10].map(x => px(x, 8, 1, 1)), px(13, 3, 3, 2), px(12, 4, 1, 1), px(14, 12, 2, 2), px(13, 13, 1, 1), px(16, 6, 1, 1), px(9, 1, 1, 1), px(4, 15, 1, 1)],
-            }[game.key];
-            return (
-                <g>
-                    <rect x="46" y="4" width="108" height="132" rx="22" fill="#1e293b" />
-                    <rect x="46" y="4" width="108" height="40" rx="22" fill="#fff" opacity="0.06" />
-                    <rect x="58" y="18" width="84" height="80" rx="6" fill="#9bbc0f" stroke="#0f380f" strokeWidth="2" />
-                    <rect x="58" y="18" width="84" height="80" rx="6" fill="#fff" opacity="0.08" />
-                    {scene}
-                    {[0, 1, 2].map(r => [0, 1, 2].map(c => <rect key={`${r}${c}`} x={70 + c * 22} y={104 + r * 9} width="16" height="6" rx="3" fill="#cbd5e1" opacity="0.85" />))}
                 </g>
             );
         }

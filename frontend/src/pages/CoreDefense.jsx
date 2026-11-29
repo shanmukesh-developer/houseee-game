@@ -1,17 +1,25 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppContext } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Copy, Check, RotateCcw, Clock, Users, Crosshair, Coins, Target, Shield, Crown } from 'lucide-react';
+import { ArrowLeft, Copy, Check, RotateCcw, Clock, Users, Crosshair, Coins, Target, Shield, Crown, HelpCircle, Home as HomeIcon } from 'lucide-react';
 import VFXOverlay from '../components/VFXOverlay';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VoiceChat from '../components/VoiceChat';
+import PortraitAvatar from '../components/Avatar';
 import { playSound } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 // Core Defense — sci-fi base, pulsing core, glossy units/turrets, enemy waves with health bars.
 // Server protocol (unchanged): moveTD { roomCode, userId, x, y }, shootTD { roomCode, userId, angle },
 // buildTower { roomCode, userId } (50 gold), startGame / restartGame. World is 0–100, core at (50,50), 20 ticks/s.
+// Smoothness: enemies & bullets move deterministically on the server, so they are extrapolated exactly from the
+// last tick; squad-mates are interpolated from a snapshot buffer; all glossy art is cached sprites (no shadowBlur).
+// Twist (client-only): "Squad Streak" — kills by anyone on the team within 2 s chain into a shared streak that
+// overcharges the core visuals (gold ring, faster shield spin) and gets called out at milestones.
 
+const SEEN_KEY = 'sv_seen_coredefense';
+const STREAK_WINDOW = 2000;
 const CORE_MAX = 1000;
 const MATCH = 180;
 const WAVES = 6;
@@ -22,7 +30,8 @@ const PALETTE = {
     purple: '#a78bfa', orange: '#fb923c', pink: '#f472b6', cyan: '#22d3ee', gray: '#94a3b8',
 };
 const colorOf = (c) => PALETTE[c] || (typeof c === 'string' && c.startsWith('#') ? c : PALETTE.gray);
-const initialOf = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && [...p.avatar].length <= 2 ? p.avatar : (p?.name || '?').trim().charAt(0).toUpperCase());
+const isPortrait = (a) => typeof a === 'string' && /^a\d+$/.test(a);
+const initialOf = (p) => (p?.avatar && !isPortrait(p.avatar) && [...p.avatar].length <= 2 ? p.avatar : (p?.name || '?').trim().charAt(0).toUpperCase());
 
 function shade(hex, amt) {
     const n = parseInt(hex.replace('#', ''), 16);
@@ -41,43 +50,178 @@ function useViewport() {
     return vp;
 }
 
-function Joystick({ size = 128, vecRef, accent = '#22d3ee' }) {
-    const baseRef = useRef(null);
-    const pid = useRef(null);
-    const [knob, setKnob] = useState({ x: 0, y: 0 });
-    const update = (e) => {
-        const r = baseRef.current.getBoundingClientRect();
-        let dx = e.clientX - (r.left + r.width / 2);
-        let dy = e.clientY - (r.top + r.height / 2);
-        const max = r.width * 0.36;
-        const d = Math.hypot(dx, dy);
-        if (d > max) { dx = (dx / d) * max; dy = (dy / d) * max; }
-        setKnob({ x: dx, y: dy });
+const hexRgb = (hex) => { const n = parseInt(String(hex).replace('#', ''), 16); return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`; };
+
+// snapshot interpolation buffer: [{ t, m: { id: { x, y, alive } } }]
+function sampleSnap(buf, id, t) {
+    if (!buf.length) return null;
+    let i = buf.length - 1;
+    while (i > 0 && buf[i].t > t) i--;
+    const A = buf[i], B = buf[i + 1];
+    const pa = A.m[id];
+    if (!pa) return B?.m[id] || null;
+    if (B && B.t > A.t) {
+        const pb = B.m[id];
+        if (!pb || !pb.alive) return pa;
+        const k = Math.max(0, Math.min(1, (t - A.t) / (B.t - A.t)));
+        if (Math.hypot(pb.x - pa.x, pb.y - pa.y) > 12) return k < 0.5 ? pa : pb;
+        return { x: pa.x + (pb.x - pa.x) * k, y: pa.y + (pb.y - pa.y) * k, alive: true };
+    }
+    const p0 = buf[i - 1]?.m[id];
+    if (!p0 || t <= A.t) return pa;
+    const span = A.t - buf[i - 1].t;
+    if (span <= 0 || Math.hypot(pa.x - p0.x, pa.y - p0.y) > 8) return pa;
+    const k = Math.min(t - A.t, 90) / span;
+    return { x: pa.x + (pa.x - p0.x) * k, y: pa.y + (pa.y - p0.y) * k, alive: pa.alive };
+}
+
+// ---------- cached sprites (shape fills the canvas: radius 1 = half its size) ----------
+const sprites = new Map();
+function sprite(key, px, paint) {
+    const k = `${key}@${px}`;
+    let c = sprites.get(k);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = c.height = Math.max(8, px);
+    const g = c.getContext('2d');
+    g.setTransform(c.width / 2, 0, 0, c.width / 2, c.width / 2, c.width / 2);
+    paint(g);
+    sprites.set(k, c);
+    return c;
+}
+const glowSprite = (rgb, px) => sprite(`glow:${rgb}`, px, (g) => {
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    gr.addColorStop(0, `rgba(${rgb},0.55)`); gr.addColorStop(0.5, `rgba(${rgb},0.2)`); gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr; g.fillRect(-1, -1, 2, 2);
+});
+const orbSprite = (cc, px) => sprite(`orb:${cc}`, px, (g) => {
+    const halo = g.createRadialGradient(0, 0, 0.7, 0, 0, 1);
+    halo.addColorStop(0, `${cc}aa`); halo.addColorStop(1, `${cc}00`);
+    g.fillStyle = halo; g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill();
+    const r = 0.8;
+    const og = g.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.05, 0, 0, r);
+    og.addColorStop(0, '#ffffff'); og.addColorStop(0.35, shade(cc, 0.3)); og.addColorStop(1, shade(cc, -0.45));
+    g.fillStyle = og; g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.beginPath(); g.ellipse(-r * 0.35, -r * 0.45, r * 0.35, r * 0.18, -0.5, 0, Math.PI * 2); g.fill();
+});
+const turretBase = (px) => sprite('tbase', px, (g) => {
+    const R = 0.9;
+    g.beginPath();
+    for (let i = 0; i < 8; i++) { const a = Math.PI / 8 + i * Math.PI / 4; g.lineTo(Math.cos(a) * R, Math.sin(a) * R); }
+    g.closePath();
+    const tg = g.createLinearGradient(0, -R, 0, R); tg.addColorStop(0, '#64748b'); tg.addColorStop(1, '#1e293b');
+    g.fillStyle = tg; g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.25)'; g.lineWidth = 0.04; g.stroke();
+});
+const ballSprite = (col, px) => sprite(`ball:${col}`, px, (g) => {
+    const r = 0.98;
+    const pg = g.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.05, 0, 0, r);
+    pg.addColorStop(0, '#fff'); pg.addColorStop(0.35, shade(col, 0.2)); pg.addColorStop(1, shade(col, -0.5));
+    g.fillStyle = pg; g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.ellipse(-r * 0.35, -r * 0.45, r * 0.32, r * 0.16, -0.5, 0, Math.PI * 2); g.fill();
+});
+const bugSprite = (big, px) => sprite(`bug:${big ? 1 : 0}`, px, (g) => {
+    const R = 0.909;
+    const eg = g.createRadialGradient(-R * 0.3, -R * 0.35, R * 0.05, 0, 0, R);
+    if (big) { eg.addColorStop(0, '#f5d0fe'); eg.addColorStop(0.45, '#a855f7'); eg.addColorStop(1, '#4c1d95'); }
+    else { eg.addColorStop(0, '#fecdd3'); eg.addColorStop(0.45, '#f43f5e'); eg.addColorStop(1, '#881337'); }
+    g.fillStyle = eg; g.beginPath(); g.ellipse(0, 0, R * 1.05, R * 0.85, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fef08a';
+    g.beginPath(); g.arc(R * 0.55, -R * 0.28, R * 0.16, 0, Math.PI * 2); g.arc(R * 0.55, R * 0.28, R * 0.16, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.45)';
+    g.beginPath(); g.ellipse(-R * 0.3, -R * 0.35, R * 0.35, R * 0.16, -0.4, 0, Math.PI * 2); g.fill();
+});
+
+function Avatar({ p, color, size = 28 }) {
+    if (isPortrait(p?.avatar)) return <PortraitAvatar id={p.avatar} size={size} />;
+    return (
+        <span className="rounded-full grid place-items-center font-extrabold shrink-0"
+            style={{ width: size, height: size, fontSize: size * 0.42, background: `radial-gradient(circle at 35% 30%, #fff, ${color} 45%, ${shade(color, -0.45)})` }}>{initialOf(p)}</span>
+    );
+}
+
+// Floating joystick: touch anywhere in its zone, the stick re-centres under your thumb (no React state per move).
+function FloatStick({ vecRef, accent = '#22d3ee', size = 120, className = '' }) {
+    const zoneRef = useRef(null), baseRef = useRef(null), knobRef = useRef(null);
+    const st = useRef({ id: null, ox: 0, oy: 0, rect: null });
+    const place = (x, y, active) => {
+        const b = baseRef.current; if (!b) return;
+        b.style.transform = `translate(${x - size / 2}px, ${y - size / 2}px)`;
+        b.style.opacity = active ? '1' : '0.65';
+    };
+    const knob = (dx, dy) => { if (knobRef.current) knobRef.current.style.transform = `translate(${dx}px, ${dy}px)`; };
+    const reset = () => {
+        const z = zoneRef.current; if (!z) return;
+        place(8 + size / 2, z.clientHeight - 6 - size / 2, false); knob(0, 0);
+        vecRef.current = { x: 0, y: 0 };
+    };
+    useLayoutEffect(reset);
+    const down = (e) => {
+        e.preventDefault();
+        if (st.current.id !== null) return;
+        const rect = zoneRef.current.getBoundingClientRect();
+        st.current = { id: e.pointerId, ox: e.clientX - rect.left, oy: e.clientY - rect.top, rect };
+        try { zoneRef.current.setPointerCapture(e.pointerId); } catch { /* */ }
+        place(st.current.ox, st.current.oy, true); knob(0, 0);
+    };
+    const move = (e) => {
+        const s = st.current; if (s.id !== e.pointerId) return;
+        let dx = e.clientX - s.rect.left - s.ox, dy = e.clientY - s.rect.top - s.oy;
+        const max = size * 0.38, d = Math.hypot(dx, dy);
+        if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+        knob(dx, dy);
         vecRef.current = { x: dx / max, y: dy / max };
     };
-    const down = (e) => { e.preventDefault(); pid.current = e.pointerId; try { baseRef.current.setPointerCapture(e.pointerId); } catch { /* */ } update(e); };
-    const move = (e) => { if (pid.current === e.pointerId) update(e); };
-    const up = (e) => { if (pid.current !== e.pointerId) return; pid.current = null; setKnob({ x: 0, y: 0 }); vecRef.current = { x: 0, y: 0 }; };
-    const active = knob.x !== 0 || knob.y !== 0;
+    const up = (e) => { if (st.current.id !== e.pointerId) return; st.current.id = null; reset(); };
     return (
-        <div ref={baseRef} data-fx="off" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
-            className="relative rounded-full select-none" style={{ width: size, height: size, touchAction: 'none' }} aria-label="Move joystick">
-            <div className="absolute inset-0 rounded-full border border-cyan-200/20"
-                style={{ background: 'radial-gradient(circle at 50% 40%, rgba(120,220,255,0.14), rgba(6,10,30,0.7) 70%)', boxShadow: `inset 0 2px 10px rgba(0,0,0,0.6), 0 0 ${active ? 22 : 10}px ${accent}55` }} />
-            <div className="absolute inset-[14%] rounded-full border border-dashed border-cyan-100/15" />
-            {[0, 90, 180, 270].map(a => (
-                <div key={a} className="absolute left-1/2 top-1/2 w-0 h-0" style={{ transform: `rotate(${a}deg) translateY(-${size * 0.41}px)` }}>
-                    <div className="-translate-x-1/2 -translate-y-1/2 border-x-[5px] border-x-transparent border-b-[6px] border-b-cyan-100/40" />
+        <div ref={zoneRef} data-fx="off" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+            className={`relative ${className}`} style={{ touchAction: 'none' }} aria-label="Move joystick">
+            <div ref={baseRef} className="absolute left-0 top-0 rounded-full pointer-events-none transition-opacity duration-150" style={{ width: size, height: size }}>
+                <div className="absolute inset-0 rounded-full border border-cyan-200/20"
+                    style={{ background: 'radial-gradient(circle at 50% 40%, rgba(120,220,255,0.14), rgba(6,10,30,0.7) 70%)', boxShadow: `inset 0 2px 10px rgba(0,0,0,0.6), 0 0 14px ${accent}44` }} />
+                <div className="absolute inset-[14%] rounded-full border border-dashed border-cyan-100/15" />
+                {[0, 90, 180, 270].map(a => (
+                    <div key={a} className="absolute left-1/2 top-1/2 w-0 h-0" style={{ transform: `rotate(${a}deg) translateY(-${size * 0.41}px)` }}>
+                        <div className="-translate-x-1/2 -translate-y-1/2 border-x-[5px] border-x-transparent border-b-[6px] border-b-cyan-100/40" />
+                    </div>
+                ))}
+                <div className="absolute left-1/2 top-1/2" style={{ width: 0, height: 0 }}>
+                    <div ref={knobRef} className="absolute rounded-full"
+                        style={{
+                            width: size * 0.44, height: size * 0.44, left: -size * 0.22, top: -size * 0.22,
+                            background: `radial-gradient(circle at 35% 30%, #ffffff 0%, ${accent} 38%, ${shade(accent, -0.5)} 100%)`,
+                            boxShadow: `0 6px 14px rgba(0,0,0,0.5), 0 0 18px ${accent}88`,
+                        }} />
                 </div>
-            ))}
-            <div className="absolute left-1/2 top-1/2 rounded-full pointer-events-none"
-                style={{
-                    width: size * 0.44, height: size * 0.44, marginLeft: -size * 0.22, marginTop: -size * 0.22,
-                    transform: `translate(${knob.x}px, ${knob.y}px)`, transition: active ? 'none' : 'transform 160ms ease-out',
-                    background: `radial-gradient(circle at 35% 30%, #ffffff 0%, ${accent} 38%, ${shade(accent, -0.5)} 100%)`,
-                    boxShadow: `0 6px 14px rgba(0,0,0,0.5), 0 0 18px ${accent}88`,
-                }} />
+            </div>
         </div>
+    );
+}
+
+function HowToCard({ onClose }) {
+    return (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] grid place-items-center p-5 bg-black/60" onClick={onClose}>
+            <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 22 }} onClick={e => e.stopPropagation()}
+                className="w-full max-w-[330px] rounded-[28px] p-5 bg-gradient-to-b from-[#1d3a7a] to-[#070c24] border border-cyan-200/25 shadow-[0_30px_70px_-20px_rgba(0,0,0,0.95)]">
+                <div className="font-display font-extrabold text-2xl text-center">How to play</div>
+                <div className="mt-4 space-y-3">
+                    {[
+                        ['🕹️', 'Move with the left stick. Hold FIRE to auto-aim, or tap the map to shoot there.'],
+                        ['🛡️', 'Kills earn gold. At 50 gold tap BUILD to drop a laser turret where you stand.'],
+                        ['⚡', 'Chain kills as a squad to overcharge the core. Hold out for 3:00!'],
+                    ].map(([e, t]) => (
+                        <div key={t} className="flex items-start gap-3 text-[14px] leading-snug text-cyan-50/90">
+                            <span className="w-9 h-9 shrink-0 rounded-xl bg-white/10 grid place-items-center text-lg">{e}</span>
+                            <span className="pt-1">{t}</span>
+                        </div>
+                    ))}
+                </div>
+                <button onClick={onClose} className="btn-primary w-full mt-5 text-lg" style={{ background: 'linear-gradient(135deg,#22d3ee,#4f46e5)' }}>Play</button>
+            </motion.div>
+        </motion.div>
     );
 }
 
@@ -126,8 +270,37 @@ export default function CoreDefense() {
     const seenHist = useRef(null);
     const sndRef = useRef({ coin: 0, hit: 0, pop: 0, shoot: 0 });
     const sizeRef = useRef(300);
+    const snapsRef = useRef([]);
+    const tickMs = useRef(50);
+    const lastSnapAt = useRef(0);
+    const streakRef = useRef({ n: 0, at: 0, best: 0 });
+    const reportedRef = useRef(false);
+    const [howTo, setHowTo] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const [callout, setCallout] = useState(null);
+    const closeHowTo = () => { setHowTo(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* */ } };
 
     stateRef.current = gs;
+
+    // raw snapshots straight from the socket (accurate arrival times for interpolation / extrapolation)
+    useEffect(() => {
+        if (!socket) return;
+        const on = (st) => {
+            if (!st || st.gameType !== 'coredefense') return;
+            const t = performance.now();
+            const buf = snapsRef.current;
+            const m = {};
+            for (const [id, p] of Object.entries(st.playersState || {})) m[id] = { x: p.x, y: p.y, alive: p.isAlive };
+            const last = buf[buf.length - 1];
+            if (last) { const d = t - last.t; if (d > 10 && d < 300) tickMs.current += (d - tickMs.current) * 0.1; }
+            buf.push({ t, m });
+            if (buf.length > 16) buf.shift();
+            lastSnapAt.current = t;
+        };
+        socket.on('gameStateUpdate', on);
+        return () => socket.off('gameStateUpdate', on);
+    }, [socket]);
+
+    useEffect(() => { if (!callout) return; const id = setTimeout(() => setCallout(null), 1400); return () => clearTimeout(id); }, [callout]);
     uidRef.current = user?.id;
 
     const throttled = (key, ms, fn) => {
@@ -178,17 +351,36 @@ export default function CoreDefense() {
         if (prev) {
             // enemies destroyed away from the core → burst
             const nowIds = new Set((gs.enemies || []).map(e => e.id));
+            let killed = 0;
             for (const e of prev.enemies || []) {
                 if (nowIds.has(e.id)) continue;
                 if (Math.hypot(e.x - 50, e.y - 50) < 7) continue; // reached core (handled above)
+                killed++;
                 burst(e.x, e.y, '#f472b6', 12);
                 ring(e.x, e.y, '#fda4af', 4);
                 throttled('pop', 120, () => playSound('pop', { haptic: false }));
             }
+            // Squad Streak (twist)
+            if (killed && gs.status === 'playing') {
+                const sk = streakRef.current, tn = performance.now();
+                const before = tn - sk.at < STREAK_WINDOW ? sk.n : 0;
+                sk.n = before + killed; sk.at = tn; sk.best = Math.max(sk.best, sk.n);
+                const marks = { 5: 'SQUAD STREAK ×5', 10: 'CORE OVERCHARGED!', 20: 'UNBREAKABLE ×20', 30: 'LEGENDARY DEFENSE' };
+                const hit = Object.keys(marks).map(Number).filter(k => sk.n >= k && before < k).pop();
+                if (hit) { setCallout({ id: tn, text: marks[hit] }); playSound('combo', { shakeScreen: false }); }
+            }
             const pm = prev.playersState?.[user?.id];
-            if (pm && me && me.gold > pm.gold) throttled('coin', 150, () => playSound('coin', { haptic: false }));
+            if (pm && me && me.gold > pm.gold) {
+                throttled('coin', 150, () => playSound('coin', { haptic: false }));
+                const L = localRef.current || me;
+                fxRef.current.push({ kind: 't', x: L.x, y: L.y - 4, text: `+${me.gold - pm.gold}g`, color: '#fde68a', life: 1 });
+            }
 
-            if (prev.status !== 'playing' && gs.status === 'playing') playSound('boost', { shakeScreen: false });
+            if (prev.status !== 'playing' && gs.status === 'playing') {
+                playSound('boost', { shakeScreen: false });
+                reportedRef.current = false;
+                streakRef.current = { n: 0, at: 0, best: 0 };
+            }
             const pw = Math.min(WAVES, Math.floor((MATCH - (prev.timeLeft ?? MATCH)) / (MATCH / WAVES)) + 1);
             const nw = Math.min(WAVES, Math.floor((MATCH - (gs.timeLeft ?? MATCH)) / (MATCH / WAVES)) + 1);
             if (gs.status === 'playing' && nw > pw) {
@@ -197,8 +389,11 @@ export default function CoreDefense() {
                 setTimeout(() => setWaveBanner(null), 1600);
             }
             if (gs.status === 'playing' && gs.timeLeft !== prev.timeLeft && gs.timeLeft <= 5 && gs.timeLeft > 0) playSound('tick', { haptic: false });
-            if (prev.status !== 'finished' && gs.status === 'finished') {
-                if (gs.winner === 'Enemies') playSound('lose');
+            if (prev.status !== 'finished' && gs.status === 'finished' && !reportedRef.current) {
+                reportedRef.current = true;
+                const held = gs.winner !== 'Enemies';
+                if (gs.players?.some(p => p.id === user?.id)) reportGame(held ? 'win' : 'lose', { bonus: Math.min(40, (me?.kills || 0) * 2 + (gs.winner === user?.id ? 10 : 0)) });
+                if (!held) playSound('lose');
                 else { playSound('win'); setVfx(v => v + 1); }
             }
         }
@@ -286,6 +481,47 @@ export default function CoreDefense() {
         const ctx = cv?.getContext('2d');
         if (!ctx) return;
         let raf, last = performance.now();
+        let bgC = null, vigC = null, dprNow = 1;
+
+        // static backdrop (floor, grid, rings, core base) + vignette, rendered once per size
+        const buildStatic = (W, dpr) => {
+            const mk = () => { const c = document.createElement('canvas'); c.width = Math.round(W * dpr); c.height = Math.round(W * dpr); const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); return [c, g]; };
+            const X = (v) => v * W / 100;
+            const [b, g] = mk();
+            const bg = g.createRadialGradient(W / 2, W / 2, 0, W / 2, W / 2, W * 0.75);
+            bg.addColorStop(0, '#14204f'); bg.addColorStop(0.55, '#0b1233'); bg.addColorStop(1, '#050817');
+            g.fillStyle = bg; g.fillRect(0, 0, W, W);
+            g.strokeStyle = 'rgba(120,160,255,0.08)'; g.lineWidth = 1;
+            g.beginPath();
+            for (let k = 0; k <= 100; k += 10) { g.moveTo(X(k) + 0.5, 0); g.lineTo(X(k) + 0.5, W); g.moveTo(0, X(k) + 0.5); g.lineTo(W, X(k) + 0.5); }
+            g.stroke();
+            // hex floor plates
+            g.strokeStyle = 'rgba(165,180,252,0.05)';
+            for (let i = 0; i < 40; i++) {
+                const hx = X((i * 37.3) % 100), hy = X((i * 59.1 + 7) % 100), hr = X(2.4);
+                g.beginPath();
+                for (let j = 0; j < 6; j++) { const a = j * Math.PI / 3; g.lineTo(hx + Math.cos(a) * hr, hy + Math.sin(a) * hr); }
+                g.closePath(); g.stroke();
+            }
+            for (const [r, a] of [[14, 0.16], [26, 0.1], [38, 0.06]]) {
+                g.beginPath(); g.arc(X(50), X(50), X(r), 0, Math.PI * 2);
+                g.strokeStyle = `rgba(103,232,249,${a})`; g.lineWidth = 1.5; g.stroke();
+            }
+            g.save(); g.translate(X(50), X(50));
+            g.beginPath();
+            for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; g.lineTo(Math.cos(a) * X(9.5), Math.sin(a) * X(9.5)); }
+            g.closePath();
+            const hb = g.createLinearGradient(0, -X(9.5), 0, X(9.5));
+            hb.addColorStop(0, '#3b4a8a'); hb.addColorStop(1, '#151d45');
+            g.fillStyle = hb; g.fill();
+            g.strokeStyle = 'rgba(165,180,252,0.6)'; g.lineWidth = 2; g.stroke();
+            g.restore();
+            const [v, vg] = mk();
+            const gr = vg.createRadialGradient(W / 2, W / 2, W * 0.4, W / 2, W / 2, W * 0.72);
+            gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.45)');
+            vg.fillStyle = gr; vg.fillRect(0, 0, W, W);
+            bgC = b; vigC = v;
+        };
 
         const fit = () => {
             const size = cv.parentElement?.clientWidth || 300;
@@ -293,7 +529,8 @@ export default function CoreDefense() {
             cv.width = Math.round(size * dpr); cv.height = Math.round(size * dpr);
             cv.style.width = `${size}px`; cv.style.height = `${size}px`;
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            sizeRef.current = size;
+            sizeRef.current = size; dprNow = dpr;
+            buildStatic(size, dpr);
         };
         fit();
         const ro = new ResizeObserver(fit);
@@ -310,6 +547,8 @@ export default function CoreDefense() {
             const X = (v) => v * S;
             const time = t / 1000;
             const playing = s.status === 'playing';
+            const spx = Math.round(X(6) * dprNow); // sprite resolution for unit-sized things
+            const since = Math.min(120, t - (lastSnapAt.current || t)); // ms since the latest server tick
 
             // --- movement prediction + emit ---
             if (playing && me?.isAlive && localRef.current) {
@@ -332,61 +571,55 @@ export default function CoreDefense() {
                 if (fireRef.current && t - lastShotRef.current > 200) shoot(autoAngle());
             }
 
-            // --- smoothing ---
-            const kS = 1 - Math.exp(-dt * 16);
+            // --- enemies: server motion is deterministic (straight at the core), so extrapolate exactly ---
+            const kS = 1 - Math.exp(-dt * 30);
             const em = rEnemies.current;
             const alive = new Set();
             for (const e of s.enemies || []) {
                 alive.add(e.id);
+                const dx = 50 - e.x, dy = 50 - e.y, d = Math.hypot(dx, dy) || 1;
+                const adv = Math.min(d - 4, (e.speed || 0.4) * (playing ? since / 50 : 0));
+                const tx = e.x + (dx / d) * Math.max(0, adv), ty = e.y + (dy / d) * Math.max(0, adv);
                 const c = em.get(e.id);
-                if (!c) em.set(e.id, { x: e.x, y: e.y, hp: e.hp, maxHp: e.maxHp, hpShown: e.hp / e.maxHp, born: t });
+                if (!c) em.set(e.id, { x: tx, y: ty, hp: e.hp, maxHp: e.maxHp, hpShown: e.hp / e.maxHp, born: t, flash: 0 });
                 else {
-                    // drift toward core between server ticks, then ease to server position
-                    const dx = 50 - c.x, dy = 50 - c.y, d = Math.hypot(dx, dy) || 1;
-                    c.x += (dx / d) * (e.speed || 0.4) * 20 * dt * 0.6;
-                    c.y += (dy / d) * (e.speed || 0.4) * 20 * dt * 0.6;
-                    c.x += (e.x - c.x) * kS; c.y += (e.y - c.y) * kS;
+                    if (Math.hypot(tx - c.x, ty - c.y) > 10) { c.x = tx; c.y = ty; } else { c.x += (tx - c.x) * kS; c.y += (ty - c.y) * kS; }
+                    if (e.hp < c.hp) c.flash = t; // hit flash
                     c.hp = e.hp; c.maxHp = e.maxHp;
                     c.hpShown += (e.hp / e.maxHp - c.hpShown) * (1 - Math.exp(-dt * 10));
                 }
             }
             for (const id of em.keys()) if (!alive.has(id)) em.delete(id);
 
+            // --- bullets: exact straight-line extrapolation from the last tick ---
             const bm = rBullets.current;
             const balive = new Set();
             for (const b of s.bullets || []) {
                 balive.add(b.id);
-                const c = bm.get(b.id);
-                if (!c || c.sx !== b.x || c.sy !== b.y) bm.set(b.id, { x: b.x, y: b.y, sx: b.x, sy: b.y, vx: b.vx, vy: b.vy, owner: b.ownerId });
-                else { c.x += c.vx * 20 * dt; c.y += c.vy * 20 * dt; }
+                const k = playing ? since / 50 : 0;
+                bm.set(b.id, { x: b.x + b.vx * k, y: b.y + b.vy * k, vx: b.vx, vy: b.vy, owner: b.ownerId });
             }
             for (const id of bm.keys()) if (!balive.has(id)) bm.delete(id);
 
+            // --- players: me = prediction, squad = interpolated snapshots ---
             const rp = rPlayers.current;
+            const renderT = t - Math.min(160, tickMs.current * 1.4 + 10);
             for (const p of s.players || []) {
                 const st = ps[p.id];
                 if (!st?.isAlive) { delete rp[p.id]; continue; }
-                const target = p.id === uid && localRef.current ? localRef.current : st;
+                const target = p.id === uid && localRef.current ? localRef.current : (sampleSnap(snapsRef.current, p.id, renderT) || st);
                 const c = rp[p.id];
                 if (!c || Math.hypot(c.x - target.x, c.y - target.y) > 15) rp[p.id] = { x: target.x, y: target.y, a: 0 };
                 else {
-                    const kk = p.id === uid ? 1 : 1 - Math.exp(-dt * 14);
+                    const kk = p.id === uid ? 1 : 1 - Math.exp(-dt * 28);
                     const nx = c.x + (target.x - c.x) * kk, ny = c.y + (target.y - c.y) * kk;
                     if (Math.hypot(nx - c.x, ny - c.y) > 0.01) c.a = Math.atan2(ny - c.y, nx - c.x);
                     c.x = nx; c.y = ny;
                 }
             }
 
-            // --- draw: floor ---
-            ctx.clearRect(0, 0, W, W);
-            const bg = ctx.createRadialGradient(W / 2, W / 2, 0, W / 2, W / 2, W * 0.75);
-            bg.addColorStop(0, '#14204f'); bg.addColorStop(0.55, '#0b1233'); bg.addColorStop(1, '#050817');
-            ctx.fillStyle = bg; ctx.fillRect(0, 0, W, W);
-            // panel grid
-            ctx.strokeStyle = 'rgba(120,160,255,0.08)'; ctx.lineWidth = 1;
-            ctx.beginPath();
-            for (let g = 0; g <= 100; g += 10) { ctx.moveTo(X(g) + 0.5, 0); ctx.lineTo(X(g) + 0.5, W); ctx.moveTo(0, X(g) + 0.5); ctx.lineTo(W, X(g) + 0.5); }
-            ctx.stroke();
+            // --- draw: static floor ---
+            if (bgC) ctx.drawImage(bgC, 0, 0, W, W); else ctx.clearRect(0, 0, W, W);
             // lanes from portals to core
             ctx.save();
             ctx.setLineDash([X(1.2), X(1.8)]);
@@ -396,17 +629,11 @@ export default function CoreDefense() {
             for (const [cx, cy] of [[0, 0], [100, 0], [0, 100], [100, 100]]) { ctx.moveTo(X(cx), X(cy)); ctx.lineTo(X(50), X(50)); }
             ctx.stroke();
             ctx.restore();
-            // defense rings
-            for (const [r, a] of [[14, 0.16], [26, 0.1], [38, 0.06]]) {
-                ctx.beginPath(); ctx.arc(X(50), X(50), X(r), 0, Math.PI * 2);
-                ctx.strokeStyle = `rgba(103,232,249,${a})`; ctx.lineWidth = 1.5; ctx.stroke();
-            }
-            // spawn portals
+            // spawn portals (cached glow + spinning ring)
+            const portal = glowSprite('244,63,94', spx);
             for (const [cx, cy] of [[0, 0], [100, 0], [0, 100], [100, 100]]) {
                 const pr = X(9 + Math.sin(time * 2 + cx) * 0.8);
-                const g = ctx.createRadialGradient(X(cx), X(cy), 0, X(cx), X(cy), pr);
-                g.addColorStop(0, 'rgba(244,63,94,0.55)'); g.addColorStop(0.5, 'rgba(190,24,93,0.22)'); g.addColorStop(1, 'rgba(190,24,93,0)');
-                ctx.fillStyle = g; ctx.beginPath(); ctx.arc(X(cx), X(cy), pr, 0, Math.PI * 2); ctx.fill();
+                ctx.drawImage(portal, X(cx) - pr, X(cy) - pr, pr * 2, pr * 2);
                 ctx.save(); ctx.translate(X(cx), X(cy)); ctx.rotate(time * 0.8);
                 ctx.strokeStyle = 'rgba(253,164,175,0.5)'; ctx.lineWidth = 2; ctx.setLineDash([4, 6]);
                 ctx.beginPath(); ctx.arc(0, 0, X(5), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
@@ -415,37 +642,29 @@ export default function CoreDefense() {
             // --- core ---
             const hp = Math.max(0, (s.coreHp ?? CORE_MAX) / CORE_MAX);
             const cc = coreColor(hp);
+            const ccRgb = cc === '#22d3ee' ? '34,211,238' : cc === '#fbbf24' ? '251,191,36' : '251,113,133';
             const hitAge = (t - coreHitRef.current) / 1000;
             const pulse = 1 + 0.05 * Math.sin(time * 3) + (hitAge < 0.35 ? 0.06 * (1 - hitAge / 0.35) : 0);
+            const streak = streakRef.current;
+            const streakLive = playing && streak.n >= 3 && t - streak.at < STREAK_WINDOW;
             ctx.save();
             ctx.translate(X(50), X(50));
-            // hex base
-            ctx.beginPath();
-            for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; ctx.lineTo(Math.cos(a) * X(9.5), Math.sin(a) * X(9.5)); }
-            ctx.closePath();
-            const hb = ctx.createLinearGradient(0, -X(9.5), 0, X(9.5));
-            hb.addColorStop(0, '#3b4a8a'); hb.addColorStop(1, '#151d45');
-            ctx.fillStyle = hb; ctx.fill();
-            ctx.strokeStyle = 'rgba(165,180,252,0.6)'; ctx.lineWidth = 2; ctx.stroke();
-            // glow
-            const gl = ctx.createRadialGradient(0, 0, 0, 0, 0, X(14) * pulse);
-            gl.addColorStop(0, `${cc}88`); gl.addColorStop(1, `${cc}00`);
-            ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(0, 0, X(14) * pulse, 0, Math.PI * 2); ctx.fill();
+            const gR = X(14) * pulse * (streakLive ? 1 + Math.min(0.35, streak.n * 0.015) : 1);
+            ctx.drawImage(glowSprite(ccRgb, spx), -gR, -gR, gR * 2, gR * 2);
             // rotating shield arcs (fewer as HP drops)
-            ctx.save(); ctx.rotate(time * 0.9);
+            ctx.save(); ctx.rotate(time * (streakLive ? 2.2 : 0.9));
             ctx.strokeStyle = cc; ctx.lineWidth = X(0.7); ctx.lineCap = 'round';
             const segs = Math.max(1, Math.ceil(hp * 6));
             for (let i = 0; i < segs; i++) { ctx.beginPath(); ctx.arc(0, 0, X(7.6), i * Math.PI / 3 + 0.12, (i + 1) * Math.PI / 3 - 0.12); ctx.stroke(); }
             ctx.restore();
-            // orb
+            // Squad Streak ring (twist): fills as the team chains kills, drains with the timer
+            if (streakLive) {
+                const frac = 1 - (t - streak.at) / STREAK_WINDOW;
+                ctx.strokeStyle = 'rgba(253,224,71,0.9)'; ctx.lineWidth = X(0.55); ctx.lineCap = 'round';
+                ctx.beginPath(); ctx.arc(0, 0, X(10.6), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+            }
             const orbR = X(5) * pulse;
-            const og = ctx.createRadialGradient(-orbR * 0.35, -orbR * 0.4, orbR * 0.05, 0, 0, orbR);
-            og.addColorStop(0, '#ffffff'); og.addColorStop(0.35, shade(cc, 0.3)); og.addColorStop(1, shade(cc, -0.45));
-            ctx.shadowColor = cc; ctx.shadowBlur = 18;
-            ctx.fillStyle = og; ctx.beginPath(); ctx.arc(0, 0, orbR, 0, Math.PI * 2); ctx.fill();
-            ctx.shadowBlur = 0;
-            ctx.fillStyle = 'rgba(255,255,255,0.55)';
-            ctx.beginPath(); ctx.ellipse(-orbR * 0.35, -orbR * 0.45, orbR * 0.35, orbR * 0.18, -0.5, 0, Math.PI * 2); ctx.fill();
+            ctx.drawImage(orbSprite(cc, spx), -orbR * 1.25, -orbR * 1.25, orbR * 2.5, orbR * 2.5);
             ctx.restore();
 
             // --- turrets ---
@@ -456,36 +675,30 @@ export default function CoreDefense() {
                 const tx = X(tw.x), ty = X(tw.y), R = X(3);
                 ctx.save(); ctx.translate(tx, ty);
                 ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(R * 0.15, R * 0.3, R * 1.05, R * 0.9, 0, 0, Math.PI * 2); ctx.fill();
-                ctx.beginPath();
-                for (let i = 0; i < 8; i++) { const a = Math.PI / 8 + i * Math.PI / 4; ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R); }
-                ctx.closePath();
-                const tg = ctx.createLinearGradient(0, -R, 0, R); tg.addColorStop(0, '#64748b'); tg.addColorStop(1, '#1e293b');
-                ctx.fillStyle = tg; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
+                ctx.drawImage(turretBase(spx), -R * 1.1, -R * 1.1, R * 2.2, R * 2.2);
+                ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+                ctx.beginPath(); ctx.arc(0, 0, R * 0.95, 0, Math.PI * 2); ctx.stroke();
                 ctx.rotate(aim);
                 ctx.fillStyle = '#cbd5e1'; ctx.fillRect(0, -R * 0.18, R * 1.25, R * 0.36);
                 ctx.fillStyle = col; ctx.fillRect(R * 1.05, -R * 0.22, R * 0.3, R * 0.44);
-                const dg = ctx.createRadialGradient(-R * 0.2, -R * 0.2, 0, 0, 0, R * 0.6);
-                dg.addColorStop(0, '#fff'); dg.addColorStop(0.4, col); dg.addColorStop(1, shade(col, -0.5));
-                ctx.fillStyle = dg; ctx.beginPath(); ctx.arc(0, 0, R * 0.58, 0, Math.PI * 2); ctx.fill();
+                ctx.drawImage(ballSprite(col, spx), -R * 0.62, -R * 0.62, R * 1.24, R * 1.24);
                 ctx.restore();
             }
 
-            // --- lasers (fade) ---
+            // --- lasers (fade; layered strokes instead of shadowBlur) ---
             const ls = lasersRef.current;
+            ctx.lineCap = 'round';
             for (let i = ls.length - 1; i >= 0; i--) {
                 const l = ls[i];
                 const age = (t - l.t) / 260;
                 if (age >= 1) { ls.splice(i, 1); continue; }
-                ctx.save();
                 ctx.globalAlpha = 1 - age;
-                ctx.strokeStyle = '#a5b4fc'; ctx.lineCap = 'round';
-                ctx.shadowColor = '#818cf8'; ctx.shadowBlur = 12;
-                ctx.lineWidth = X(0.9) * (1 - age * 0.5);
+                ctx.strokeStyle = 'rgba(129,140,248,0.35)'; ctx.lineWidth = X(2.2) * (1 - age * 0.5);
                 ctx.beginPath(); ctx.moveTo(X(l.startX), X(l.startY)); ctx.lineTo(X(l.endX), X(l.endY)); ctx.stroke();
-                ctx.lineWidth = X(0.3); ctx.strokeStyle = '#fff';
-                ctx.beginPath(); ctx.moveTo(X(l.startX), X(l.startY)); ctx.lineTo(X(l.endX), X(l.endY)); ctx.stroke();
-                ctx.restore();
+                ctx.strokeStyle = '#a5b4fc'; ctx.lineWidth = X(0.9) * (1 - age * 0.5); ctx.stroke();
+                ctx.strokeStyle = '#fff'; ctx.lineWidth = X(0.3); ctx.stroke();
             }
+            ctx.globalAlpha = 1;
 
             // --- enemies ---
             for (const e of em.values()) {
@@ -496,23 +709,15 @@ export default function CoreDefense() {
                 ctx.save(); ctx.translate(ex, ey);
                 ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(R * 0.1, R * 0.35, R, R * 0.75, 0, 0, Math.PI * 2); ctx.fill();
                 ctx.rotate(face);
-                // legs
                 ctx.strokeStyle = big ? '#7e22ce' : '#9f1239'; ctx.lineWidth = Math.max(1.2, R * 0.16); ctx.lineCap = 'round';
                 const wig = Math.sin(time * 14 + e.x) * 0.25;
-                for (const sgn of [-1, 1]) for (const off of [-0.5, 0, 0.5]) {
-                    ctx.beginPath(); ctx.moveTo(off * R, 0); ctx.lineTo(off * R + (wig * sgn) * R, sgn * R * 1.25); ctx.stroke();
-                }
-                const eg = ctx.createRadialGradient(-R * 0.3, -R * 0.35, R * 0.05, 0, 0, R);
-                if (big) { eg.addColorStop(0, '#f5d0fe'); eg.addColorStop(0.45, '#a855f7'); eg.addColorStop(1, '#4c1d95'); }
-                else { eg.addColorStop(0, '#fecdd3'); eg.addColorStop(0.45, '#f43f5e'); eg.addColorStop(1, '#881337'); }
-                ctx.fillStyle = eg; ctx.beginPath(); ctx.ellipse(0, 0, R * 1.05, R * 0.85, 0, 0, Math.PI * 2); ctx.fill();
-                // eyes
-                ctx.fillStyle = '#fef08a';
-                ctx.beginPath(); ctx.arc(R * 0.55, -R * 0.28, R * 0.16, 0, Math.PI * 2); ctx.arc(R * 0.55, R * 0.28, R * 0.16, 0, Math.PI * 2); ctx.fill();
-                ctx.fillStyle = 'rgba(255,255,255,0.45)';
-                ctx.beginPath(); ctx.ellipse(-R * 0.3, -R * 0.35, R * 0.35, R * 0.16, -0.4, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath();
+                for (const sgn of [-1, 1]) for (const off of [-0.5, 0, 0.5]) { ctx.moveTo(off * R, 0); ctx.lineTo(off * R + (wig * sgn) * R, sgn * R * 1.25); }
+                ctx.stroke();
+                const fl = t - e.flash < 120 ? 1.12 : 1; // squash-pop when hit
+                ctx.drawImage(bugSprite(big, spx), -R * 1.1 * fl, -R * 1.1 / fl, R * 2.2 * fl, R * 2.2 / fl);
+                if (t - e.flash < 120) { ctx.globalAlpha = 0.5 * (1 - (t - e.flash) / 120); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(0, 0, R * 1.05, R * 0.85, 0, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
                 ctx.restore();
-                // hp bar
                 const bw = Math.max(16, R * 2.4), bh = 3.5;
                 ctx.fillStyle = 'rgba(0,0,0,0.6)';
                 roundRect(ctx, ex - bw / 2 - 1, ey - R - 9, bw + 2, bh + 2, 2.5); ctx.fill();
@@ -521,15 +726,16 @@ export default function CoreDefense() {
                 roundRect(ctx, ex - bw / 2, ey - R - 8, bw * hpf, bh, 2); ctx.fill();
             }
 
-            // --- bullets (tracers) ---
+            // --- bullets (two-layer tracers) ---
+            ctx.lineCap = 'round';
             for (const b of bm.values()) {
                 const col = colorOf(s.colors?.[b.owner] || 'cyan');
                 const hx = X(b.x), hy = X(b.y);
                 const tx = X(b.x - b.vx * 1.6), ty = X(b.y - b.vy * 1.6);
-                const g = ctx.createLinearGradient(tx, ty, hx, hy);
-                g.addColorStop(0, `${col}00`); g.addColorStop(1, col);
-                ctx.strokeStyle = g; ctx.lineWidth = X(0.8); ctx.lineCap = 'round';
+                ctx.globalAlpha = 0.35; ctx.strokeStyle = col; ctx.lineWidth = X(0.9);
                 ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
+                ctx.globalAlpha = 1; ctx.lineWidth = X(0.5);
+                ctx.beginPath(); ctx.moveTo((tx + hx) / 2, (ty + hy) / 2); ctx.lineTo(hx, hy); ctx.stroke();
                 ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(hx, hy, X(0.45), 0, Math.PI * 2); ctx.fill();
             }
 
@@ -542,33 +748,32 @@ export default function CoreDefense() {
                 const px = X(c.x), py = X(c.y), R = X(2.6);
                 const face = isMe ? faceRef.current : c.a;
                 ctx.save(); ctx.translate(px, py);
+                const hR = R * (isMe ? 2.1 : 1.7);
+                ctx.drawImage(glowSprite(hexRgb(col), spx), -hR, -hR, hR * 2, hR * 2);
                 if (isMe) {
                     ctx.strokeStyle = `${col}55`; ctx.lineWidth = 2;
                     ctx.beginPath(); ctx.arc(0, 0, R * 1.6 + Math.sin(time * 4) * 1.5, 0, Math.PI * 2); ctx.stroke();
                 }
                 ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.beginPath(); ctx.ellipse(R * 0.15, R * 0.35, R, R * 0.8, 0, 0, Math.PI * 2); ctx.fill();
                 ctx.save(); ctx.rotate(face);
-                ctx.fillStyle = '#e2e8f0'; roundRect(ctx, R * 0.4, -R * 0.22, R * 1.0, R * 0.44, R * 0.15); ctx.fill();
+                const recoil = isMe && t - lastShotRef.current < 90 ? R * 0.2 : 0;
+                ctx.fillStyle = '#e2e8f0'; roundRect(ctx, R * 0.4 - recoil, -R * 0.22, R * 1.0, R * 0.44, R * 0.15); ctx.fill();
                 ctx.restore();
-                const pg = ctx.createRadialGradient(-R * 0.35, -R * 0.4, R * 0.05, 0, 0, R);
-                pg.addColorStop(0, '#fff'); pg.addColorStop(0.35, shade(col, 0.2)); pg.addColorStop(1, shade(col, -0.5));
-                ctx.shadowColor = col; ctx.shadowBlur = isMe ? 14 : 8;
-                ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.fill();
-                ctx.shadowBlur = 0;
-                ctx.strokeStyle = isMe ? '#fff' : shade(col, -0.4); ctx.lineWidth = isMe ? 2 : 1.2; ctx.stroke();
+                ctx.drawImage(ballSprite(col, spx), -R, -R, R * 2, R * 2);
+                ctx.strokeStyle = isMe ? '#fff' : shade(col, -0.4); ctx.lineWidth = isMe ? 2 : 1.2;
+                ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
                 ctx.fillStyle = 'rgba(10,15,40,0.55)'; ctx.beginPath(); ctx.arc(0, 0, R * 0.42, 0, Math.PI * 2); ctx.fill();
-                ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.beginPath(); ctx.ellipse(-R * 0.35, -R * 0.45, R * 0.32, R * 0.16, -0.5, 0, Math.PI * 2); ctx.fill();
                 ctx.restore();
-                // label
                 const name = isMe ? 'You' : (p.name || 'Player').slice(0, 10);
-                ctx.font = '800 10px Outfit, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+                ctx.font = '800 11px Outfit, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
                 const tw = ctx.measureText(name).width + 8;
-                ctx.fillStyle = 'rgba(0,0,0,0.55)'; roundRect(ctx, px - tw / 2, py - R - 17, tw, 13, 6); ctx.fill();
+                ctx.fillStyle = 'rgba(0,0,0,0.55)'; roundRect(ctx, px - tw / 2, py - R - 18, tw, 14, 7); ctx.fill();
                 ctx.fillStyle = isMe ? '#fff' : shade(col, 0.4); ctx.fillText(name, px, py - R - 5);
             }
 
-            // --- fx ---
+            // --- fx: particles, rings, floating text ---
             const fx = fxRef.current;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
             for (let i = fx.length - 1; i >= 0; i--) {
                 const f = fx[i];
                 if (f.kind === 'p') {
@@ -576,6 +781,16 @@ export default function CoreDefense() {
                     if (f.life <= 0) { fx.splice(i, 1); continue; }
                     ctx.globalAlpha = f.life; ctx.fillStyle = f.color;
                     ctx.beginPath(); ctx.arc(X(f.x), X(f.y), Math.max(1, X(f.size) * f.life), 0, Math.PI * 2); ctx.fill();
+                } else if (f.kind === 't') {
+                    f.life -= dt * 1.1;
+                    if (f.life <= 0) { fx.splice(i, 1); continue; }
+                    const e = 1 - f.life;
+                    const sc = e < 0.15 ? 0.6 + e / 0.15 * 0.5 : 1.1 - Math.min(0.1, (e - 0.15));
+                    ctx.globalAlpha = Math.min(1, f.life * 3);
+                    ctx.font = `900 ${Math.round((f.big ? 16 : 12) * sc)}px Outfit, system-ui, sans-serif`;
+                    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+                    ctx.strokeText(f.text, X(f.x), X(f.y) - e * 22);
+                    ctx.fillStyle = f.color; ctx.fillText(f.text, X(f.x), X(f.y) - e * 22);
                 } else {
                     f.life -= dt * 2.4;
                     if (f.life <= 0) { fx.splice(i, 1); continue; }
@@ -585,10 +800,7 @@ export default function CoreDefense() {
             }
             ctx.globalAlpha = 1;
 
-            // vignette
-            const vg = ctx.createRadialGradient(W / 2, W / 2, W * 0.4, W / 2, W / 2, W * 0.72);
-            vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.45)');
-            ctx.fillStyle = vg; ctx.fillRect(0, 0, W, W);
+            if (vigC) ctx.drawImage(vigC, 0, 0, W, W);
 
             raf = requestAnimationFrame(loop);
         };
@@ -621,6 +833,7 @@ export default function CoreDefense() {
     const canBuild = gold >= TOWER_COST;
     const lost = gs.winner === 'Enemies';
     const mvp = players.find(p => p.id === gs.winner);
+    const myRank = sorted.findIndex(p => p.id === user?.id);
     const cc = coreColor(hpPct);
 
     const arenaPx = Math.max(240, Math.min(vp.w - 24, vp.h - 330, 520));
@@ -658,6 +871,7 @@ export default function CoreDefense() {
                         <Clock size={14} className={low ? 'text-emerald-300' : 'text-cyan-300'} />{timeStr}
                     </div>
                 </div>
+                <button onClick={() => setHowTo(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={18} /></button>
                 <VoiceChat />
             </header>
 
@@ -693,8 +907,8 @@ export default function CoreDefense() {
                             {sorted.slice(0, 4).map(p => {
                                 const col = colorOf(gs.colors?.[p.id]);
                                 return (
-                                    <div key={p.id} className="flex items-center gap-1.5 rounded-full bg-black/45 border border-white/10 pl-0.5 pr-2 py-0.5 text-[10px] font-bold">
-                                        <span className="w-4 h-4 rounded-full grid place-items-center text-[9px]" style={{ background: col }}>{initialOf(p)}</span>
+                                    <div key={p.id} className="flex items-center gap-1.5 rounded-full bg-black/45 border border-white/10 pl-0.5 pr-2 py-0.5 text-[11px] font-bold">
+                                        <Avatar p={p} color={col} size={18} />
                                         <span className="max-w-[60px] truncate">{p.id === user?.id ? 'You' : p.name}</span>
                                         <span className="text-rose-200 tabular-nums">{pStates[p.id]?.kills || 0}</span>
                                     </div>
@@ -702,6 +916,16 @@ export default function CoreDefense() {
                             })}
                         </div>
                     )}
+
+                    <AnimatePresence>
+                        {callout && (
+                            <motion.div key={callout.id} initial={{ scale: 0.4, opacity: 0, y: 10 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ opacity: 0, y: -14 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 16 }}
+                                className="absolute inset-x-0 top-[20%] text-center pointer-events-none">
+                                <div className="font-display font-black text-2xl tracking-wide text-amber-200 [text-shadow:0_3px_0_rgba(30,27,75,0.9),0_0_16px_rgba(251,191,36,0.55)]">{callout.text}</div>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
 
                     {waveBanner && (
                         <div className="absolute inset-x-0 top-[38%] flex justify-center pointer-events-none">
@@ -713,11 +937,11 @@ export default function CoreDefense() {
 
                     {/* lobby */}
                     {status === 'waiting' && (
-                        <div className="absolute inset-0 z-30 grid place-items-center p-3 bg-[#050817]/75 backdrop-blur-[2px]">
+                        <div className="absolute inset-0 z-30 grid place-items-center p-3 bg-[#050817]/80">
                             <motion.div initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="text-center w-full">
                                 <div className="font-display font-extrabold text-2xl">Protect the core</div>
                                 <div className="text-xs text-cyan-100/70 mt-0.5">Survive 6 waves together. Kills earn gold for turrets.</div>
-                                <div className="mt-3 text-[11px] uppercase tracking-[0.2em] text-cyan-200/70 font-bold">Room code</div>
+                                <div className="mt-3 text-[11px] uppercase tracking-[0.2em] text-cyan-200/70 font-bold">Share this code</div>
                                 <button onClick={copyCode} className="mt-1 mx-auto flex items-center gap-2 px-4 py-2 rounded-2xl bg-black/35 border border-white/15">
                                     <span className="font-mono font-extrabold text-3xl tracking-[0.25em]">{roomCode}</span>
                                     {copied ? <Check size={18} className="text-emerald-300" /> : <Copy size={18} className="text-white/70" />}
@@ -725,7 +949,7 @@ export default function CoreDefense() {
                                 <div className="mt-3 flex flex-wrap justify-center gap-1.5">
                                     {players.map(p => (
                                         <div key={p.id} className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/10 border border-white/10">
-                                            <span className="w-6 h-6 rounded-full grid place-items-center text-[11px] font-extrabold" style={{ background: colorOf(gs.colors?.[p.id]) }}>{initialOf(p)}</span>
+                                            <Avatar p={p} color={colorOf(gs.colors?.[p.id])} size={24} />
                                             <span className="text-xs font-semibold max-w-[80px] truncate">{p.id === user?.id ? 'You' : p.name}</span>
                                         </div>
                                     ))}
@@ -745,10 +969,10 @@ export default function CoreDefense() {
             <div className="mt-2 text-sm font-bold text-center px-4 text-cyan-50/85 min-h-[20px]">{statusLine}</div>
 
             {/* Controls */}
-            <div className="flex-1 min-h-0 w-full max-w-xl flex items-end justify-between px-4 pb-1">
+            <div className="flex-1 min-h-0 w-full max-w-xl flex items-end justify-between px-3 pb-1">
                 {controls ? (
                     <>
-                        <Joystick size={joySize} vecRef={joyRef} accent={myColor} />
+                        <FloatStick size={joySize} vecRef={joyRef} accent={myColor} className="self-stretch flex-1 max-w-[52%] min-h-[120px]" />
                         <div className="flex flex-col items-center gap-1.5">
                             <div className="flex items-center gap-2 text-xs font-bold">
                                 <span className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/35 border border-amber-300/25 text-amber-200 tabular-nums"><Coins size={12} /> {gold}</span>
@@ -787,18 +1011,23 @@ export default function CoreDefense() {
                 ) : <div />}
             </div>
 
+            <AnimatePresence>{howTo && <HowToCard onClose={closeHowTo} />}</AnimatePresence>
+
             {/* Game over */}
             <AnimatePresence>
                 {status === 'finished' && (
                     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-50 grid place-items-center p-4 bg-black/70 backdrop-blur-sm">
-                        <motion.div initial={{ scale: 0.92, y: 20 }} animate={{ scale: 1, y: 0 }}
+                        className="fixed inset-0 z-50 grid place-items-center p-4 bg-black/75">
+                        <motion.div initial={{ scale: 0.8, y: 30 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 20 }}
                             className={`w-full max-w-[360px] rounded-[28px] p-5 text-center border shadow-[0_30px_70px_-20px_rgba(0,0,0,0.95)] ${lost ? 'bg-gradient-to-b from-[#4a1730] to-[#14060d] border-rose-300/20' : 'bg-gradient-to-b from-[#1d3a7a] to-[#070c24] border-cyan-200/20'}`}>
                             {lost
                                 ? <Shield size={44} className="mx-auto text-rose-300" />
                                 : <Crown size={44} className="mx-auto text-amber-300 drop-shadow-[0_0_14px_rgba(251,191,36,0.6)]" />}
                             <div className="mt-2 font-display font-extrabold text-3xl">{lost ? 'Core destroyed' : 'You won! 🎉'}</div>
                             <div className="text-sm text-white/65">{lost ? `The swarm broke through on wave ${wave}.` : 'The core held through every wave.'}</div>
+                            {myRank >= 0 && (
+                                <div className="mt-1 text-sm text-white/75">You ranked <b className="text-white">#{myRank + 1}</b> of {sorted.length} · <b className="text-white">{myState?.kills || 0}</b> kills{streakRef.current.best >= 5 ? <> · <span className="text-amber-200">best streak ×{streakRef.current.best}</span></> : null}</div>
+                            )}
                             {!lost && mvp && (
                                 <div className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-300/15 border border-amber-300/30 text-amber-100 text-sm font-bold">
                                     <Crown size={14} /> MVP: {mvp.id === user?.id ? 'You' : mvp.name}
@@ -810,7 +1039,7 @@ export default function CoreDefense() {
                                     return (
                                         <div key={p.id} className={`flex items-center gap-2.5 px-3 py-2 rounded-2xl border ${p.id === user?.id ? 'bg-cyan-400/15 border-cyan-300/40' : 'bg-white/5 border-white/10'}`}>
                                             <span className="w-5 font-extrabold text-white/60 tabular-nums">{i + 1}</span>
-                                            <span className="w-7 h-7 rounded-full grid place-items-center text-xs font-extrabold" style={{ background: col }}>{initialOf(p)}</span>
+                                            <Avatar p={p} color={col} size={28} />
                                             <span className="flex-1 text-left font-semibold truncate">{p.id === user?.id ? 'You' : p.name}</span>
                                             <span className="flex items-center gap-1 text-xs text-amber-200/80 tabular-nums"><Coins size={11} />{pStates[p.id]?.gold || 0}</span>
                                             <span className="w-12 text-right font-display font-extrabold tabular-nums">{pStates[p.id]?.kills || 0} <span className="text-[10px] text-white/50">KO</span></span>
@@ -819,12 +1048,12 @@ export default function CoreDefense() {
                                 })}
                             </div>
                             <div className="mt-4 flex gap-2">
+                                <button onClick={leaveRoom} className="min-h-[48px] px-4 rounded-2xl bg-white/10 border border-white/15 font-semibold flex items-center gap-1.5"><HomeIcon size={18} /> Home</button>
                                 {isHost ? (
                                     <button onClick={restartGame} className="btn-primary flex-1" style={{ background: 'linear-gradient(135deg,#22d3ee,#4f46e5)' }}><RotateCcw size={18} /> Play again</button>
                                 ) : (
-                                    <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-white/70 font-semibold">Waiting for host…</div>
+                                    <div className="flex-1 py-3 rounded-2xl bg-white/5 border border-white/10 text-white/70 font-semibold text-sm grid place-items-center">Host can restart…</div>
                                 )}
-                                <button onClick={leaveRoom} className="px-4 rounded-2xl bg-white/10 border border-white/15 font-semibold">Leave</button>
                             </div>
                         </motion.div>
                     </motion.div>

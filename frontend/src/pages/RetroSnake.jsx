@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Pause, Play, RotateCcw, Home as HomeIcon, ChevronUp, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, Pause, Play, RotateCcw, Home as HomeIcon, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Crown, HelpCircle } from 'lucide-react';
 import { playSound, shake } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
 
 // ── Classic Snake ───────────────────────────────────────────────
 // Two themes: "Neon" (dark CRT console, default) and "Classic" (pale-green
@@ -13,6 +14,8 @@ const BEST_KEY = 'sv_snake_best';
 const WRAP_KEY = 'sv_snake_wrap';
 const DPAD_KEY = 'sv_snake_dpad';
 const THEME_KEY = 'sv_snake_theme';
+const SEEN_KEY = 'sv_seen_snake';
+const CHAIN_MAX = 5;
 
 const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } },
@@ -61,6 +64,7 @@ function createSnakeEngine(canvas, emit) {
         cols: COLS, rows: 22, cell: 16, hb: 0, W: 0, H: 0, dpr: 1, availW: 280, availH: 380,
         snake: [], dir: DIRS.right, queue: [], grow: 0, tailPrev: null, food: null, bonus: null, gulp: null,
         score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, level: 1, eaten: 0, newBest: false,
+        chain: 0, chainT: 0, chainMax: 1, bestChain: 0, spr: null,
         wrap: store.get(WRAP_KEY, '1') === '1',
         acc: 0, f: 0, deathT: 0, fx: [], popups: [], banner: null, bg: null, fresh: true, dirty: true,
     };
@@ -71,6 +75,7 @@ function createSnakeEngine(canvas, emit) {
         const ui = {
             phase: g.phase, score: g.demo ? 0 : g.score, best: Math.max(g.best, g.demo ? 0 : g.score),
             level: g.demo ? 1 : g.level, length: g.snake.length, wrap: g.wrap, newBest: g.newBest,
+            chain: g.demo ? 0 : g.chain, bestChain: g.bestChain,
         };
         const key = Object.values(ui).join('|');
         if (key !== lastKey) { lastKey = key; emit(ui); }
@@ -90,10 +95,11 @@ function createSnakeEngine(canvas, emit) {
         }
         g.hb = Math.round(g.cell * band);
         g.W = g.cols * g.cell; g.H = g.hb + g.rows * g.cell;
-        g.dpr = Math.min(window.devicePixelRatio || 1, 3);
+        g.dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.round(g.W * g.dpr); canvas.height = Math.round(g.H * g.dpr);
         canvas.style.width = g.W + 'px'; canvas.style.height = g.H + 'px';
         buildBg();
+        buildSprites();
         g.fresh = true; g.dirty = true;
     }
 
@@ -139,6 +145,63 @@ function createSnakeEngine(canvas, emit) {
         g.bg = b;
     }
 
+    // glowing art is drawn once per size into offscreen canvases, then blitted every frame
+    function sprite(size, paint) {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = Math.max(2, Math.ceil(size * g.dpr));
+        const x = cv.getContext('2d');
+        x.scale(g.dpr, g.dpr);
+        paint(x, size / 2);
+        return { cv, s: size };
+    }
+    function buildSprites() {
+        const c = g.cell;
+        const gem = (x, m) => {
+            const s = c * 0.42;
+            x.shadowColor = NEON.food; x.shadowBlur = c * 0.8;
+            const gr = x.createLinearGradient(m - s, m - s, m + s, m + s);
+            gr.addColorStop(0, '#ffc4f0'); gr.addColorStop(0.5, NEON.food); gr.addColorStop(1, '#9a1276');
+            x.fillStyle = gr;
+            x.beginPath(); x.moveTo(m, m - s); x.lineTo(m + s * 0.85, m); x.lineTo(m, m + s); x.lineTo(m - s * 0.85, m); x.closePath(); x.fill();
+            x.shadowBlur = 0;
+            x.fillStyle = 'rgba(255,255,255,0.7)';
+            x.beginPath(); x.moveTo(m, m - s * 0.72); x.lineTo(m - s * 0.5, m - s * 0.05); x.lineTo(m - s * 0.12, m - s * 0.05); x.closePath(); x.fill();
+            x.fillStyle = 'rgba(70,0,50,0.35)';
+            x.beginPath(); x.moveTo(m, m + s * 0.9); x.lineTo(m + s * 0.75, m + s * 0.05); x.lineTo(m + s * 0.3, m + s * 0.05); x.closePath(); x.fill();
+        };
+        const head = (from, to, glow) => (x, m) => {
+            x.shadowColor = glow; x.shadowBlur = c * 0.6;
+            const hg = x.createRadialGradient(m - c * 0.15, m - c * 0.15, 0, m, m, c * 0.52);
+            hg.addColorStop(0, from); hg.addColorStop(1, to);
+            x.fillStyle = hg;
+            x.beginPath(); x.arc(m, m, c * 0.5, 0, Math.PI * 2); x.fill();
+            x.shadowBlur = 0;
+            x.fillStyle = 'rgba(255,255,255,0.45)';
+            x.beginPath(); x.ellipse(m - c * 0.14, m - c * 0.2, c * 0.2, c * 0.11, -0.5, 0, Math.PI * 2); x.fill();
+        };
+        const bug = (fr) => (x, m) => {
+            const w = c * 1.35, p = w / 7, ox = m - w / 2, oy = m - w * 5 / 14;
+            x.shadowColor = NEON.bonus; x.shadowBlur = c * 0.7;
+            x.fillStyle = NEON.bonus;
+            x.beginPath();
+            for (let r = 0; r < 5; r++) for (let q = 0; q < 7; q++) if (BUG[fr][r][q] === 'X') x.rect(ox + q * p, oy + r * p, p + 0.3, p + 0.3);
+            x.fill();
+        };
+        const halo = (x, m) => {
+            const rg = x.createRadialGradient(m, m, 0, m, m, m);
+            rg.addColorStop(0, 'rgba(255,61,200,0.35)'); rg.addColorStop(1, 'rgba(255,61,200,0)');
+            x.fillStyle = rg; x.fillRect(0, 0, m * 2, m * 2);
+        };
+        g.spr = {
+            gem: sprite(c * 2.2, gem),
+            halo: sprite(c * 3.2, halo),
+            head: sprite(c * 2, head('#eafff2', NEON.head, NEON.body)),
+            headDead: sprite(c * 2, head('#ffd0d8', NEON.dead, NEON.dead)),
+            bug: [sprite(c * 2.6, bug(0)), sprite(c * 2.6, bug(1))],
+        };
+    }
+    const blit = (sp, cx, cy, k = 1) => ctx.drawImage(sp.cv, cx - (sp.s * k) / 2, cy - (sp.s * k) / 2, sp.s * k, sp.s * k);
+
     // ── game state ────────────────────────────────────────────
     function freeCell(avoid) {
         const used = new Set(g.snake.map(s => s.y * g.cols + s.x));
@@ -151,6 +214,15 @@ function createSnakeEngine(canvas, emit) {
     function placeFood() {
         g.food = freeCell([g.bonus]);
         if (!g.food && !g.demo) die(true);
+    }
+    // twist: grab the next gem before its golden ring closes to chain the multiplier
+    function armChain() {
+        if (g.demo || !g.food || !g.snake.length || g.phase !== 'play') return;
+        const h = g.snake[0];
+        let dx = Math.abs(h.x - g.food.x), dy = Math.abs(h.y - g.food.y);
+        if (g.wrap) { dx = Math.min(dx, g.cols - dx); dy = Math.min(dy, g.rows - dy); }
+        g.chainMax = (dx + dy + 6) * interval() + 500;
+        g.chainT = g.chainMax;
     }
     function spawnBonus() {
         const at = freeCell([g.food]);
@@ -166,11 +238,13 @@ function createSnakeEngine(canvas, emit) {
         Object.assign(g, {
             dir: DIRS.right, queue: [], grow: 0, tailPrev: null, bonus: null, gulp: null, acc: 0, f: 0, deathT: 0,
             fx: [], popups: [], banner: null, score: 0, level: 1, eaten: 0, newBest: false, fresh: true, dirty: true,
+            chain: 0, chainT: 0, chainMax: 1, bestChain: 0,
         });
         placeFood();
     }
 
-    function interval() { return g.phase === 'start' ? 115 : Math.max(58, 165 - (g.level - 1) * 8); }
+    // gentle ramp: 160ms per step at level 1 down to 62ms at level 15
+    function interval() { return g.phase === 'start' ? 115 : Math.max(62, 160 - (g.level - 1) * 7); }
 
     function wrapPos(p) { return { x: (p.x + g.cols) % g.cols, y: (p.y + g.rows) % g.rows }; }
     function hitsBody(p, growing) {
@@ -231,16 +305,19 @@ function createSnakeEngine(canvas, emit) {
             if (!g.bonus && Math.random() < 0.25) spawnBonus();
         } else {
             g.eaten++;
-            const pts = 10 + (g.level - 1) * 2;
+            g.chain = g.chainT > 0 ? Math.min(CHAIN_MAX, g.chain + 1) : 1;
+            g.bestChain = Math.max(g.bestChain, g.chain);
+            const pts = (10 + (g.level - 1) * 2) * g.chain;
             g.score += pts;
-            popup(x, y, '+' + pts, false);
-            burst(x, y, lcd() ? LCD.ink : NEON.food, 10);
-            playSound('coin', { shakeScreen: false });
+            popup(x, y, g.chain > 1 ? `+${pts} x${g.chain}` : '+' + pts, g.chain > 2);
+            burst(x, y, lcd() ? LCD.ink : g.chain > 2 ? NEON.bonus : NEON.food, 8 + g.chain * 3);
+            playSound(g.chain >= 3 ? 'combo' : 'coin', { shakeScreen: false });
             const lv = Math.min(15, 1 + Math.floor(g.eaten / 5));
             if (lv > g.level) { g.level = lv; g.banner = { text: 'LEVEL ' + lv, t: 0 }; playSound('boost', { haptic: false }); }
             if (!g.bonus && g.eaten % 5 === 3) spawnBonus();
         }
         placeFood();
+        armChain();
         push();
     }
     function eatBonus() {
@@ -260,8 +337,10 @@ function createSnakeEngine(canvas, emit) {
 
     function die(filled) {
         if (g.demo) { newRun(true); return; }
-        g.phase = 'dying'; g.deathT = 0; g.f = 1;
+        g.phase = 'dying'; g.deathT = 0; g.f = 1; g.chainT = 0;
         if (g.score > g.best) { g.best = g.score; g.newBest = true; store.set(BEST_KEY, g.best); }
+        const bonus = Math.min(90, Math.floor(g.score / 40) + g.bestChain * 4);
+        reportGame(filled ? 'win' : g.newBest ? 'best' : 'lose', { bonus });
         if (filled) playSound('win'); else { playSound('lose', { shakeScreen: false }); shake('soft'); }
         push();
     }
@@ -276,6 +355,10 @@ function createSnakeEngine(canvas, emit) {
             while (g.acc >= iv && n < 4) { g.acc -= iv; step(); n++; if (g.phase !== ph) break; }
             if (g.acc >= iv) g.acc = 0;
             g.f = g.phase === ph ? Math.min(1, g.acc / iv) : 1;
+            if (g.chainT > 0 && ph === 'play') {
+                g.chainT -= dt;
+                if (g.chainT <= 0) { g.chainT = 0; g.chain = 0; push(); }
+            }
             if (g.bonus) {
                 g.bonus.left -= dt;
                 if (g.bonus.left <= 0) { burst(g.bonus.x, g.bonus.y, lcd() ? LCD.ink : NEON.bonus, 6); g.bonus = null; }
@@ -324,17 +407,19 @@ function createSnakeEngine(canvas, emit) {
 
     function neonFood(t, x, y, scale) {
         const c = g.cell, cx = (x + 0.5) * c, cy = (y + 0.5) * c;
-        const s = c * 0.4 * scale * (1 + 0.07 * Math.sin(t / 200));
-        ctx.save();
-        ctx.shadowColor = NEON.food; ctx.shadowBlur = c * 0.8;
-        const gr = ctx.createLinearGradient(cx - s, cy - s, cx + s, cy + s);
-        gr.addColorStop(0, '#ffb3ec'); gr.addColorStop(0.5, NEON.food); gr.addColorStop(1, '#a5157e');
-        ctx.fillStyle = gr;
-        ctx.beginPath(); ctx.moveTo(cx, cy - s); ctx.lineTo(cx + s * 0.85, cy); ctx.lineTo(cx, cy + s); ctx.lineTo(cx - s * 0.85, cy); ctx.closePath(); ctx.fill();
-        ctx.restore();
-        ctx.fillStyle = 'rgba(255,255,255,0.65)';
-        ctx.beginPath(); ctx.moveTo(cx, cy - s * 0.7); ctx.lineTo(cx - s * 0.5, cy - s * 0.05); ctx.lineTo(cx - s * 0.15, cy - s * 0.05); ctx.closePath(); ctx.fill();
+        const k = scale * (1 + 0.07 * Math.sin(t / 200));
+        if (scale >= 1) { ctx.globalAlpha = 0.55 + 0.25 * Math.sin(t / 300); blit(g.spr.halo, cx, cy); ctx.globalAlpha = 1; }
+        blit(g.spr.gem, cx, cy - (scale >= 1 ? Math.sin(t / 260) * c * 0.06 : 0), k);
         if (scale < 1) return;
+        // chain window: a golden ring that closes around the gem
+        if (!g.demo && g.chainT > 0 && g.chain > 0) {
+            const frac = g.chainT / g.chainMax;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = 'rgba(255,210,61,0.18)'; ctx.lineWidth = Math.max(1.5, c * 0.1);
+            ctx.beginPath(); ctx.arc(cx, cy, c * 0.78, 0, Math.PI * 2); ctx.stroke();
+            ctx.strokeStyle = frac < 0.25 ? '#ff7a59' : NEON.bonus;
+            ctx.beginPath(); ctx.arc(cx, cy, c * 0.78, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+        }
         // two soft sparkles orbiting the gem
         for (let k = 0; k < 2; k++) {
             const a = t / 650 + k * Math.PI;
@@ -347,17 +432,11 @@ function createSnakeEngine(canvas, emit) {
         }
     }
 
-    function bugPath(x, y, w, frameIx) {
-        const p = w / 7;
-        const pat = BUG[frameIx];
-        ctx.beginPath();
-        for (let r = 0; r < 5; r++) for (let q = 0; q < 7; q++) if (pat[r][q] === 'X') ctx.rect(x + q * p, y + r * p, p + 0.3, p + 0.3);
-    }
 
     function neonBonus(t) {
         const b = g.bonus, c = g.cell;
         const cx = (b.x + 0.5) * c, cy = (b.y + 0.5) * c;
-        const w = c * 1.35, bob = Math.sin(t / 170) * c * 0.08;
+        const bob = Math.sin(t / 170) * c * 0.08;
         const fr = Math.floor(t / 200) % 2;
         const frac = b.left / b.total;
         ctx.save();
@@ -365,11 +444,8 @@ function createSnakeEngine(canvas, emit) {
         ctx.beginPath(); ctx.arc(cx, cy, c * 0.98, 0, Math.PI * 2); ctx.stroke();
         ctx.strokeStyle = NEON.bonus; ctx.lineCap = 'round';
         ctx.beginPath(); ctx.arc(cx, cy, c * 0.98, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
-        ctx.shadowColor = NEON.bonus; ctx.shadowBlur = c * 0.7;
-        ctx.fillStyle = NEON.bonus;
-        bugPath(cx - w / 2, cy - w * 5 / 14 + bob, w, fr);
-        ctx.fill();
         ctx.restore();
+        blit(g.spr.bug[fr], cx, cy + bob);
     }
 
     function renderNeon(t) {
@@ -398,10 +474,10 @@ function createSnakeEngine(canvas, emit) {
             };
             ctx.save();
             ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-            ctx.shadowColor = col; ctx.shadowBlur = c * 0.9;
             ctx.strokeStyle = col;
-            stroke(c * 0.74, 0, 0);
-            ctx.shadowBlur = 0;
+            ctx.globalAlpha = 0.1; stroke(c * 1.5, 0, 0);
+            ctx.globalAlpha = 0.2; stroke(c * 1.08, 0, 0);
+            ctx.globalAlpha = 1; stroke(c * 0.74, 0, 0);
             ctx.strokeStyle = 'rgba(0,60,30,0.35)';
             stroke(c * 0.3, c * 0.06, c * 0.1);
             ctx.strokeStyle = 'rgba(225,255,238,0.5)';
@@ -416,14 +492,8 @@ function createSnakeEngine(canvas, emit) {
             // head
             const [hx, hy] = P(runs[0][0]);
             const d = g.dir, px = -d.y, py = d.x;
-            const hg = ctx.createRadialGradient(hx - c * 0.15, hy - c * 0.15, 0, hx, hy, c * 0.52);
-            hg.addColorStop(0, k > 0 ? mix('#d8ffe8', '#ffd0d8', k) : '#e6fff0');
-            hg.addColorStop(1, k > 0 ? mix(NEON.head, NEON.dead, k) : NEON.head);
-            ctx.save();
-            ctx.shadowColor = col; ctx.shadowBlur = c * 0.6;
-            ctx.fillStyle = hg;
-            ctx.beginPath(); ctx.arc(hx, hy, c * 0.5, 0, Math.PI * 2); ctx.fill();
-            ctx.restore();
+            if (k < 1) blit(g.spr.head, hx, hy);
+            if (k > 0) { ctx.globalAlpha = k; blit(g.spr.headDead, hx, hy); ctx.globalAlpha = 1; }
             if (!dead && (t % 2600) < 260) {
                 ctx.strokeStyle = '#ff5577'; ctx.lineWidth = Math.max(1.2, c * 0.07); ctx.lineCap = 'round';
                 const tx = hx + d.x * c * 0.5, ty = hy + d.y * c * 0.5, ex = hx + d.x * c * 0.8, ey = hy + d.y * c * 0.8;
@@ -456,19 +526,24 @@ function createSnakeEngine(canvas, emit) {
         for (const p of g.popups) {
             const k = p.t / 800;
             ctx.globalAlpha = 1 - k * k;
-            ctx.font = `900 ${Math.round(c * (p.big ? 1.15 : 0.85))}px ui-monospace, Menlo, monospace`;
+            const pop = k < 0.15 ? 0.7 + (k / 0.15) * 0.45 : k < 0.3 ? 1.15 - ((k - 0.15) / 0.15) * 0.15 : 1;
+            const py = p.y - k * c * 1.6;
+            ctx.font = `900 ${Math.round(c * (p.big ? 1.15 : 0.85) * pop)}px ui-monospace, Menlo, monospace`;
+            ctx.lineWidth = Math.max(2, c * 0.22); ctx.strokeStyle = 'rgba(0,20,10,0.75)';
+            ctx.strokeText(p.text, p.x, py);
             ctx.fillStyle = p.big ? NEON.bonus : NEON.text;
-            ctx.fillText(p.text, p.x, p.y - k * c * 1.6);
+            ctx.fillText(p.text, p.x, py);
         }
         if (g.banner) {
             const bt = g.banner.t;
             ctx.globalAlpha = bt < 200 ? bt / 200 : bt > 1150 ? Math.max(0, 1 - (bt - 1150) / 350) : 1;
             ctx.font = `900 ${Math.round(c * 1.5)}px ui-monospace, Menlo, monospace`;
-            ctx.save();
-            ctx.shadowColor = NEON.wall; ctx.shadowBlur = 14;
+            const by = g.H * 0.4 - Math.min(1, bt / 300) * c * 0.4;
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = 'rgba(44,240,138,0.25)'; ctx.lineWidth = c * 0.7; ctx.strokeText(g.banner.text, g.W / 2, by);
+            ctx.strokeStyle = 'rgba(0,30,15,0.85)'; ctx.lineWidth = c * 0.25; ctx.strokeText(g.banner.text, g.W / 2, by);
             ctx.fillStyle = NEON.text;
-            ctx.fillText(g.banner.text, g.W / 2, g.H * 0.4 - Math.min(1, bt / 300) * c * 0.4);
-            ctx.restore();
+            ctx.fillText(g.banner.text, g.W / 2, by);
         }
         ctx.globalAlpha = 1;
     }
@@ -487,6 +562,10 @@ function createSnakeEngine(canvas, emit) {
                 ctx.globalAlpha = Math.sin(Math.PI * ph);
                 ctx.fillRect(fx + pos[0] * p5, fy + pos[1] * p5, p5 * 0.8, p5 * 0.8);
                 ctx.globalAlpha = 1;
+            }
+            if (!g.demo && g.chainT > 0 && g.chain > 0) {
+                const pips = Math.ceil((g.chainT / g.chainMax) * 5);
+                for (let i = 0; i < pips; i++) ctx.fillRect(fx + i * p5, fy + c + p5 * 0.4, p5 * 0.7, p5 * 0.7);
             }
         }
         if (g.bonus) {
@@ -660,7 +739,7 @@ function createSnakeEngine(canvas, emit) {
         pointerMove(e) {
             if (!swipe || swipe.id !== e.pointerId) return;
             const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
-            if (Math.max(Math.abs(dx), Math.abs(dy)) < 22) return;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return;
             api.turn(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
             swipe.x = e.clientX; swipe.y = e.clientY;
         },
@@ -675,15 +754,111 @@ function createSnakeEngine(canvas, emit) {
     return api;
 }
 
-// ── UI pieces ───────────────────────────────────────────────────
+/// ── UI pieces ───────────────────────────────────────────────────
 const ARROW = { up: ChevronUp, down: ChevronDown, left: ChevronLeft, right: ChevronRight };
 
-function HudTile({ label, value, classic }) {
+// score counts up on the end card (writes text directly, no React re-render per frame)
+function CountUp({ value }) {
+    const ref = useRef(null);
+    useEffect(() => {
+        const el = ref.current;
+        if (!el) return undefined;
+        let raf = 0;
+        const t0 = performance.now();
+        const tick = (t) => {
+            const k = Math.min(1, (t - t0) / 700);
+            el.textContent = Math.round(value * (1 - Math.pow(1 - k, 3))).toLocaleString('en-IN');
+            if (k < 1) raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [value]);
+    return <span ref={ref}>0</span>;
+}
+
+function EndCard({ open, kicker, score, best, newBest, stats, onHome, onAgain, children }) {
     return (
-        <div className={`flex-1 min-w-0 rounded-xl px-2.5 py-1.5 border ${classic ? 'bg-[#0e1a12]/70 border-[#b9d98a]/20' : 'bg-black/40 border-emerald-300/20'}`}>
-            <div className="text-[9px] font-bold uppercase tracking-[0.2em] text-white/45 leading-none">{label}</div>
-            <div className={`font-mono font-black text-[19px] leading-tight tabular-nums ${classic ? 'text-[#cfe9a6]' : 'text-emerald-300'}`}
-                style={{ textShadow: classic ? '0 0 10px rgba(201,220,156,0.35)' : '0 0 12px rgba(44,240,138,0.6)' }}>{value}</div>
+        <AnimatePresence>
+            {open && (
+                <motion.div key="end" className="fixed inset-0 z-[80] grid place-items-center px-6 bg-[#020b07]/75" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div initial={{ scale: 0.8, y: 24 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+                        className="w-full max-w-[320px] rounded-[26px] p-[2px] shadow-2xl" style={{ background: 'linear-gradient(180deg,#8dffc0,#22e07c 45%,#ff3dc8)' }}>
+                        <div className="relative overflow-hidden rounded-[24px] px-5 py-6 text-center" style={{ background: 'linear-gradient(180deg,#0f3a28,#06170f)' }}>
+                            <div className="pointer-events-none absolute -top-20 left-1/2 h-44 w-72 -translate-x-1/2 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(141,255,192,0.22), transparent)' }} />
+                            {newBest ? (
+                                <motion.div initial={{ scale: 0, rotate: -12 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: 'spring', stiffness: 420, damping: 12, delay: 0.25 }}
+                                    className="relative mx-auto inline-flex items-center gap-1.5 rounded-full bg-gradient-to-b from-yellow-200 to-amber-400 px-3 py-1 text-[11px] font-black tracking-[0.2em] text-amber-950 shadow-[0_4px_14px_rgba(251,191,36,0.45)]">
+                                    <Crown size={13} /> NEW BEST
+                                </motion.div>
+                            ) : <div className="relative text-[11px] font-black tracking-[0.35em] text-emerald-200/70">{kicker}</div>}
+                            <div className="relative mt-2 font-display text-6xl font-black tabular-nums leading-none text-white" style={{ textShadow: '0 4px 0 rgba(0,0,0,.35), 0 0 24px rgba(44,240,138,.45)' }}><CountUp value={score} /></div>
+                            <div className="relative mt-3 flex items-center justify-center gap-1.5 text-sm font-bold text-amber-200"><Crown size={16} className="fill-amber-300 text-amber-400" /> Best {best.toLocaleString('en-IN')}</div>
+                            {stats && (
+                                <div className="relative mt-4 grid gap-2" style={{ gridTemplateColumns: `repeat(${stats.length}, minmax(0,1fr))` }}>
+                                    {stats.map(([k, v]) => (
+                                        <div key={k} className="rounded-xl bg-black/30 border border-white/10 py-1.5">
+                                            <div className="text-[10px] font-black tracking-[0.2em] text-white/50">{k}</div>
+                                            <div className="font-mono text-base font-black text-emerald-200">{v}</div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {children}
+                            <div className="relative mt-5 flex gap-2">
+                                <button onClick={onHome} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><HomeIcon size={17} /> Home</button>
+                                <button onClick={onAgain} className="flex-[1.5] min-h-[48px] rounded-2xl font-display text-lg font-black text-[#04200f] bg-gradient-to-b from-[#b6ffd6] to-[#22e07c] shadow-[0_4px_0_#0b7a3e] active:translate-y-[2px] active:shadow-[0_2px_0_#0b7a3e] flex items-center justify-center gap-1.5"><RotateCcw size={18} /> Play again</button>
+                            </div>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>
+    );
+}
+
+function HowTo({ open, onPlay }) {
+    const lines = [
+        ['Swipe anywhere to turn', 'or switch on the arrow pad'],
+        ['Eat gems to grow', 'your own tail ends the run (walls too, if on)'],
+        ['Chain bonus', 'reach the next gem before its gold ring closes: x2 … x5'],
+    ];
+    return (
+        <AnimatePresence>
+            {open && (
+                <motion.div key="howto" className="fixed inset-0 z-[85] grid place-items-center px-6 bg-[#020b07]/75" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div initial={{ scale: 0.85, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                        className="w-full max-w-[320px] rounded-[24px] p-[2px]" style={{ background: 'linear-gradient(160deg,#8dffc0,#1a5c3d 50%,#ff3dc8)' }}>
+                        <div className="rounded-[22px] px-5 py-5" style={{ background: 'linear-gradient(180deg,#0f3a28,#06170f)' }}>
+                            <div className="text-[11px] font-black tracking-[0.35em] text-emerald-300/80 text-center">HOW TO PLAY</div>
+                            <div className="mt-1 font-display text-2xl font-extrabold text-center">Classic Snake</div>
+                            <div className="mt-4 space-y-2.5">
+                                {lines.map(([a, b], i) => (
+                                    <div key={a} className="flex items-start gap-3">
+                                        <span className="shrink-0 w-7 h-7 rounded-full grid place-items-center font-black text-sm text-[#04200f]" style={{ background: i === 2 ? 'linear-gradient(180deg,#ffe58a,#ffd23d)' : 'linear-gradient(180deg,#b6ffd6,#22e07c)' }}>{i + 1}</span>
+                                        <div className="min-w-0">
+                                            <div className="font-bold text-[14px] leading-tight">{a}</div>
+                                            <div className="text-[12px] text-white/60 leading-snug">{b}</div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <button onClick={onPlay} className="mt-5 w-full min-h-[48px] rounded-2xl font-display text-lg font-black text-[#04200f] bg-gradient-to-b from-[#b6ffd6] to-[#22e07c] shadow-[0_4px_0_#0b7a3e] flex items-center justify-center gap-1.5"><Play size={18} fill="currentColor" /> Play</button>
+                        </div>
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>
+    );
+}
+
+function HudTile({ label, value, classic, accent }) {
+    return (
+        <div className={`flex-1 min-w-0 rounded-xl px-2.5 py-1.5 border ${classic ? 'bg-[#0e1a12]/70 border-[#b9d98a]/20' : 'bg-black/40 border-emerald-300/20'}`}
+            style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,.07)' }}>
+            <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-white/50 leading-none">{label}</div>
+            <motion.div key={value} initial={{ scale: 1.25 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+                className={`origin-left font-mono font-black text-[19px] leading-tight tabular-nums ${accent ? 'text-amber-300' : classic ? 'text-[#cfe9a6]' : 'text-emerald-300'}`}
+                style={{ textShadow: accent ? '0 0 12px rgba(255,210,61,0.6)' : classic ? '0 0 10px rgba(201,220,156,0.35)' : '0 0 12px rgba(44,240,138,0.6)' }}>{value}</motion.div>
         </div>
     );
 }
@@ -693,7 +868,7 @@ function Chip({ on, label, onClick, classic }) {
         ? `border-2 border-[#1c2a12] ${on ? 'bg-[#1c2a12] text-[#c9dc9c]' : 'bg-transparent text-[#1c2a12]'}`
         : `border ${on ? 'border-emerald-300/70 bg-emerald-400/20 text-emerald-200' : 'border-white/15 bg-white/5 text-white/60'}`;
     return (
-        <button onClick={onClick} className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold uppercase tracking-wide whitespace-nowrap ${base}`}>{label}</button>
+        <button onClick={onClick} className={`min-h-[32px] px-2.5 py-1 rounded-md text-[11px] font-mono font-bold uppercase tracking-wide whitespace-nowrap ${base}`}>{label}</button>
     );
 }
 
@@ -702,9 +877,10 @@ export default function RetroSnake() {
     const canvasRef = useRef(null);
     const slotRef = useRef(null);
     const engRef = useRef(null);
-    const [ui, setUi] = useState(() => ({ phase: 'start', score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, level: 1, length: 4, wrap: store.get(WRAP_KEY, '1') === '1', newBest: false }));
+    const [ui, setUi] = useState(() => ({ phase: 'start', score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, level: 1, length: 4, wrap: store.get(WRAP_KEY, '1') === '1', newBest: false, chain: 0, bestChain: 0 }));
     const [theme, setTheme] = useState(() => (store.get(THEME_KEY, 'neon') === 'classic' ? 'classic' : 'neon'));
     const [dpad, setDpad] = useState(() => store.get(DPAD_KEY, '0') === '1');
+    const [howto, setHowto] = useState(() => store.get(SEEN_KEY, '0') !== '1');
 
     useEffect(() => {
         const eng = createSnakeEngine(canvasRef.current, setUi);
@@ -734,35 +910,42 @@ export default function RetroSnake() {
     const eng = () => engRef.current;
     const toggleTheme = () => { const t = classic ? 'neon' : 'classic'; setTheme(t); store.set(THEME_KEY, t); };
     const toggleDpad = () => { const v = !dpad; setDpad(v); store.set(DPAD_KEY, v ? '1' : '0'); };
+    const openHelp = () => { eng()?.pause(); setHowto(true); };
+    const playFromHelp = () => {
+        store.set(SEEN_KEY, '1');
+        setHowto(false);
+        const e = eng();
+        if (!e) return;
+        if (ui.phase === 'pause') e.resume(); else if (ui.phase === 'start' || ui.phase === 'over') e.start();
+    };
 
     // ── overlays (inside the screen) ──
     const cardCls = classic
         ? 'bg-[#c9dc9c]/95 text-[#1c2a12] border-2 border-[#1c2a12] rounded-md shadow-[3px_3px_0_rgba(28,42,18,0.25)]'
         : 'bg-[#03130c]/92 text-white border border-emerald-300/30 rounded-2xl shadow-[0_0_30px_rgba(44,240,138,0.25)]';
     const btnMain = classic
-        ? 'w-full py-2 rounded-md bg-[#1c2a12] text-[#c9dc9c] font-mono font-black uppercase tracking-widest text-sm active:translate-y-[1px]'
-        : 'btn-primary w-full !py-2.5 text-sm';
+        ? 'w-full min-h-[44px] py-2 rounded-md bg-[#1c2a12] text-[#c9dc9c] font-mono font-black uppercase tracking-widest text-sm active:translate-y-[1px]'
+        : 'w-full min-h-[46px] rounded-2xl font-display text-base font-black text-[#04200f] bg-gradient-to-b from-[#b6ffd6] to-[#22e07c] shadow-[0_4px_0_#0b7a3e] active:translate-y-[2px] active:shadow-[0_2px_0_#0b7a3e] flex items-center justify-center';
     const btnSub = classic
-        ? 'flex-1 py-1.5 rounded-md border-2 border-[#1c2a12] font-mono font-bold uppercase text-[11px] tracking-wide active:bg-[#1c2a12] active:text-[#c9dc9c] flex items-center justify-center gap-1'
-        : 'flex-1 py-2 rounded-xl bg-white/10 border border-white/15 font-bold text-xs flex items-center justify-center gap-1 active:scale-95';
+        ? 'flex-1 min-h-[44px] py-1.5 rounded-md border-2 border-[#1c2a12] font-mono font-bold uppercase text-[11px] tracking-wide active:bg-[#1c2a12] active:text-[#c9dc9c] flex items-center justify-center gap-1'
+        : 'flex-1 min-h-[44px] py-2 rounded-xl bg-white/10 border border-white/15 font-bold text-xs flex items-center justify-center gap-1 active:scale-95';
     const themeChip = <Chip classic={classic} on={classic} label={classic ? 'Theme: Classic' : 'Theme: Neon'} onClick={toggleTheme} />;
     const dpadChip = <Chip classic={classic} on={dpad} label={dpad ? 'Arrows: On' : 'Arrows: Off'} onClick={toggleDpad} />;
     const wallChip = <Chip classic={classic} on={!ui.wrap} label={ui.wrap ? 'Walls: Off' : 'Walls: On'} onClick={() => eng()?.setWrap(!ui.wrap)} />;
 
     const overlay = (
         <AnimatePresence>
-            {ui.phase !== 'play' && ui.phase !== 'dying' && (
+            {(ui.phase === 'start' || ui.phase === 'pause') && (
                 <motion.div key={ui.phase} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}
                     className={`absolute inset-0 overflow-y-auto no-scrollbar flex p-2 ${classic ? 'bg-[#c9dc9c]/25' : 'bg-black/45'}`}>
-                    <motion.div initial={{ scale: 0.92, y: 8 }} animate={{ scale: 1, y: 0 }} className={`m-auto w-full max-w-[260px] p-3.5 text-center ${cardCls}`}>
+                    <motion.div initial={{ scale: 0.9, y: 10 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 20 }} className={`m-auto w-full max-w-[270px] p-3.5 text-center ${cardCls}`}>
                         {ui.phase === 'start' && (<>
-                            <div className={`font-mono font-black uppercase leading-none text-[28px] tracking-[0.1em] ${classic ? '' : 'text-emerald-300'}`}
+                            <div className={`font-mono font-black uppercase leading-none text-[30px] tracking-[0.1em] ${classic ? '' : 'text-emerald-300'}`}
                                 style={classic ? undefined : { textShadow: '0 0 14px rgba(44,240,138,0.8)' }}>Snake</div>
-                            <div className={`text-[9px] font-mono font-bold uppercase tracking-[0.3em] mt-1 ${classic ? 'opacity-70' : 'text-white/50'}`}>Classic · Offline</div>
-                            <div className={`mt-2 font-mono text-xs font-bold ${classic ? '' : 'text-amber-200/90'}`}>BEST {String(ui.best).padStart(4, '0')}</div>
+                            <div className={`text-[10px] font-mono font-bold uppercase tracking-[0.3em] mt-1 ${classic ? 'opacity-70' : 'text-white/50'}`}>Chain the gems</div>
+                            <div className={`mt-2 font-mono text-xs font-bold flex items-center justify-center gap-1 ${classic ? '' : 'text-amber-200/90'}`}><Crown size={13} /> BEST {String(ui.best).padStart(4, '0')}</div>
                             <button onClick={() => eng()?.start()} className={`mt-3 ${btnMain}`}><Play size={15} className="inline -mt-0.5 mr-1" fill="currentColor" />Play</button>
                             <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">{wallChip}{dpadChip}{themeChip}</div>
-                            <div className={`mt-2 text-[9.5px] font-mono leading-snug ${classic ? 'opacity-75' : 'text-white/45'}`}>Swipe anywhere to turn · eat to grow · grab the bug before it runs off</div>
                         </>)}
                         {ui.phase === 'pause' && (<>
                             <div className={`font-mono font-black text-[22px] uppercase tracking-[0.15em] ${classic ? '' : 'text-emerald-300'}`}>Paused</div>
@@ -773,20 +956,6 @@ export default function RetroSnake() {
                                 <button onClick={() => navigate('/')} className={btnSub}><HomeIcon size={13} />Home</button>
                             </div>
                             <div className="mt-2 flex flex-wrap justify-center gap-1.5">{dpadChip}{themeChip}</div>
-                        </>)}
-                        {ui.phase === 'over' && (<>
-                            <div className={`font-mono font-black text-[22px] uppercase tracking-[0.12em] ${classic ? '' : 'text-rose-300'}`}
-                                style={classic ? undefined : { textShadow: '0 0 14px rgba(255,77,109,0.6)' }}>Game over</div>
-                            <div className={`font-mono font-black text-[36px] leading-none mt-1 tabular-nums ${classic ? '' : 'text-white'}`}>{ui.score}</div>
-                            <div className={`mt-1 font-mono text-[11px] font-bold ${ui.newBest ? (classic ? 'underline' : 'text-amber-300') : (classic ? 'opacity-75' : 'text-white/55')}`}>
-                                {ui.newBest ? '★ NEW BEST ★' : `BEST ${ui.best}`}
-                            </div>
-                            <div className={`font-mono text-[10px] mt-0.5 ${classic ? 'opacity-70' : 'text-white/45'}`}>LENGTH {ui.length} · LEVEL {ui.level}</div>
-                            <button onClick={() => eng()?.start()} className={`mt-2.5 ${btnMain}`}><RotateCcw size={14} className="inline -mt-0.5 mr-1" />Play again</button>
-                            <div className="mt-2 flex gap-1.5">
-                                <button onClick={() => navigate('/')} className={btnSub}><HomeIcon size={13} />Home</button>
-                            </div>
-                            <div className="mt-2 flex flex-wrap justify-center gap-1.5">{wallChip}{themeChip}</div>
                         </>)}
                     </motion.div>
                 </motion.div>
@@ -804,15 +973,25 @@ export default function RetroSnake() {
                 @keyframes rs-led { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
                 .rs-led { animation: rs-led 2.4s ease-in-out infinite; }
                 .rs-dpad { background: linear-gradient(180deg, rgba(44,240,138,0.16), rgba(44,240,138,0.05)); box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 0 14px rgba(44,240,138,.18); }
+                .rs-orb { position: absolute; border-radius: 9999px; will-change: transform; pointer-events: none; }
+                @keyframes rs-drift1 { from { transform: translate3d(-6vw, -3vh, 0) scale(1); } to { transform: translate3d(8vw, 6vh, 0) scale(1.12); } }
+                @keyframes rs-drift2 { from { transform: translate3d(5vw, 4vh, 0) scale(1.1); } to { transform: translate3d(-7vw, -5vh, 0) scale(0.95); } }
+                .rs-orb1 { width: 90vmax; height: 90vmax; left: -45vmax; top: -40vmax; animation: rs-drift1 16s ease-in-out infinite alternate; }
+                .rs-orb2 { width: 80vmax; height: 80vmax; right: -45vmax; bottom: -40vmax; animation: rs-drift2 19s ease-in-out infinite alternate; }
+                @keyframes rs-chain { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+                .rs-chain { animation: rs-chain .9s ease-in-out infinite; }
             `}</style>
+            <div className="rs-orb rs-orb1" style={{ background: classic ? 'radial-gradient(closest-side, rgba(201,220,156,0.10), transparent)' : 'radial-gradient(closest-side, rgba(44,240,138,0.16), transparent)' }} />
+            <div className="rs-orb rs-orb2" style={{ background: classic ? 'radial-gradient(closest-side, rgba(164,191,118,0.08), transparent)' : 'radial-gradient(closest-side, rgba(255,61,200,0.10), transparent)' }} />
 
             {/* header */}
-            <header className="shrink-0 flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
+            <header className="relative shrink-0 flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
                 <button onClick={() => navigate('/')} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Back"><ArrowLeft size={20} /></button>
                 <div className="flex-1 min-w-0">
                     <div className="font-display font-extrabold text-lg leading-tight truncate">Classic Snake</div>
                     <div className="text-[10px] font-mono uppercase tracking-[0.25em] text-emerald-300/70">Retro · Offline</div>
                 </div>
+                <button onClick={openHelp} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={20} /></button>
                 <button onClick={() => eng()?.togglePause()} disabled={!playing && ui.phase !== 'pause'}
                     className="p-2.5 rounded-xl bg-white/10 border border-white/15 disabled:opacity-30" aria-label={ui.phase === 'pause' ? 'Resume' : 'Pause'}>
                     {ui.phase === 'pause' ? <Play size={20} /> : <Pause size={20} />}
@@ -820,14 +999,17 @@ export default function RetroSnake() {
             </header>
 
             {/* HUD */}
-            <div className="shrink-0 flex gap-2 px-3 pb-2">
+            <div className="relative shrink-0 flex gap-1.5 px-3 pb-2">
                 <HudTile classic={classic} label="Score" value={ui.score} />
                 <HudTile classic={classic} label="Best" value={ui.best} />
                 <HudTile classic={classic} label="Level" value={ui.level} />
+                <div className={ui.chain > 1 ? 'flex-1 min-w-0 flex rs-chain' : 'flex-1 min-w-0 flex'}>
+                    <HudTile classic={classic} label="Chain" value={ui.chain > 1 ? `x${ui.chain}` : 'x1'} accent={ui.chain > 1} />
+                </div>
             </div>
 
             {/* play area */}
-            <div className="flex-1 min-h-0 w-full flex flex-col items-center gap-2 px-3 pb-[max(env(safe-area-inset-bottom),10px)]">
+            <div className="relative flex-1 min-h-0 w-full flex flex-col items-center gap-2 px-3 pb-[max(env(safe-area-inset-bottom),10px)]">
                 <div className="flex-1 min-h-0 w-full max-w-[440px] rounded-[26px] p-[3px]"
                     style={{
                         background: classic ? 'linear-gradient(160deg,#c9dc9c 0%,#4a5f33 30%,#1b2414 70%,#a4bf76 100%)' : 'linear-gradient(160deg,#3ff59a 0%,#1a5c3d 30%,#0b1f17 70%,#2cf08a 100%)',
@@ -837,9 +1019,9 @@ export default function RetroSnake() {
                         <div className="shrink-0 h-[18px] flex items-center justify-between px-1 mb-[6px]">
                             <div className="flex items-center gap-1.5">
                                 <span className={`rs-led w-2 h-2 rounded-full ${classic ? 'bg-lime-300 shadow-[0_0_8px_#bef264]' : 'bg-emerald-400 shadow-[0_0_8px_#34d399]'}`} />
-                                <span className="text-[9px] font-mono font-bold tracking-[0.3em] text-white/40">SV·RETRO</span>
+                                <span className="text-[10px] font-mono font-bold tracking-[0.3em] text-white/40">SV·RETRO</span>
                             </div>
-                            <div className="flex gap-[3px]">{[0, 1, 2, 3].map(i => <span key={i} className="w-[14px] h-[3px] rounded-full bg-white/10" />)}</div>
+                            <div className="flex gap-[3px]">{[0, 1, 2, 3, 4].map(i => <span key={i} className="w-[12px] h-[3px] rounded-full transition-colors duration-300" style={{ background: i < ui.chain ? '#ffd23d' : 'rgba(255,255,255,0.1)', boxShadow: i < ui.chain ? '0 0 6px #ffd23d' : 'none' }} />)}</div>
                         </div>
                         <div className="flex-1 min-h-0 rounded-[14px] bg-black p-1" style={{ boxShadow: 'inset 0 0 18px rgba(0,0,0,.9), inset 0 0 0 1px rgba(255,255,255,.06)' }}>
                             <div ref={slotRef} className="relative h-full w-full">
@@ -874,9 +1056,16 @@ export default function RetroSnake() {
                         })}
                     </div>
                 ) : (
-                    <div className="shrink-0 text-center text-[11px] font-mono text-emerald-200/55">Swipe anywhere to turn</div>
+                    <div className="shrink-0 text-center text-[11px] font-mono text-emerald-200/55">Swipe anywhere to turn · chain gems for x5</div>
                 )}
             </div>
+
+            <EndCard open={ui.phase === 'over' && !howto} kicker="GAME OVER" score={ui.score} best={ui.best} newBest={ui.newBest}
+                stats={[['LENGTH', ui.length], ['LEVEL', ui.level], ['CHAIN', `x${Math.max(1, ui.bestChain)}`]]}
+                onHome={() => navigate('/')} onAgain={() => eng()?.start()}>
+                <div className="relative mt-3 flex flex-wrap justify-center gap-1.5"><Chip on={!ui.wrap} label={ui.wrap ? 'Walls: Off' : 'Walls: On'} onClick={() => eng()?.setWrap(!ui.wrap)} /><Chip on={classic} label={classic ? 'Theme: Classic' : 'Theme: Neon'} onClick={toggleTheme} /></div>
+            </EndCard>
+            <HowTo open={howto} onPlay={playFromHelp} />
         </div>
     );
 }
