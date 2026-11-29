@@ -34,7 +34,7 @@ const MU_TABLE = (() => {
     return t;
 })();
 
-export function useVoiceRelay(socket, roomCode, myId, onError) {
+export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoice') {
     const [micOn, setMicOn] = useState(false);
     const [error, setError] = useState(null);
     const [talking, setTalking] = useState({}); // userId -> true while we hear them (incl. me)
@@ -73,12 +73,12 @@ export function useVoiceRelay(socket, roomCode, myId, onError) {
             play.current.next[userId] = at + buf.duration;
             heard.current[userId] = performance.now();
         };
-        socket.on('rummyVoice', onVoice);
+        socket.on(event, onVoice);
         // browsers only allow audio after a tap: unlock on the first touch anywhere
         const unlock = () => outCtx();
         window.addEventListener('pointerdown', unlock, { once: true });
-        return () => { socket.off('rummyVoice', onVoice); window.removeEventListener('pointerdown', unlock); };
-    }, [socket, myId]);
+        return () => { socket.off(event, onVoice); window.removeEventListener('pointerdown', unlock); };
+    }, [socket, myId, event]);
 
     // talking indicators (cheap: 4 checks a second, state only changes when someone starts/stops)
     useEffect(() => {
@@ -145,7 +145,7 @@ export function useVoiceRelay(socket, roomCode, myId, onError) {
                 if (now - lastLoud > HANGOVER_MS) continue; // silence: send nothing
                 const bytes = new Uint8Array(frame.length);
                 for (let i = 0; i < frame.length; i++) bytes[i] = muEncode(frame[i]);
-                socket.emit('rummyVoice', { roomCode, userId: myId, seq: seq.current++, data: bytes.buffer });
+                socket.emit(event, { roomCode, userId: myId, seq: seq.current++, data: bytes.buffer });
                 heard.current[myId] = now;
             }
             pending = merged.slice(off);
@@ -156,7 +156,7 @@ export function useVoiceRelay(socket, roomCode, myId, onError) {
         src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
         cap.current = { ctx, src, proc, stream };
         return true;
-    }, [socket, roomCode, myId, onError]);
+    }, [socket, roomCode, myId, onError, event]);
 
     const toggleMic = useCallback(async () => {
         if (cap.current) { stopMic(); setMicOn(false); return; }

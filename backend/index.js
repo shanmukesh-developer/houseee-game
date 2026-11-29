@@ -2083,6 +2083,23 @@ io.on('connection', (socket) => {
     if (steer !== undefined) pState.steer = steer;
   });
 
+  // --- GROUP VOICE (server relay) ---
+  // Works between any two networks (no peer-to-peer link needed): ~100 ms μ-law frames from a
+  // player in the room are fanned out to everyone else in that room. Only real members of the
+  // room may talk; frames are size-capped and rate-limited; volatile = late audio is dropped.
+  let roomVoiceWindow = 0, roomVoiceCount = 0;
+  socket.on('roomVoice', ({ roomCode, userId, data }) => {
+    const room = DB.rooms[roomCode];
+    const u = DB.users[userId];
+    if (!room || !u || u.socketId !== socket.id || !socket.rooms.has(roomCode)) return;
+    if (!(room.players || []).some((p) => p.id === userId)) return;
+    if (!data || !(data.byteLength > 0) || data.byteLength > 4000) return;
+    const now = Date.now();
+    if (now - roomVoiceWindow > 1000) { roomVoiceWindow = now; roomVoiceCount = 0; }
+    if (++roomVoiceCount > 20) return;
+    socket.to(roomCode).volatile.emit('roomVoice', { userId, data });
+  });
+
   // --- WEBRTC & EMOJI SIGNALING ---
 
   socket.on('webrtcOffer', ({ offer, targetId, callerId }) => {
