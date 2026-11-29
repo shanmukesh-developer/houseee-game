@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Home as HomeIcon, LayoutGrid, RotateCcw, Crown, Sparkles, Smartphone, Star } from 'lucide-react';
 import { PlayingCard, CardBack } from './Cards';
@@ -56,22 +56,45 @@ export function LandscapeStage({ children }) {
 // tiny static felt-fibre texture (rasterised once by the browser, then tiled)
 const FELT_NOISE = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0"/></filter><rect width="180" height="180" filter="url(#n)" opacity="0.5"/></svg>')}")`;
 
+// Premium casino table: dark lounge → padded leather rim with gold inlay → lit felt.
+// Everything is static gradients/box-shadows (painted once, composited after) — zero per-frame cost.
+const ROOM_PATTERN = 'repeating-linear-gradient(45deg, rgba(255,255,255,0.018) 0 2px, transparent 2px 14px), repeating-linear-gradient(-45deg, rgba(255,255,255,0.018) 0 2px, transparent 2px 14px)';
 export function TableFelt() {
     return (
         <div className="absolute inset-0 pointer-events-none">
-            <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 75% 70% at 50% 42%, #38a96c 0%, #227f4c 36%, #135a34 66%, #0a3920 88%, #062514 100%)' }} />
-            <div className="absolute inset-0 opacity-[0.10] mix-blend-overlay" style={{ backgroundImage: FELT_NOISE }} />
-            <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 55% 38% at 50% 0%, rgba(255,255,230,0.14), transparent 70%)' }} />
-            {/* centre emblem */}
-            <svg className="absolute left-1/2 top-[44%] -translate-x-1/2 -translate-y-1/2 opacity-[0.07]" width="230" height="150" viewBox="0 0 230 150">
-                <ellipse cx="115" cy="75" rx="110" ry="70" fill="none" stroke="#fff" strokeWidth="2" />
-                <ellipse cx="115" cy="75" rx="100" ry="61" fill="none" stroke="#fff" strokeWidth="1" strokeDasharray="3 5" />
-                <text x="115" y="70" textAnchor="middle" fontSize="34" fontWeight="900" fill="#fff" fontFamily="Outfit, sans-serif" letterSpacing="4">SV</text>
-                <text x="115" y="98" textAnchor="middle" fontSize="13" fontWeight="800" fill="#fff" fontFamily="Outfit, sans-serif" letterSpacing="7">RUMMY CLUB</text>
-            </svg>
-            {/* wooden rail + gold pinstripe */}
-            <div className="absolute inset-0" style={{ borderStyle: 'solid', borderWidth: 7, borderImage: 'linear-gradient(160deg,#9a6534,#5c3417 35%,#3a1e0b 70%,#6d4220) 1' }} />
-            <div className="absolute inset-[7px]" style={{ boxShadow: 'inset 0 0 0 1px rgba(243,217,164,0.45), inset 0 2px 0 1px rgba(0,0,0,0.35), inset 0 0 60px 6px rgba(0,0,0,0.5)' }} />
+            {/* lounge around the table */}
+            <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 80% 90% at 50% 45%, #10241a 0%, #07130d 55%, #020604 100%)' }} />
+            <div className="absolute inset-0" style={{ backgroundImage: ROOM_PATTERN }} />
+            {/* table: padded leather rim */}
+            <div className="absolute" style={{
+                left: 6, right: 6, top: 4, bottom: 4, borderRadius: '42% / 50%',
+                background: 'linear-gradient(180deg, #6b3d1c 0%, #4a260f 22%, #2c1607 60%, #1a0c03 100%)',
+                boxShadow: '0 18px 40px rgba(0,0,0,0.75), inset 0 2px 0 rgba(255,214,160,0.35), inset 0 -3px 6px rgba(0,0,0,0.6)',
+            }}>
+                {/* stitched seam on the leather */}
+                <div className="absolute" style={{ inset: 6, borderRadius: '42% / 50%', border: '1.5px dashed rgba(255,214,160,0.22)' }} />
+                {/* gold inlay + felt */}
+                <div className="absolute overflow-hidden" style={{
+                    inset: 15, borderRadius: '41% / 50%',
+                    background: 'radial-gradient(ellipse 70% 75% at 50% 40%, #3dbb78 0%, #28935a 30%, #176a3d 58%, #0d4527 82%, #082d19 100%)',
+                    boxShadow: '0 0 0 2px #c9a24e, 0 0 0 3.5px rgba(80,50,10,0.9), inset 0 0 0 1px rgba(255,240,200,0.35), inset 0 10px 28px rgba(0,0,0,0.45), inset 0 0 70px 10px rgba(0,0,0,0.42)',
+                }}>
+                    <div className="absolute inset-0 opacity-[0.12] mix-blend-overlay" style={{ backgroundImage: FELT_NOISE }} />
+                    {/* warm overhead light pool */}
+                    <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 48% 42% at 50% 38%, rgba(255,250,220,0.16), transparent 72%)' }} />
+                    {/* faint betting-line oval */}
+                    <div className="absolute" style={{ left: '14%', right: '14%', top: '16%', bottom: '24%', borderRadius: '50%', border: '1.5px solid rgba(255,255,255,0.07)' }} />
+                    {/* centre emblem */}
+                    <svg className="absolute left-1/2 top-[44%] -translate-x-1/2 -translate-y-1/2 opacity-[0.09]" width="230" height="150" viewBox="0 0 230 150">
+                        <ellipse cx="115" cy="75" rx="110" ry="70" fill="none" stroke="#fff" strokeWidth="2" />
+                        <ellipse cx="115" cy="75" rx="100" ry="61" fill="none" stroke="#fff" strokeWidth="1" strokeDasharray="3 5" />
+                        <text x="115" y="70" textAnchor="middle" fontSize="34" fontWeight="900" fill="#fff" fontFamily="Outfit, sans-serif" letterSpacing="4">SV</text>
+                        <text x="115" y="98" textAnchor="middle" fontSize="13" fontWeight="800" fill="#fff" fontFamily="Outfit, sans-serif" letterSpacing="7">RUMMY CLUB</text>
+                    </svg>
+                </div>
+                {/* glossy highlight along the top of the rim */}
+                <div className="absolute" style={{ left: '12%', right: '12%', top: 2, height: 6, borderRadius: 99, background: 'linear-gradient(90deg, transparent, rgba(255,226,180,0.35), transparent)' }} />
+            </div>
         </div>
     );
 }
@@ -98,9 +121,10 @@ const STAGE_CSS = `
 
 // ── flights: cards toss along a soft arc (transform only) ───────
 export function FlightLayer({ flights, wr }) {
+    const list = useSyncExternalStore(flights.subscribe, flights.get);
     return (
         <div className="absolute inset-0 pointer-events-none z-40">
-            {flights.map((f) => {
+            {list.map((f) => {
                 const x0 = f.from.x - f.w / 2, y0 = f.from.y - f.w * 0.7;
                 const x1 = f.to.x - f.w / 2, y1 = f.to.y - f.w * 0.7;
                 const arc = Math.min(46, Math.hypot(x1 - x0, y1 - y0) * 0.16);
@@ -128,9 +152,10 @@ export function FlightLayer({ flights, wr }) {
 
 // ── particles + floating text ───────────────────────────────────
 export function FxLayer({ fx }) {
+    const list = useSyncExternalStore(fx.subscribe, fx.get);
     return (
         <div className="absolute inset-0 pointer-events-none z-[45]">
-            {fx.map((f) => (f.type === 'burst' ? (
+            {list.map((f) => (f.type === 'burst' ? (
                 <div key={f.id} className="absolute" style={{ left: f.x, top: f.y }}>
                     {f.parts.map((p, i) => (
                         <span key={i} className="absolute left-0 top-0" style={{
@@ -224,7 +249,7 @@ const HandCard = React.memo(function HandCard({ id, c, wr, cw, x, y, z, hide, se
                 borderRadius: cw * 0.1,
                 boxShadow: sel ? '0 0 0 2.5px #facc15, 0 12px 18px rgba(0,0,0,0.5)'
                     : glow ? '0 0 0 2px rgba(125,211,252,0.95), 0 4px 10px rgba(0,0,0,0.4)'
-                        : '-2px 3px 7px rgba(0,0,0,0.38)',
+                        : '-5px 3px 9px rgba(0,0,0,0.42), -1px 0 0 rgba(0,0,0,0.08)',
             }}>
                 <PlayingCard card={c} wr={wr} w={cw} bounty={bounty} />
                 {strip && <div className="absolute left-[3%] right-[3%] bottom-[2px] h-[5px] rounded-b-[6px]" style={{ background: strip }} />}

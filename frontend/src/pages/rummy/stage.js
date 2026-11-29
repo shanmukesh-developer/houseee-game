@@ -61,8 +61,22 @@ export function useElSize(el) {
 }
 
 // ── flights (cards flying between spots, in stage coordinates) ──
+// Flights live in their own tiny store: adding/removing a flying card re-renders ONLY the
+// flight layer, not the whole table (dealing 39 cards used to re-render the table ~80 times).
+function createFlightStore() {
+    let list = [];
+    const subs = new Set();
+    const emit = () => subs.forEach((f) => f());
+    return {
+        get: () => list,
+        subscribe: (f) => { subs.add(f); return () => subs.delete(f); },
+        add: (x) => { list = [...list, x]; emit(); },
+        remove: (id) => { list = list.filter((x) => x.id !== id); emit(); },
+        clear: () => { list = []; emit(); },
+    };
+}
 export function useFlights() {
-    const [flights, setFlights] = useState([]);
+    const [store] = useState(createFlightStore);
     const fid = useRef(0);
     const fly = useCallback((from, to, card, faceUp, dur = 0.36, w = 46) => new Promise((res) => {
         if (!from || !to) { res(); return; }
@@ -71,26 +85,26 @@ export function useFlights() {
         const finish = () => {
             if (done) return;
             done = true;
-            setFlights((f) => f.filter((x) => x.id !== id));
+            store.remove(id);
             res();
         };
-        setFlights((f) => [...f, { id, from, to, card, faceUp, dur, w, finish, spin: (Math.random() - 0.5) * 24 }]);
+        store.add({ id, from, to, card, faceUp, dur, w, finish, spin: (Math.random() - 0.5) * 24 });
         setTimeout(finish, dur * 1000 + 300);
-    }), []);
-    const clear = useCallback(() => setFlights([]), []);
-    return { flights, fly, clearFlights: clear };
+    }), [store]);
+    return { flights: store, fly, clearFlights: store.clear };
 }
 
 // ── particles + floating text (CSS keyframes only, transform/opacity) ──
 const GOLD = ['#fde68a', '#facc15', '#f59e0b', '#fff7d6'];
 export function useFx() {
-    const [fx, setFx] = useState([]);
+    // same idea as flights: effects have their own store so a sparkle never re-renders the table
+    const [fx] = useState(createFlightStore);
     const idr = useRef(0);
     const add = useCallback((item, ms) => {
         const id = ++idr.current;
-        setFx((a) => [...a, { ...item, id }]);
-        setTimeout(() => setFx((a) => a.filter((x) => x.id !== id)), ms);
-    }, []);
+        fx.add({ ...item, id });
+        setTimeout(() => fx.remove(id), ms);
+    }, [fx]);
     const burst = useCallback((pt, { n = 14, colors = GOLD, spread = 64 } = {}) => {
         if (!pt) return;
         const parts = Array.from({ length: n }, (_, i) => {
@@ -104,7 +118,7 @@ export function useFx() {
         if (!pt) return;
         add({ type: 'pop', x: pt.x, y: pt.y, text, color, big }, 1300);
     }, [add]);
-    const clearFx = useCallback(() => setFx([]), []);
+    const clearFx = fx.clear;
     return { fx, burst, pop, clearFx };
 }
 

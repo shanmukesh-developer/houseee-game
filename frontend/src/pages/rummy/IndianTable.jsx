@@ -7,6 +7,7 @@ import {
     buildDeck, shuffle, isJoker, classify, checkDeclaration, groupsDeadwood, orderGroup, sortGroups,
     deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel, meldedIds, smartSortGroups, SUITS,
 } from './engine';
+import { thinkDraw, thinkAfterDraw } from './botThink';
 import { PlayingCard, CardBack } from './Cards';
 import { adaptiveSkill } from '../../utils/difficulty';
 import {
@@ -291,9 +292,12 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const p = g.players[pi];
         g.busy = true;
         rerender();
-        await sleep((850 + Math.random() * 700) * speed());
+        // the bot 'thinks' on a background thread while its pause plays out — no freeze
+        const [choice] = await Promise.all([
+            thinkDraw(p.hand, g.wr, g.open[g.open.length - 1], p.turns, p.skill),
+            sleep((850 + Math.random() * 700) * speed()),
+        ]);
         if (stale(rid)) return;
-        const choice = botDrawChoice(p.hand, g.wr, g.open[g.open.length - 1], p.turns, p.skill);
         if (choice === 'drop') {
             applyDrop(g, pi);
             showBanner(`${p.name} dropped`, 'plain');
@@ -314,9 +318,11 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (stale(rid)) return;
         g.hidden.delete(card.id);
         rerender();
-        await sleep((500 + Math.random() * 500) * speed());
+        const [act] = await Promise.all([
+            thinkAfterDraw(p.hand, g.wr, g.drawnOpenId, p.skill),
+            sleep((500 + Math.random() * 500) * speed()),
+        ]);
         if (stale(rid)) return;
-        const act = botAfterDraw(p.hand, g.wr, g.drawnOpenId, p.skill);
         if (act.declare) { finishDeclare(rid, pi, act.declare.finishId, act.declare.groups); return; }
         const from2 = center(oppRefs.current[pi]);
         const dc = applyDiscard(g, pi, act.discard);
