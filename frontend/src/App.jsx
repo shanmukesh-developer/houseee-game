@@ -26,6 +26,13 @@ import BlockDrop from './pages/BlockDrop';
 import DropBall from './pages/DropBall';
 import LaneRacer from './pages/LaneRacer';
 import SpaceRaid from './pages/SpaceRaid';
+import GlowMaze from './pages/GlowMaze';
+import PinballBlitz from './pages/PinballBlitz';
+import SkyHopper from './pages/SkyHopper';
+import PixelRun from './pages/PixelRun';
+import MineSweep from './pages/MineSweep';
+import Sudoku from './pages/Sudoku';
+import MemoryFlip from './pages/MemoryFlip';
 import TerritoryWar from './pages/TerritoryWar';
 import AgarGame from './pages/AgarGame';
 import BattleRoyale from './pages/BattleRoyale';
@@ -125,7 +132,7 @@ function App() {
         jaldi5: 'Early 5', fourCorners: 'Four Corners', rowTop: 'Top Line', rowMid: 'Middle Line', rowBot: 'Bottom Line', fullHouse: 'Full House'
       };
 
-      const prizeText = prize > 0 ? ` and received ₹${prize}` : '';
+      const prizeText = prize > 0 ? ` and received ${Math.round(prize).toLocaleString('en-IN')} coins` : '';
       const displayClaim = labels[claimType] || claimType; // Fallback to raw claimType
       const gamePrefix = labels[claimType] ? 'TAMBOLA' : 'WINNER';
 
@@ -201,6 +208,13 @@ function App() {
             <Route path="/dropball" element={<DropBall />} />
             <Route path="/laneracer" element={<LaneRacer />} />
             <Route path="/spaceraid" element={<SpaceRaid />} />
+            <Route path="/glowmaze" element={<GlowMaze />} />
+            <Route path="/pinball" element={<PinballBlitz />} />
+            <Route path="/skyhopper" element={<SkyHopper />} />
+            <Route path="/pixelrun" element={<PixelRun />} />
+            <Route path="/minesweep" element={<MineSweep />} />
+            <Route path="/sudoku" element={<Sudoku />} />
+            <Route path="/memoryflip" element={<MemoryFlip />} />
             <Route path="/territorywar" element={<TerritoryWar />} />
             <Route path="/agargame" element={<AgarGame />} />
             <Route path="/battleroyale" element={<BattleRoyale />} />
