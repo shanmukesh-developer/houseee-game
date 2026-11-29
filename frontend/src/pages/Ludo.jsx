@@ -594,7 +594,12 @@ export default function Ludo() {
         setEndCard(null);
         myStats.current = { captures: 0, sixes: 0, home: 0 };
         setPoints({});
-        if (cpu) { const g = freshLocal(); localRef.current = g; setLocal(g); }
+        if (cpu) {
+            const g = freshLocal();
+            const lastWinner = gsRef.current.winner;
+            if (pass && lastWinner) { const nxt = g.players.find(p => p.id !== lastWinner); if (nxt) g.turn = nxt.id; }   // loser opens the rematch
+            localRef.current = g; setLocal(g);
+        }
         else socket.emit('restartGame', { roomCode, userId: user.id });
     };
     const leaveRoom = () => {
@@ -732,7 +737,7 @@ export default function Ludo() {
         const mySteps = mine.reduce((s, x) => s + stepsLeft(myColor, x), 0);
         const r = endCard.rec;
         let goal;
-        if (pass) goal = 'Rematch — the loser rolls first next time? Pass the phone!';
+        if (pass) goal = 'Rematch — the loser rolls first. Pass the phone!';
         else if (endCard.won) goal = r && r.streak >= r.bestStreak ? `New best streak: ${r.streak}! Make it ${r.streak + 1} in a row?` : `Win ${Math.max(1, (r?.bestStreak || 0) - (r?.streak || 0) + 1)} more in a row to beat your best streak`;
         else goal = myHome > 0 ? `You had ${myHome}/4 home — only ${mySteps} steps from the crown!` : `Only ${mySteps} steps from the crown — get your sixes next time!`;
         return (
