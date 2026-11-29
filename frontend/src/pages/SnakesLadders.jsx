@@ -5,11 +5,23 @@ import { ArrowLeft, Copy, Check, Trophy, RotateCcw, CircleHelp, House, Crown, Sh
 import { motion, AnimatePresence } from 'framer-motion';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
-import VFXOverlay from '../components/VFXOverlay';
 import Dice3D from '../components/Dice3D';
 import PortraitAvatar from '../components/Avatar';
-import { playSound } from '../utils/audio';
+import { playSound, shake } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
+import { comboSound, burst, popText, nearMiss } from '../utils/rush';
+
+// bot personality lines (picked at random per event)
+const BOT_LINES = {
+    ladder: ['Wheee! 🪜', 'Up I go!', 'Ladder king 👑', 'See ya up there!'],
+    snake: ['Nooo! 🐍', 'Not again…', 'Who put that there?!', 'Ssssad 😩'],
+    six: ['SIX! 🔥', 'Again, again!', 'Lucky me 😎'],
+    bonk: ['Bonk! 😎', 'Back to start!', 'Oops, sorry not sorry'],
+    bonked: ['Hey!! 😤', 'Revenge is coming…', 'Rude!'],
+    lead: ['Catch me! 😎', 'In front now!', 'Bye bye 👋'],
+    win: ['GG! 🏆', 'Too easy 😎'],
+};
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 // ── board geometry (viewBox 0..100) ─────────────────────────────
 const cellXY = (n) => {
@@ -360,7 +372,11 @@ export default function SnakesLadders() {
     const [rolls, setRolls] = useState({});
     const [best, setBest] = useState(() => readNum(BEST_KEY));
     const [endInfo, setEndInfo] = useState(() => (gs.winner ? { seq: gs.rollSeq || 0, newBest: false } : null));
-    const [vfx, setVfx] = useState({ type: null, n: 0 });
+    const [bubble, setBubble] = useState(null); // bot chat bubble { id, text, k }
+    const boardRef = useRef(null);
+    const diceRef = useRef(null);
+    const sixRef = useRef({});
+    const ladderRef = useRef({});
     const [charmView, setCharmView] = useState(() => gs.charms || []); // charms update once the token arrives
     const [copied, setCopied] = useState(false);
     const [boardPx, setBoardPx] = useState(320);
@@ -372,6 +388,7 @@ export default function SnakesLadders() {
     const rollLock = useRef(0);
 
     const colorOf = (id) => PLAYER_COLORS[Math.max(0, players.findIndex(p => p.id === id)) % PLAYER_COLORS.length];
+    const selfId = cpu ? me.id : user?.id;
 
     useEffect(() => {
         const list = timers.current;
@@ -395,6 +412,30 @@ export default function SnakesLadders() {
             const h = (gs.history || []).find(x => x.seq === seq);
             if (!h) { later(() => setShown({ ...(gs.positions || {}) }), 0); return; }
             animating.current = true;
+            const uid = h.userId;
+            const mine = pass || uid === selfId;
+            const rollerP = (gs.players || []).find(p => p.id === uid);
+            const isBot = !!rollerP?.bot;
+            const say = (id, lines, chance = 1) => {
+                const p = (gs.players || []).find(q => q.id === id);
+                if (!p?.bot || Math.random() > chance) return;
+                const k = Date.now() + Math.random();
+                setBubble({ id, text: pick(lines), k });
+                later(() => setBubble(b => (b && b.k === k ? null : b)), 1800);
+            };
+            const at = (cell) => {
+                const r = boardRef.current?.getBoundingClientRect();
+                if (!r) return { x: window.innerWidth / 2, y: window.innerHeight * 0.35 };
+                const c = cellXY(cell);
+                return { x: r.left + (c.x / 100) * r.width, y: r.top + (c.y / 100) * r.height };
+            };
+            const diceAt = () => {
+                const r = diceRef.current?.getBoundingClientRect();
+                return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight * 0.8 };
+            };
+            const from = h.from || 0;
+            // anticipation: the dice tumbles longer in the final stretch
+            const rollMs = from >= 88 ? 1150 : 620;
             later(() => setRolling(true), 0);
             playSound('dice');
             later(() => {
@@ -402,6 +443,22 @@ export default function SnakesLadders() {
                 setFace(h.dice);
                 rollsRef.current = { ...rollsRef.current, [h.userId]: (rollsRef.current[h.userId] || 0) + 1 };
                 setRolls(rollsRef.current);
+                // sixes escalate: SIX → DOUBLE SIX → TRIPLE SIX
+                const six = h.dice === 6 ? (sixRef.current[uid] || 0) + 1 : 0;
+                sixRef.current = { ...sixRef.current, [uid]: six };
+                if (six) {
+                    const d = diceAt();
+                    comboSound(1 + six * 2);
+                    burst(d.x, d.y, { count: 12 + six * 8, spread: 80 + six * 25, colors: ['#fde047', '#fb923c', '#fff', '#facc15'] });
+                    if (mine || six >= 2) popText(six >= 3 ? 'TRIPLE SIX!' : six === 2 ? 'DOUBLE SIX!' : 'SIX!', { x: d.x, y: d.y - 80, size: 34 + six * 6, tone: 'gold' });
+                    if (six >= 3) shake('soft');
+                    say(uid, BOT_LINES.six, 0.5);
+                }
+                // overshoot near 100: tell the player what they need
+                if (h.landed === from && from > 0 && h.type === 'roll' && mine) {
+                    const c = at(from);
+                    popText(`Need exactly ${100 - from}!`, { x: window.innerWidth / 2, y: c.y - 30, size: 26, tone: 'cyan', duration: 1.2 });
+                }
                 const steps = [];
                 for (let p = (h.from || 0) + 1; p <= (h.landed || h.from); p++) steps.push(p);
                 steps.forEach((p, i) => later(() => {
@@ -412,29 +469,86 @@ export default function SnakesLadders() {
                 if (h.type === 'ladder' || h.type === 'snake') {
                     const pts = slidePath(h.type, h.landed, h.newPos, gs.snakes || {});
                     const dur = h.type === 'snake' ? 1.05 : 0.8;
+                    const gain = Math.abs(h.newPos - h.landed);
+                    const climbs = h.type === 'ladder' ? (ladderRef.current[uid] || 0) + 1 : 0;
+                    ladderRef.current = { ...ladderRef.current, [uid]: climbs };
                     later(() => {
                         playSound(h.type);
-                        pop(h.landed, h.type === 'ladder' ? `Ladder! +${h.newPos - h.landed}` : `Snake! −${h.landed - h.newPos}`, h.type === 'ladder' ? '#fde68a' : '#fca5a5');
+                        if (h.type === 'ladder') comboSound(Math.min(8, climbs + 1));
+                        pop(h.landed, h.type === 'ladder' ? `Ladder! +${gain}` : `Snake! −${gain}`, h.type === 'ladder' ? '#fde68a' : '#fca5a5');
                         setGlide(g => ({ ...g, [h.userId]: { pts, dur } }));
                         setShown(s => ({ ...s, [h.userId]: h.newPos }));
+                        if (h.type === 'snake' && mine) {
+                            const c = at(h.landed);
+                            popText(gain >= 30 ? 'OUCH!!' : 'OUCH!', { x: window.innerWidth / 2, y: c.y, size: gain >= 30 ? 48 : 38, tone: 'red' });
+                        }
+                        say(uid, h.type === 'ladder' ? BOT_LINES.ladder : BOT_LINES.snake, 0.8);
                     }, after);
+                    // payoff when the climb lands: gold burst, escalating with ladders climbed this game
+                    if (h.type === 'ladder') later(() => {
+                        const c = at(h.newPos);
+                        burst(c.x, c.y, { count: 14 + climbs * 5 + Math.floor(gain / 3), spread: 90 + gain, colors: ['#fde68a', '#f59e0b', '#fff', '#4ade80'] });
+                        if (mine) popText(gain >= 35 ? 'MEGA CLIMB!' : climbs >= 2 ? `CLIMB ×${climbs}!` : 'CLIMB!', { x: window.innerWidth / 2, y: c.y - 20, size: gain >= 35 ? 48 : 36 + Math.min(12, climbs * 3), tone: gain >= 35 ? 'gold' : 'green' });
+                        if (gain >= 35) shake('soft');
+                    }, after + dur * 1000);
                     later(() => setGlide(g => { const n = { ...g }; delete n[h.userId]; return n; }), after + dur * 1000 + 40);
                     after += dur * 1000 + 120;
                 } else if (h.type === 'blocked') {
-                    later(() => { playSound('boost'); pop(h.landed, '🛡 Shield saved you!', '#67e8f9'); }, after);
+                    later(() => {
+                        playSound('boost'); pop(h.landed, '🛡 Shield saved you!', '#67e8f9');
+                        const c = at(h.landed);
+                        burst(c.x, c.y, { count: 22, colors: ['#67e8f9', '#22d3ee', '#fff', '#a5f3fc'] });
+                        if (mine) popText('BLOCKED!', { x: window.innerWidth / 2, y: c.y - 20, size: 42, tone: 'cyan' });
+                    }, after);
                     after += 500;
+                } else if (h.type === 'roll' && mine && h.landed > from) {
+                    // near-miss cues: just short of a ladder, or hopped past a snake
+                    const ladderNear = [1, 2].map(k => h.landed + k).find(n => gs.ladders?.[n]);
+                    const dodged = Object.keys(gs.snakes || {}).map(Number).some(n => (n > from && n < h.landed) || n === h.landed + 1);
+                    later(() => {
+                        const c = at(h.landed);
+                        const x = Math.min(window.innerWidth - 90, Math.max(90, c.x));
+                        if (ladderNear) nearMiss(x, c.y - 30);
+                        else if (dodged) popText('PHEW!', { x, y: c.y - 30, size: 28, tone: 'green', duration: 0.9 });
+                    }, after - 100);
                 }
                 if (h.charm) later(() => { playSound('coin', { shakeScreen: false }); pop(h.newPos, '+🛡 Shield', '#67e8f9'); }, after);
                 const end = after + (h.charm ? 250 : 0);
                 later(() => {
+                    const pos = gs.positions || {};
                     if (h.victim) {
+                        // our own capture moment: bonk burst in both colours
                         playSound('cut');
-                        setVfx(v => ({ type: 'kill', n: v.n + 1 }));
+                        const c = at(h.newPos);
+                        burst(c.x, c.y, { count: 30, spread: 130, colors: [uid, h.victim].map(id => PLAYER_COLORS[Math.max(0, (gs.players || []).findIndex(p => p.id === id)) % PLAYER_COLORS.length]).concat(['#fff', '#fde047']) });
+                        comboSound(5);
+                        const victimMe = !pass && h.victim === selfId;
+                        popText(mine ? 'BONK! Sent home' : victimMe ? 'BONKED! 😵' : 'BONK!', { x: window.innerWidth / 2, y: c.y - 10, size: mine ? 38 : 32, tone: victimMe ? 'red' : 'pink' });
+                        say(uid, BOT_LINES.bonk);
+                        later(() => say(h.victim, BOT_LINES.bonked), 900);
                     }
-                    setShown({ ...(gs.positions || {}) });
+                    // race tension: overtaking everyone
+                    const others = Object.entries(pos).filter(([id]) => id !== uid).map(([, v]) => v);
+                    const top = others.length ? Math.max(...others) : 0;
+                    if (others.length && h.newPos < 100 && h.newPos > top && from <= top && h.newPos > 10) {
+                        if (mine && !pass) popText('TOOK THE LEAD!', { x: window.innerWidth / 2, y: window.innerHeight * 0.3, size: 30, tone: 'green' });
+                        else if (isBot && !h.victim) say(uid, BOT_LINES.lead, 0.7);
+                    }
+                    // final stretch: "N TO GO"
+                    if (mine && h.newPos >= 94 && h.newPos < 100 && from < 94) {
+                        comboSound(6, { base: 659.25 });
+                        popText(`${100 - h.newPos} TO GO!`, { x: window.innerWidth / 2, y: window.innerHeight * 0.32, size: 40, tone: 'gold' });
+                    }
+                    setShown({ ...pos });
                     setCharmView(gs.charms || []);
                     animating.current = false;
                     if (gs.winner && gs.winner === h.userId) {
+                        const g = at(100);
+                        burst(g.x, g.y, { count: 36, spread: 160 });
+                        later(() => burst(window.innerWidth * 0.25, window.innerHeight * 0.4, { count: 30, spread: 150 }), 180);
+                        later(() => burst(window.innerWidth * 0.75, window.innerHeight * 0.4, { count: 30, spread: 150 }), 340);
+                        comboSound(9);
+                        say(uid, BOT_LINES.win);
                         later(() => {
                             const won = pass || gs.winner === myId;
                             const r = rollsRef.current[gs.winner] || 0;
@@ -445,12 +559,12 @@ export default function SnakesLadders() {
                             }
                             reportGame(won ? 'win' : 'lose', { bonus: won ? Math.max(0, 45 - r) : 0 });
                             playSound(won ? 'win' : 'lose');
-                            setVfx(v => ({ type: 'victory', n: v.n + 1 }));
+                            if (won) popText(pass ? `${(gs.players || []).find(p => p.id === gs.winner)?.name || 'Winner'} WINS!` : 'YOU WIN!', { size: 52, tone: 'gold', duration: 1.4 });
                             setEndInfo({ seq, newBest });
                         }, 350);
                     } else if (gs.turn === myId && !gs.winner && h.userId !== myId) playSound('turn');
                 }, end);
-            }, 620);
+            }, rollMs);
         } else if (!animating.current) {
             later(() => {
                 setShown({ ...(gs.positions || {}) });
@@ -458,13 +572,15 @@ export default function SnakesLadders() {
                 if (gs.dice) setFace(gs.dice);
             }, 0);
         }
-    }, [gs.rollSeq, gs.positions, gs.history, gs.dice, gs.turn, gs.winner, gs.snakes, gs.charms, myId, cpu, pass]);
+    }, [gs.rollSeq, gs.positions, gs.history, gs.dice, gs.turn, gs.winner, gs.snakes, gs.ladders, gs.players, gs.charms, myId, selfId, cpu, pass]);
 
     // Online restart: start the roll counts fresh.
     const prevWinner = useRef(gs.winner);
     useEffect(() => {
         if (prevWinner.current && !gs.winner) {
             rollsRef.current = {};
+            sixRef.current = {};
+            ladderRef.current = {};
             const t = setTimeout(() => setRolls({}), 0);
             prevWinner.current = gs.winner;
             return () => clearTimeout(t);
@@ -499,6 +615,9 @@ export default function SnakesLadders() {
         setPops([]);
         setGlide({});
         rollsRef.current = {};
+        sixRef.current = {};
+        ladderRef.current = {};
+        setBubble(null);
         setRolls({});
         if (cpu) { const g = newLocalGame(me, botCount, humanCount); lastSeq.current = 0; setLocal(g); setShown({}); setCharmView(g.charms); }
         else socket.emit('restartGame', { roomCode, userId: user.id });
@@ -529,9 +648,18 @@ export default function SnakesLadders() {
     const winnerP = players.find(p => p.id === gs.winner);
     const iWon = !pass && gs.winner === myId;
     const ranking = [...players].sort((a, b) => (gs.positions?.[b.id] || 0) - (gs.positions?.[a.id] || 0));
-    const dieSize = Math.min(72, boardPx * 0.19);
+    const dieSize = Math.min(86, boardPx * 0.23);
+    const myPos = shown[myId] || 0;
+    const goalHot = players.some(p => (shown[p.id] || 0) >= 94);
+    const myRolls = rolls[myId] || 0;
+    const winRolls = rolls[gs.winner] || 0;
+    const nextGoal = pass ? null
+        : iWon ? (endInfo?.newBest ? 'New record! Can you win even faster?' : best ? `Win in under ${best} rolls to beat your best` : null)
+            : (gs.positions?.[myId] || 0) >= 80 ? `You were ${100 - (gs.positions?.[myId] || 0)} tiles from winning — so close!`
+                : 'Climb more ladders next time — rematch?';
 
     const status = !cpu && players.length < 2 ? `Share code ${roomCode} — friends can join anytime`
+        : isMyTurn && myPos >= 94 && !sixAgain ? `Roll exactly ${100 - myPos} to win! 🏆`
         : isMyTurn ? (sixAgain ? 'Six! Roll again 🎲' : pass ? `${turnPlayer?.name} — tap the dice!` : 'Your turn — tap the dice!')
             : `${turnPlayer?.name || 'Player'}'s turn${sixAgain ? ' — rolled a six!' : ''}`;
 
@@ -551,7 +679,6 @@ export default function SnakesLadders() {
             `}</style>
             <Backdrop />
             {!cpu && <EmojiOverlay />}
-            <VFXOverlay type={vfx.type} trigger={vfx.n} message={gs.winner === myId || pass ? 'VICTORY' : 'DEFEAT'} />
             <HowToCard open={howOpen} onClose={closeHow} offline={cpu} />
             <svg width="0" height="0" className="absolute" aria-hidden>
                 <defs>
@@ -585,8 +712,14 @@ export default function SnakesLadders() {
             {/* Board */}
             <div className="relative rounded-[20px] p-[6px] bg-gradient-to-br from-amber-200 via-orange-500 to-amber-800 shadow-[0_0_36px_-8px_rgba(251,146,60,0.5),0_18px_40px_-10px_rgba(0,0,0,0.85)]" style={{ width: boardPx + 12 }}>
                 <span className="pointer-events-none absolute inset-[3px] rounded-[17px] border border-white/30" />
-                <div className="relative rounded-xl overflow-hidden shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3)]" style={{ width: boardPx, height: boardPx }}>
+                <div ref={boardRef} className="relative rounded-xl overflow-hidden shadow-[inset_0_0_0_1px_rgba(0,0,0,0.3)]" style={{ width: boardPx, height: boardPx }}>
                     <BoardArt snakes={snakes} ladders={ladders} />
+
+                    {/* final-stretch glow on the goal tile */}
+                    {goalHot && !gs.winner && (
+                        <span className="sl-glow absolute z-[5] pointer-events-none rounded-lg"
+                            style={{ left: px(cellXY(100).x) - boardPx * 0.06, top: px(cellXY(100).y) - boardPx * 0.06, width: boardPx * 0.12, height: boardPx * 0.12, boxShadow: '0 0 0 2px #fde047, 0 0 18px 4px #fbbf24' }} />
+                    )}
 
                     {/* Shield charms (offline twist) */}
                     {charms.map(c => {
@@ -633,7 +766,7 @@ export default function SnakesLadders() {
             </div>
 
             {/* Players */}
-            <div className="w-full max-w-xl px-3 mt-3 flex gap-2 overflow-x-auto no-scrollbar">
+            <div className="relative z-20 w-full max-w-xl px-3 pt-9 -mt-6 flex gap-2 overflow-x-auto no-scrollbar">
                 {players.map(p => {
                     const active = gs.turn === p.id && !gs.winner;
                     const pos = shown[p.id] || 0;
@@ -642,6 +775,16 @@ export default function SnakesLadders() {
                         <div key={p.id} className={`relative shrink-0 rounded-2xl p-[1.5px] transition-[transform,opacity] duration-300 ${active ? 'scale-[1.04]' : 'opacity-80'}`}
                             style={{ background: active ? `linear-gradient(135deg, ${color}, transparent 75%)` : 'rgba(255,255,255,0.12)' }}>
                             {active && <span className="sl-breathe pointer-events-none absolute -inset-1 rounded-[18px]" style={{ boxShadow: `0 0 18px 1px ${color}88` }} />}
+                            <AnimatePresence>
+                                {bubble?.id === p.id && (
+                                    <motion.div key={bubble.k} className="absolute z-40 left-1/2 bottom-full mb-1.5 px-2.5 py-1 rounded-xl bg-white text-[#1a1033] text-[12px] font-black whitespace-nowrap shadow-lg pointer-events-none"
+                                        initial={{ x: '-50%', y: 8, scale: 0.6, opacity: 0 }} animate={{ x: '-50%', y: 0, scale: 1, opacity: 1 }} exit={{ x: '-50%', opacity: 0, scale: 0.8 }}
+                                        transition={{ type: 'spring', stiffness: 500, damping: 22 }}>
+                                        {bubble.text}
+                                        <span className="absolute left-1/2 -translate-x-1/2 top-full w-0 h-0 border-x-[6px] border-x-transparent border-t-[6px] border-t-white" />
+                                    </motion.div>
+                                )}
+                            </AnimatePresence>
                             <div className="relative flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-[15px] bg-[#0b1233]/95">
                                 <span className="relative w-8 h-8 rounded-full grid place-items-center text-sm font-black text-white border-2 border-white overflow-hidden"
                                     style={{ background: `radial-gradient(circle at 32% 28%, #ffffffaa 0%, ${color} 45%, color-mix(in srgb, ${color} 55%, #000) 100%)` }}>
@@ -678,12 +821,15 @@ export default function SnakesLadders() {
                                 </span> {iWon || pass ? '🎉' : ''}
                             </div>
                             <div className="mt-1 font-display font-black text-4xl tabular-nums text-white" style={{ textShadow: '0 0 16px rgba(251,191,36,0.55)' }}>
-                                {rolls[gs.winner] || 0}<span className="ml-1.5 text-base font-bold text-slate-300">rolls</span>
+                                {winRolls}<span className="ml-1.5 text-base font-bold text-slate-300">rolls</span>
                             </div>
                             {cpu && !pass && best > 0 && (
                                 <div className="mt-1 flex items-center justify-center gap-1.5 text-[13px] font-bold text-amber-200">
                                     <Crown size={15} className="fill-amber-300 text-amber-400" /> Best win {best} rolls
                                 </div>
+                            )}
+                            {nextGoal && (
+                                <div className="mt-2 mx-auto max-w-[260px] rounded-xl px-3 py-1.5 bg-amber-300/10 border border-amber-300/25 text-[12px] font-bold text-amber-100 leading-snug">🎯 {nextGoal}</div>
                             )}
                             <div className="mt-2 flex flex-wrap justify-center gap-1.5">
                                 {ranking.map((p, k) => (
@@ -711,7 +857,7 @@ export default function SnakesLadders() {
                     <div className="text-sm font-bold text-amber-200">{winnerP?.name || 'Someone'} reached 100…</div>
                 ) : (
                     <>
-                        <div className="relative grid place-items-center touch-manipulation" onPointerDown={roll}>
+                        <div ref={diceRef} className="relative grid place-items-center touch-manipulation" onPointerDown={roll}>
                             {isMyTurn && !rolling && (
                                 <span className="sl-glow pointer-events-none absolute rounded-full" style={{ width: dieSize * 1.7, height: dieSize * 1.7, background: `radial-gradient(circle, ${colorOf(myId)}aa 0%, transparent 68%)` }} />
                             )}
@@ -724,6 +870,12 @@ export default function SnakesLadders() {
                                 {status}
                             </motion.div>
                         </AnimatePresence>
+                        {cpu && !pass && (
+                            <div className="mt-0.5 flex items-center gap-2 text-[12px] font-bold">
+                                <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 tabular-nums">Roll {myRolls}</span>
+                                {best > 0 && <span className="px-2 py-0.5 rounded-full bg-amber-300/10 border border-amber-300/25 text-amber-200 flex items-center gap-1"><Crown size={12} className="fill-amber-300 text-amber-400" /> Best win {best} rolls</span>}
+                            </div>
+                        )}
                         {cpu && <div className="text-[11px] text-cyan-200/80 flex items-center gap-1"><Shield size={12} className="fill-cyan-400/50" /> Grab a shield — it blocks one snake bite</div>}
                     </>
                 )}
