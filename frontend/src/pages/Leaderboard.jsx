@@ -376,7 +376,7 @@ export default function Leaderboard() {
                 <div className="absolute left-1/2 top-[40px] -ml-[310px] w-[620px] h-[620px] rounded-full lb-rays opacity-70" />
             </div>
 
-            <header className="sticky top-0 z-20 px-4 pt-[max(env(safe-area-inset-top),10px)] pb-3 bg-[#1a1442]/80 backdrop-blur-xl border-b border-white/5">
+            <header className="sticky top-0 z-20 px-4 pt-[max(env(safe-area-inset-top),10px)] pb-3 bg-[#1a1442]/[0.97] border-b border-white/5">
                 <div className="max-w-lg mx-auto flex items-center gap-3">
                     <button onClick={() => navigate('/')} aria-label="Back" className="p-2.5 rounded-xl bg-white/10 border border-white/15"><ArrowLeft size={20} /></button>
                     <div className="min-w-0">

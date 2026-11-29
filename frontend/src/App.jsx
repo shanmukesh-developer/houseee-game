@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import Intro from './components/Intro';
 import RewardBurst from './components/RewardBurst';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -43,6 +43,16 @@ import CoreDefense from './pages/CoreDefense';
 import CarArena from './pages/CarArena';
 import { AppContext, socket } from './context/AppContext';
 import { playSound } from './utils/audio';
+
+// Smooth screen changes: a soft fade-in wash (pure CSS opacity → runs on the GPU
+// compositor, so it stays smooth even while the new screen is still building).
+function RouteCurtain() {
+  const { pathname } = useLocation();
+  const [first, setFirst] = useState(true);
+  useEffect(() => { const t = setTimeout(() => setFirst(false), 50); return () => clearTimeout(t); }, []);
+  if (first) return null;
+  return <div key={pathname} className="route-curtain" aria-hidden="true" />;
+}
 
 function App() {
   const [user, setUser] = useState(() => {
@@ -176,7 +186,7 @@ function App() {
           {toasts.map(t => (
             <motion.div key={t.id} initial={{ y: -40, opacity: 0, scale: 0.95 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: -30, opacity: 0 }}
               transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-              className={`pointer-events-auto w-full max-w-sm flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-[0_14px_30px_-12px_rgba(0,0,0,0.8)] backdrop-blur-xl ${t.kind === 'error' ? 'bg-rose-950/90 border-rose-400/30' : 'bg-gradient-to-r from-amber-500/95 to-orange-500/95 border-amber-200/50 text-amber-950'}`}
+              className={`pointer-events-auto w-full max-w-sm flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-[0_14px_30px_-12px_rgba(0,0,0,0.8)] ${t.kind === 'error' ? 'bg-rose-950/90 border-rose-400/30' : 'bg-gradient-to-r from-amber-500/95 to-orange-500/95 border-amber-200/50 text-amber-950'}`}
               onClick={() => setToasts(list => list.filter(x => x.id !== t.id))}>
               <span className="text-2xl">{t.kind === 'error' ? '⚠️' : '🏆'}</span>
               <span className="min-w-0">
@@ -189,7 +199,9 @@ function App() {
       </div>
       <Router>
         <div className="app-container relative min-h-screen">
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-96 bg-action/20 blur-[100px] rounded-full pointer-events-none -z-10"></div>
+          {/* soft top glow (gradient, not a blur filter — blur filters are very slow on Android) */}
+          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-96 bg-[radial-gradient(ellipse_at_center,rgba(59,130,246,0.18),transparent_70%)] pointer-events-none -z-10"></div>
+          <RouteCurtain />
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/room" element={<GameRoom />} />

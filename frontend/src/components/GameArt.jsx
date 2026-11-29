@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import React, { useId } from 'react';
 
 // Hand-built SVG cover art for each game. Scales to any card size.
@@ -731,10 +732,23 @@ function Scene({ game, id }) {
     }
 }
 
+// Cached cover: the SVG is turned into an image once per game, so lists of covers
+// (home shelves) don't rebuild and re-rasterise ~40 live SVG trees on every visit.
+const artCache = new Map();
+export function GameArtImg({ game, className = '' }) {
+    let url = artCache.get(game.key);
+    if (!url) {
+        const markup = renderToStaticMarkup(<GameArt game={game} />);
+        url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+        artCache.set(game.key, url);
+    }
+    return <img src={url} alt="" aria-hidden="true" decoding="async" draggable={false} className={`object-cover ${className}`} />;
+}
+
 export default function GameArt({ game, className = '' }) {
     const id = useId().replace(/:/g, '');
     return (
-        <svg viewBox="0 0 200 140" className={className} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140" className={className} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
             <defs>
                 <linearGradient id={`${id}-bg`} x1="0" y1="0" x2="1" y2="1">
                     <stop offset="0%" stopColor={game.to} />

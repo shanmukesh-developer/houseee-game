@@ -143,7 +143,7 @@ export default function VoiceChat() {
     if (!opponent) return null; // Only show if opponent is present
 
     return (
-        <div className={`flex items-center gap-3 p-3 px-5 rounded-2xl backdrop-blur-xl border-2 transition-all duration-300 ${!isMuted ? 'bg-green-950/80 border-green-500/50 shadow-[0_0_30px_rgba(34,197,94,0.3)]' : 'bg-slate-900/80 border-slate-700/80 shadow-inner'}`}>
+        <div className={`flex items-center gap-3 p-3 px-5 rounded-2xl border-2 transition-all duration-300 ${!isMuted ? 'bg-green-950/80 border-green-500/50 shadow-[0_0_30px_rgba(34,197,94,0.3)]' : 'bg-slate-900/80 border-slate-700/80 shadow-inner'}`}>
             <button
                 onClick={toggleMic}
                 className={`p-4 rounded-xl transition-all duration-300 flex items-center justify-center relative overflow-hidden group ${isMuted ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30 border border-red-500/30' : 'bg-green-500 text-slate-950 hover:bg-green-400 shadow-[0_0_20px_rgba(34,197,94,0.8)] scale-110'}`}

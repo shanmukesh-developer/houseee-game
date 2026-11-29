@@ -89,7 +89,7 @@ function PfSheet({ open, onClose, title, children }) {
         <AnimatePresence>
             {open && (
                 <motion.div className="fixed inset-0 z-50 flex items-end justify-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                    <div className="absolute inset-0 bg-black/65 backdrop-blur-sm" onClick={onClose} />
+                    <div className="absolute inset-0 bg-black/65" onClick={onClose} />
                     <motion.div
                         className="relative w-full max-w-lg max-h-[86vh] flex flex-col rounded-t-[28px] bg-gradient-to-b from-[#2a1f5e] to-[#120d33] border-t border-x border-white/15 shadow-[0_-20px_50px_-10px_rgba(0,0,0,0.8)] pb-[max(env(safe-area-inset-bottom),14px)]"
                         initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={{ type: 'spring', stiffness: 320, damping: 34 }}>
@@ -293,7 +293,7 @@ export default function Profile() {
                 .pf-orbit { animation: pfOrbit 9s linear infinite; }
             `}</style>
 
-            <header className="sticky top-0 z-20 px-4 pt-[max(env(safe-area-inset-top),10px)] pb-3 bg-[#1d1450]/80 backdrop-blur-xl border-b border-white/5">
+            <header className="sticky top-0 z-20 px-4 pt-[max(env(safe-area-inset-top),10px)] pb-3 bg-[#1d1450]/[0.97] border-b border-white/5">
                 <div className="max-w-lg mx-auto flex items-center gap-3">
                     <button onClick={() => navigate('/')} aria-label="Back" className="p-2.5 rounded-xl bg-white/10 border border-white/15"><ArrowLeft size={20} /></button>
                     <div className="min-w-0">

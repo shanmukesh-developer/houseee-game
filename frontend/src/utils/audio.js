@@ -144,11 +144,13 @@ function shakeFrame(now) {
     shakeT += dt * 30;
     const k = trauma * trauma;
     if (el) {
+        // shake runs on its own GPU layer only while shaking (no full-page repaint per frame)
+        if (k > 0.0005 && el.style.willChange !== 'transform') el.style.willChange = 'transform';
         if (k > 0.0005) el.style.transform = `translate3d(${(11 * k * Math.sin(shakeT * 1.7)).toFixed(2)}px, ${(8 * k * Math.sin(shakeT * 2.3)).toFixed(2)}px, 0) rotate(${(0.6 * k * Math.sin(shakeT * 1.1)).toFixed(3)}deg)`;
         else el.style.transform = '';
     }
     if (trauma > 0) shakeRaf = requestAnimationFrame(shakeFrame);
-    else { shakeRaf = 0; if (el) el.style.transform = ''; }
+    else { shakeRaf = 0; if (el) { el.style.transform = ''; el.style.willChange = ''; } }
 }
 export function shake(strength = 'medium') {
     if (prefs.shake === false) return;

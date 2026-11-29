@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AppContext, backendUrl } from '../context/AppContext';
 import { Trophy, Wallet, Users, Play, X, Coins, LogIn, WifiOff, Home as HomeIcon, User, Shuffle, Swords, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import GameArt from '../components/GameArt';
+import { GameArtImg as GameArt } from '../components/GameArt';
 import { gameByKey, AVATARS } from '../games';
 import { playSound } from '../utils/audio';
 
@@ -38,10 +38,13 @@ function useConnection(socket) {
     return connected;
 }
 
+// shelves animate in only on the first visit; coming back from a game is instant
+let firstVisit = true;
+
 function GameCard({ g, onOpen, i }) {
     return (
         <motion.button
-            initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0, transition: { delay: 0.04 * i } }}
+            initial={firstVisit ? { opacity: 0, y: 14 } : false} animate={{ opacity: 1, y: 0, transition: { delay: 0.04 * i } }}
             whileTap={{ scale: 0.96 }}
             onClick={() => onOpen(g)}
             className="relative shrink-0 w-[42vw] max-w-[180px] aspect-[3/4] rounded-[22px] overflow-hidden text-left border border-white/10 snap-start"
@@ -49,7 +52,7 @@ function GameCard({ g, onOpen, i }) {
         >
             <GameArt game={g} className="absolute inset-0 w-full h-full" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent" />
-            <span className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/45 backdrop-blur flex items-center gap-1">
+            <span className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/60 flex items-center gap-1">
                 <Users size={10} /> {g.players}
             </span>
             {g.solo && <span className="absolute top-2 right-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-white/90 text-slate-900">Solo</span>}
@@ -62,6 +65,7 @@ function GameCard({ g, onOpen, i }) {
 }
 
 export default function Home() {
+    useEffect(() => () => { firstVisit = false; }, []);
     const { user, setUser, socket, roomCode, gameType } = useContext(AppContext);
     const [nameInput, setNameInput] = useState(user?.name || '');
     const [avatar, setAvatar] = useState(user?.avatar || AVATARS[0]);
@@ -168,7 +172,7 @@ export default function Home() {
             <div className="pointer-events-none fixed inset-0 -z-10 hub-backdrop" />
 
             {/* Top bar: player identity like a game profile */}
-            <header className="sticky top-0 z-30 px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 bg-[#070b18]/85 backdrop-blur-xl">
+            <header className="sticky top-0 z-30 px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 bg-[#070b18]/[0.97]">
                 <div className="max-w-3xl mx-auto flex items-center gap-3">
                     <button onClick={() => (user ? navigate('/profile') : setProfileFor(() => () => {}))} className="flex items-center gap-2.5 min-w-0">
                         <span className="relative w-11 h-11 shrink-0 rounded-2xl grid place-items-center text-2xl bg-gradient-to-br from-violet-500 to-sky-500 p-[2px]">
@@ -271,7 +275,7 @@ export default function Home() {
 
             {/* Bottom nav */}
             <nav className="fixed bottom-0 inset-x-0 z-30 pb-[max(env(safe-area-inset-bottom),10px)] pt-2 px-4 bg-gradient-to-t from-[#070b18] via-[#070b18]/95 to-transparent">
-                <div className="max-w-md mx-auto grid grid-cols-4 gap-1 p-1.5 rounded-[22px] bg-slate-900/90 border border-white/10 backdrop-blur">
+                <div className="max-w-md mx-auto grid grid-cols-4 gap-1 p-1.5 rounded-[22px] bg-slate-900/[0.97] border border-white/10">
                     <button className="dock-btn text-white bg-white/10"><HomeIcon size={20} /><span>Home</span></button>
                     <button onClick={() => navigate('/leaderboard')} className="dock-btn text-amber-300"><Trophy size={20} /><span>Leaders</span></button>
                     <button onClick={() => withPlayer(() => navigate('/ledger'))} className="dock-btn text-sky-300"><Wallet size={20} /><span>Wallet</span></button>
@@ -283,7 +287,7 @@ export default function Home() {
             <AnimatePresence>
                 {sheetGame && (
                     <motion.div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setSheetGame(null)} />
+                        <div className="absolute inset-0 bg-black/70" onClick={() => setSheetGame(null)} />
                         <motion.div
                             initial={{ y: 60, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 60, opacity: 0 }}
                             transition={{ type: 'spring', damping: 26, stiffness: 300 }}
@@ -348,7 +352,7 @@ export default function Home() {
             <AnimatePresence>
                 {joinOpen && (
                     <motion.div className="fixed inset-0 z-50 grid place-items-center px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setJoinOpen(false)} />
+                        <div className="absolute inset-0 bg-black/70" onClick={() => setJoinOpen(false)} />
                         <motion.form onSubmit={join} initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="relative w-full max-w-sm rounded-3xl p-6 bg-slate-900 border border-white/10 text-center">
                             <LogIn size={32} className="mx-auto text-sky-300" />
                             <h3 className="mt-2 text-2xl font-black">Join a room</h3>
@@ -369,7 +373,7 @@ export default function Home() {
             <AnimatePresence>
                 {profileFor !== null && (
                     <motion.div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                        <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={() => setProfileFor(null)} />
+                        <div className="absolute inset-0 bg-black/75" onClick={() => setProfileFor(null)} />
                         <motion.div initial={{ y: 60 }} animate={{ y: 0 }} className="relative w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] p-6 bg-slate-950 border border-white/10 pb-[max(env(safe-area-inset-bottom),24px)]">
                             <h3 className="text-2xl font-black">Create your player</h3>
                             <p className="text-sm text-slate-400">Friends see this in every game.</p>

@@ -552,7 +552,7 @@ export default function BlockBlast() {
                         {nudge && (
                             <motion.div
                                 initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }}
-                                className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-amber-500/90 text-black font-black text-sm px-4 py-2 rounded-xl shadow-2xl backdrop-blur-sm whitespace-nowrap border border-amber-300 pointer-events-none"
+                                className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-amber-500/90 text-black font-black text-sm px-4 py-2 rounded-xl shadow-2xl whitespace-nowrap border border-amber-300 pointer-events-none"
                             >{nudge}</motion.div>
                         )}
                     </AnimatePresence>

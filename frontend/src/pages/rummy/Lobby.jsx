@@ -139,7 +139,7 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
                                         </div>
                                     </div>
                                     {(lockedLv || poor) && (
-                                        <div className="absolute inset-[3px] rounded-[17px] bg-black/55 backdrop-blur-[1px] grid place-items-center text-center px-2">
+                                        <div className="absolute inset-[3px] rounded-[17px] bg-black/55 grid place-items-center text-center px-2">
                                             <div>
                                                 <Lock size={20} className="mx-auto text-white/85" />
                                                 <div className="mt-1 text-[10px] font-bold text-white/85 leading-tight">{lockedLv ? `Unlocks at level ${t.level}` : `Need ${min} chips`}</div>
@@ -195,7 +195,7 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
             <AnimatePresence>
                 {sheet && (
                     <motion.div key={sheet} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-50 grid place-items-center bg-black/65 backdrop-blur-sm p-4" onClick={(e) => { if (e.target === e.currentTarget) setSheet(null); }}>
+                        className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" onClick={(e) => { if (e.target === e.currentTarget) setSheet(null); }}>
                         {sheet === 'spin' && <SpinSheet spinOk={spinOk} onClose={() => setSheet(null)} onWin={(v) => { setChips((c) => c + v); markSpun(); setSpinOk(false); }} />}
                         {sheet === 'missions' && (
                             <MissionsSheet missions={missions} onClose={() => setSheet(null)}

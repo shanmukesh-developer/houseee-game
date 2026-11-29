@@ -47,7 +47,7 @@
 
   /* Glassmorphism panel */
   .glass-panel {
-    @apply bg-slate-900/50 backdrop-blur-md border border-slate-800 shadow-xl rounded-2xl;
+    @apply bg-slate-900/90 border border-slate-800 shadow-xl rounded-2xl;
   }
 
   /* Big glossy call-to-action */
@@ -169,3 +169,7 @@ html, body { background: #070b18; overscroll-behavior: none; -webkit-tap-highlig
 
 /* Phone app: no live backdrop blur (very slow in Android WebView); the translucent fills stay */
 html.native *, html.native *::before, html.native *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+
+/* screen-change fade (compositor-only opacity animation) */
+@keyframes route-curtain { 0% { opacity: 1; } 100% { opacity: 0; } }
+.route-curtain { position: fixed; inset: 0; z-index: 250; pointer-events: none; background: #070b18; animation: route-curtain .32s cubic-bezier(.3,.7,.4,1) forwards; will-change: opacity; }

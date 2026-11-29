@@ -1006,7 +1006,7 @@ export default function SweetMatch() {
             {/* pre-level card */}
             <AnimatePresence>
                 {screen === 'intro' && (
-                    <motion.div className="absolute inset-0 grid place-items-center bg-black/55 backdrop-blur-sm px-6" style={{ zIndex: 30 }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                    <motion.div className="absolute inset-0 grid place-items-center bg-black/55 px-6" style={{ zIndex: 30 }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
                         <motion.div initial={{ y: -40, scale: 0.9 }} animate={{ y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 20 }}
                             className="relative w-full max-w-xs rounded-[28px] p-[3px] bg-gradient-to-b from-white via-pink-200 to-pink-400 shadow-2xl">
                             <div className="rounded-[25px] bg-gradient-to-b from-[#fff4f9] to-[#ffd9ea] text-[#5b0f3e] px-5 pt-5 pb-6 text-center">
@@ -1057,7 +1057,7 @@ export default function SweetMatch() {
 
             {/* result card */}
             {result && (
-                <div className="absolute inset-0 grid place-items-center bg-black/55 backdrop-blur-sm px-6" style={{ zIndex: 30 }}>
+                <div className="absolute inset-0 grid place-items-center bg-black/55 px-6" style={{ zIndex: 30 }}>
                     <motion.div initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-full max-w-xs rounded-[28px] p-[3px] bg-gradient-to-b from-white via-pink-200 to-pink-400 shadow-2xl">
                         <div className="rounded-[25px] bg-gradient-to-b from-[#fff4f9] to-[#ffd9ea] text-[#5b0f3e] px-5 pt-5 pb-6 text-center">
                             <div className="font-display text-3xl font-black text-[#e0287a]">{result.win ? 'Level complete!' : result.close ? 'SO CLOSE!' : 'Out of moves'}</div>
