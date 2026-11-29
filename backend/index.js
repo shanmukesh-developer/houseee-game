@@ -55,17 +55,46 @@ const cleanCollege = (value) => (typeof value === 'string'
   ? [...value].filter(c => c >= ' ' && c !== '<' && c !== '>').join('').replace(/\s+/g, ' ').trim().slice(0, 40).trim()
   : '');
 
+// ── Unique names: first come, first served (case and spacing don't matter) ──
+const cleanName = (value) => String(value || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24);
+const nameKey = (value) => cleanName(value).toLowerCase();
+const nameOwner = new Map(); // nameKey -> userId
+const indexName = (u) => { if (u && u.name) { const k = nameKey(u.name); if (k && !nameOwner.has(k)) nameOwner.set(k, u.id); } };
+const nameFree = (name, userId) => { const owner = nameOwner.get(nameKey(name)); return !owner || owner === userId; };
+const claimName = (u, name) => {
+  const n = cleanName(name);
+  if (!n || !nameFree(n, u.id)) return false;
+  if (u.name && nameOwner.get(nameKey(u.name)) === u.id) nameOwner.delete(nameKey(u.name));
+  u.name = n;
+  nameOwner.set(nameKey(n), u.id);
+  return true;
+};
+// a few free variations to offer when a name is taken
+const suggestNames = (name, userId, count = 3) => {
+  const base = cleanName(name).slice(0, 20) || 'Player';
+  const out = [];
+  for (let i = 0; out.length < count && i < 200; i++) {
+    const n = i < 30 ? `${base}${Math.floor(10 + Math.random() * 90)}` : `${base}${Math.floor(100 + Math.random() * 900)}`;
+    if (nameFree(n, userId) && !out.includes(n)) out.push(n);
+  }
+  return out;
+};
+
 // Registers (or refreshes) a player. Wallet and role always come from the
 // server's own records, never from what the app sends.
 const registerUser = (clientUser, socketId) => {
   if (!clientUser || typeof clientUser.id !== 'string' || !/^[\w-]{3,64}$/.test(clientUser.id)) return null;
-  const name = String(clientUser.name || 'Player').trim().slice(0, 24) || 'Player';
+  const name = cleanName(clientUser.name) || 'Player';
   let user = DB.users[clientUser.id];
   if (!user) {
-    user = { id: clientUser.id, name, walletBalance: STARTING_COINS, role: 'player', gamesPlayed: 0, gamesWon: 0 };
+    user = { id: clientUser.id, name: '', walletBalance: STARTING_COINS, role: 'player', gamesPlayed: 0, gamesWon: 0 };
     DB.users[user.id] = user;
+    // a brand-new player whose name is taken gets the closest free variation
+    if (!claimName(user, name)) claimName(user, suggestNames(name, user.id, 1)[0] || `Player${Date.now() % 100000}`);
+  } else if (name !== user.name && !claimName(user, name)) {
+    // someone else owns that name: keep the old one, tell the app
+    user.nameRejected = name;
   }
-  user.name = name;
   if (clientUser.avatar && typeof clientUser.avatar === 'string') user.avatar = clientUser.avatar.slice(0, 16);
   if (clientUser.clan && typeof clientUser.clan === 'string') user.clan = clientUser.clan.slice(0, 24);
   // Only a non-empty college from the app replaces the saved one (a device that
@@ -83,6 +112,10 @@ const recordWin = (userId) => {
   if (!u) return { name: 'Player' };
   u.gamesWon = (u.gamesWon || 0) + 1;
   return u;
+};
+const indexAllNames = () => {
+  nameOwner.clear();
+  Object.values(DB.users).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))).forEach(indexName);
 };
 const recordGameJoin = (u) => { if (u) u.gamesPlayed = (u.gamesPlayed || 0) + 1; };
 
@@ -214,6 +247,15 @@ app.get('/api/leaderboard/colleges', async (req, res) => {
   res.json(top);
 });
 
+// Is this name free? GET /api/name-available?name=Ravi&userId=user_x
+app.get('/api/name-available', (req, res) => {
+  const n = cleanName(req.query.name);
+  const userId = typeof req.query.userId === 'string' ? req.query.userId : '';
+  if (!n) return res.json({ available: false, reason: 'empty', suggestions: [] });
+  const available = nameFree(n, userId);
+  res.json({ available, name: n, suggestions: available ? [] : suggestNames(n, userId) });
+});
+
 // Save profile details from the Profile screen: { userId, college, name?, avatar? }.
 // An empty college clears it.
 app.post('/api/profile', (req, res) => {
@@ -229,9 +271,11 @@ app.post('/api/profile', (req, res) => {
     u.college = cleanCollege(college) || null;
   }
   if (name !== undefined) {
-    const n = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 24) : '';
+    const n = cleanName(name);
     if (!n) return res.status(400).json({ error: 'Name cannot be empty' });
-    u.name = n;
+    if (n !== u.name && !claimName(u, n)) {
+      return res.status(409).json({ error: `"${n}" is already taken`, suggestions: suggestNames(n, u.id) });
+    }
   }
   if (avatar !== undefined) {
     if (typeof avatar !== 'string' || !avatar || avatar.length > 16) return res.status(400).json({ error: 'Invalid avatar' });
@@ -307,6 +351,10 @@ io.on('connection', (socket) => {
     if (!user) return;
     socket.emit('walletUpdate', user.walletBalance);
     socket.emit('profileUpdate', publicUser(user));
+    if (user.nameRejected) {
+      socket.emit('nameTaken', { wanted: user.nameRejected, kept: user.name, suggestions: suggestNames(user.nameRejected, user.id) });
+      delete user.nameRejected;
+    }
   });
 
   // Create Room
@@ -2090,6 +2138,7 @@ const PORT = process.env.PORT || 5000;
       const players = await store.loadPlayers();
       players.forEach(p => { DB.users[p.id] = { ...p, socketId: null }; });
       console.log(`[db] Supabase connected, loaded ${players.length} players`);
+      indexAllNames();
     } catch (err) {
       console.error('[db] Could not load players, continuing in memory:', err.message);
     }

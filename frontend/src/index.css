@@ -152,3 +152,14 @@ html, body { background: #070b18; overscroll-behavior: none; -webkit-tap-highlig
 .sv-badge-rays { animation: sv-rays 10s linear infinite; -webkit-mask-image: radial-gradient(circle, #000 20%, transparent 70%); mask-image: radial-gradient(circle, #000 20%, transparent 70%); }
 @keyframes sv-spark { 0%,100% { opacity: 0.55; transform: scale(0.9); } 50% { opacity: 1; transform: scale(1.15); } }
 .sv-spark { display: inline-block; animation: sv-spark 1.4s ease-in-out infinite; }
+
+/* Bubble Shooter lagoon backdrop */
+.bs-rays { position: absolute; left: -20%; right: -20%; top: -10%; height: 70%;
+  background: repeating-linear-gradient(100deg, rgba(160,220,255,0.07) 0 26px, transparent 26px 70px);
+  -webkit-mask-image: linear-gradient(180deg, #000, transparent); mask-image: linear-gradient(180deg, #000, transparent);
+  animation: bs-sway 9s ease-in-out infinite alternate; will-change: transform; }
+@keyframes bs-sway { from { transform: translateX(-3%) skewX(-4deg); } to { transform: translateX(3%) skewX(4deg); } }
+.bs-rise { position: absolute; bottom: -20px; border-radius: 50%; border: 1px solid rgba(190,230,255,0.35);
+  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.45), rgba(255,255,255,0.04) 60%);
+  animation: bs-rise linear infinite; will-change: transform; }
+@keyframes bs-rise { from { transform: translate3d(0,0,0); opacity: 0; } 10% { opacity: 1; } to { transform: translate3d(14px,-105vh,0); opacity: 0; } }

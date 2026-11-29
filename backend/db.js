@@ -53,6 +53,7 @@ const fromRow = (r) => ({
   gamesPlayed: r.games_played,
   gamesWon: r.games_won,
   college: r.college || null,
+  createdAt: r.created_at || null,
 });
 
 // Writes are chained so a transaction never lands before its player row.
@@ -111,7 +112,6 @@ function saveTransaction(user, tx) {
   enqueue(async () => {
     const { error } = await supabase.from('transactions').insert({
       user_id: tx.userId,
-      user_name: tx.userName,
       type: tx.type,
       amount: tx.amount,
       description: tx.description,
@@ -126,13 +126,13 @@ async function getLedger(userId) {
   await queue;
   const { data, error } = await supabase
     .from('transactions')
-    .select('id,user_id,user_name,type,amount,description,created_at')
+    .select('id,user_id,type,amount,description,created_at')
     .eq('user_id', userId)
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) throw error;
   return data.map((t) => ({
-    id: t.id, userId: t.user_id, userName: t.user_name, type: t.type,
+    id: t.id, userId: t.user_id, type: t.type,
     amount: Number(t.amount), description: t.description, date: t.created_at,
   }));
 }

@@ -65,7 +65,7 @@ async function pfFetch(url, init) {
         try {
             const res = await fetch(url, { ...init, signal: ctrl.signal });
             const body = await res.json().catch(() => null);
-            if (!res.ok) { const e = new Error(body?.error || `Error ${res.status}`); e.status = res.status; throw e; }
+            if (!res.ok) { const e = new Error(body?.error || `Error ${res.status}`); e.status = res.status; e.suggestions = body?.suggestions; throw e; }
             return body;
         } finally { clearTimeout(timer); }
     };
@@ -223,12 +223,18 @@ export default function Profile() {
     const saveName = async () => {
         const n = nameDraft.replace(/\s+/g, ' ').trim().slice(0, 24);
         if (!n) { say('Name cannot be empty', 'bad'); return; }
-        setEditingName(false);
-        if (n === user.name) return;
-        setUser(prev => ({ ...prev, name: n }));
-        playSound('pop', { shakeScreen: false });
-        try { await postProfile({ userId: user.id, name: n }); say('Name updated'); }
-        catch { say('Saved on this phone — syncs when online'); }
+        if (n === user.name) { setEditingName(false); return; }
+        try {
+            await postProfile({ userId: user.id, name: n });
+            setEditingName(false);
+            setUser(prev => ({ ...prev, name: n }));
+            playSound('pop', { shakeScreen: false });
+            say('Name updated');
+        } catch (e) {
+            if (e.status === 409) { playSound('error', { shakeScreen: false }); say(`${e.message}. Try ${(e.suggestions || []).slice(0, 2).join(' or ') || 'another name'}`, 'bad'); return; }
+            setEditingName(false);
+            say('No connection — name not changed', 'bad');
+        }
     };
 
     const pickAvatar = async (a) => {

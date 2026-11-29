@@ -109,6 +109,10 @@ function App() {
       setUser(prev => (prev && profile && prev.id === profile.id) ? { ...prev, ...profile } : prev);
     });
 
+    socket.on('nameTaken', ({ wanted, kept }) => {
+      pushToast({ kind: 'error', title: 'Name taken', text: `"${wanted}" belongs to another player — you're still ${kept}. Change it in Profile.` });
+    });
+
     socket.on('errorMsg', (msg) => {
       playSound('error', { shakeScreen: false });
       pushToast({ kind: 'error', title: 'Oops', text: String(msg) });
@@ -145,6 +149,7 @@ function App() {
       socket.off('walletUpdate');
       socket.off('profileUpdate');
       socket.off('errorMsg');
+      socket.off('nameTaken');
       socket.off('winnerDeclared');
       socket.off('roomCreated');
       socket.off('joinedRoom');

@@ -1,6 +1,6 @@
 import React, { useState, useContext, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AppContext } from '../context/AppContext';
+import { AppContext, backendUrl } from '../context/AppContext';
 import { Trophy, Wallet, Users, Play, X, Coins, LogIn, WifiOff, Home as HomeIcon, User, Shuffle, Swords, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import GameArt from '../components/GameArt';
@@ -109,9 +109,26 @@ export default function Home() {
         if (user) return action(user);
         setProfileFor(() => action);
     };
+    // names are unique (first come, first served): check as the player types
+    const [checked, setChecked] = useState({ name: '', state: 'idle', suggestions: [] });
+    const wantedName = nameInput.replace(/\s+/g, ' ').trim();
+    useEffect(() => {
+        if (!profileFor || wantedName.length < 2) return;
+        const ctrl = new AbortController();
+        const t = setTimeout(async () => {
+            try {
+                const r = await fetch(`${backendUrl}/api/name-available?name=${encodeURIComponent(wantedName)}`, { signal: ctrl.signal });
+                const j = await r.json();
+                setChecked({ name: wantedName, state: j.available ? 'free' : 'taken', suggestions: j.suggestions || [] });
+            } catch { if (!ctrl.signal.aborted) setChecked({ name: wantedName, state: 'offline', suggestions: [] }); }
+        }, 350);
+        return () => { clearTimeout(t); ctrl.abort(); };
+    }, [wantedName, profileFor]);
+    const nameCheck = wantedName.length < 2 ? { state: 'idle', suggestions: [] } : checked.name === wantedName ? checked : { state: 'checking', suggestions: [] };
+
     const saveProfile = () => {
-        const name = nameInput.trim();
-        if (!name) return;
+        const name = nameInput.replace(/\s+/g, ' ').trim();
+        if (!name || nameCheck.state === 'taken') return;
         const created = { id: newUserId(), name: name.slice(0, 24), avatar, walletBalance: 0, role: 'player' };
         setUser(created);
         playSound('join');
@@ -359,8 +376,23 @@ export default function Home() {
                             </div>
                             <input autoFocus value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={24} placeholder="Your name"
                                 onKeyDown={(e) => e.key === 'Enter' && saveProfile()}
-                                className="mt-4 w-full bg-slate-900 border border-slate-700 rounded-2xl px-4 py-3.5 text-white placeholder-slate-500 outline-none focus:border-violet-400" />
-                            <button onClick={saveProfile} disabled={!nameInput.trim()} className="mt-4 w-full btn-primary" style={{ background: 'linear-gradient(135deg,#a855f7,#6366f1)' }}>
+                                className={`mt-4 w-full bg-slate-900 border rounded-2xl px-4 py-3.5 text-white placeholder-slate-500 outline-none ${nameCheck.state === 'taken' ? 'border-rose-400' : nameCheck.state === 'free' ? 'border-emerald-400' : 'border-slate-700 focus:border-violet-400'}`} />
+                            <div className="mt-2 min-h-[20px] text-xs font-semibold">
+                                {nameCheck.state === 'checking' && <span className="text-slate-400">Checking name…</span>}
+                                {nameCheck.state === 'free' && <span className="text-emerald-300">✓ This name is yours to take</span>}
+                                {nameCheck.state === 'offline' && <span className="text-slate-400">Offline — we'll check the name when you connect</span>}
+                                {nameCheck.state === 'taken' && (
+                                    <div>
+                                        <span className="text-rose-300">Someone already has this name. Try:</span>
+                                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                            {nameCheck.suggestions.map(sg => (
+                                                <button key={sg} onClick={() => setNameInput(sg)} className="px-2.5 py-1 rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-100">{sg}</button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                            <button onClick={saveProfile} disabled={!nameInput.trim() || nameCheck.state === 'taken'} className="mt-3 w-full btn-primary disabled:opacity-50" style={{ background: 'linear-gradient(135deg,#a855f7,#6366f1)' }}>
                                 Let's play
                             </button>
                         </motion.div>
