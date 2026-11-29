@@ -5,6 +5,7 @@ import { CardDefs } from './rummy/Cards';
 import Lobby from './rummy/Lobby';
 import MeldTable from './rummy/MeldTable';
 import IndianTable from './rummy/IndianTable';
+import OnlineTable from './rummy/OnlineTable';
 import { readChips, writeChips, loadProfile, saveProfile, addXp, trackMission } from './rummy/profile';
 
 // ── Rummy hub: offline vs computer players, practice chips only (no real money) ──
@@ -52,6 +53,18 @@ export default function Rummy() {
         if (won) trackMission('win');
         return { levelsGained };
     }, []);
+
+    // play with friends: a rummy room from Home → server-run online table
+    if (ctx.roomCode && ctx.gameType === 'rummy' && user) {
+        const out = () => { ctx.setRoomCode?.(null); ctx.setGameType?.(null); };
+        return (
+            <>
+                <CardDefs />
+                <OnlineTable socket={ctx.socket} user={user} roomCode={ctx.roomCode}
+                    onLeaveHome={() => { out(); navigate('/'); }} onLeaveLobby={out} />
+            </>
+        );
+    }
 
     if (table) {
         const Table = table.mode === 'meld' ? MeldTable : IndianTable;

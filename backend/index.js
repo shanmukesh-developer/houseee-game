@@ -5,6 +5,7 @@ const dotenv = require('dotenv');
 const { Server } = require('socket.io');
 const { generateTicket, checkJaldi5, checkRow, checkFullHouse, checkFourCorners } = require('./utils/tambola');
 const { processLudoMove, canMoveAnyToken } = require('./utils/ludoEngine');
+const createRummy = require('./utils/rummyRooms');
 
 dotenv.config();
 const store = require('./db');
@@ -342,8 +343,12 @@ const drawNumberAutomatically = (code) => {
   }
 };
 
+// Online rummy tables (hands stay server-side, each player gets a personal view)
+const rummy = createRummy({ io, DB, recordWin });
+
 io.on('connection', (socket) => {
   console.log(`User connected: ${socket.id}`);
+  rummy.attach(socket);
 
   // General auth connect
   socket.on('connectUser', (userData) => {
@@ -2127,6 +2132,7 @@ io.on('connection', (socket) => {
     console.log(`User disconnected: ${socket.id}`);
     const u = Object.values(DB.users).find(x => x.socketId === socket.id);
     if (u) { u.socketId = null; store.savePlayer(u); }
+    rummy.onDisconnect(socket.id);
   });
 });
 
