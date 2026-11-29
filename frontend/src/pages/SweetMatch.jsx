@@ -803,26 +803,26 @@ export default function SweetMatch() {
                                 </div>
                             );
                         })}
-                        <div className="absolute inset-0" style={{ clipPath: 'inset(-3px)', zIndex: 2 }}>
+                        <div className="absolute inset-0 overflow-hidden rounded-[10px]" style={{ zIndex: 2 }}>
                         {cells.map(({ p, r, c }) => (
-                            <motion.div key={p.id} className="absolute grid place-items-center touch-none"
-                                initial={{ left: c * size, top: (p.fromR ?? -1) * size, opacity: p.fromR < 0 ? 0 : 1 }}
+                            <motion.div key={p.id} className="absolute left-0 top-0 grid place-items-center touch-none"
+                                initial={{ x: c * size, y: (p.fromR ?? -1) * size, opacity: p.fromR < 0 ? 0 : 1 }}
                                 animate={{
-                                    left: c * size, top: r * size,
+                                    x: c * size, y: r * size,
                                     opacity: clearing.has(p.id) ? 0 : 1,
                                     scale: clearing.has(p.id) ? 1.3 : isHint(r, c) ? [1, 1.13, 1] : 1,
-                                    x: shakeIds.includes(p.id) ? [0, -5, 5, -3, 0] : 0,
                                 }}
                                 transition={{
-                                    left: { type: 'spring', stiffness: 520, damping: 34 },
-                                    top: { type: 'spring', stiffness: 380, damping: 26 },
+                                    x: { type: 'spring', stiffness: 520, damping: 34 },
+                                    y: { type: 'spring', stiffness: 380, damping: 26 },
                                     opacity: { duration: 0.18 },
                                     scale: isHint(r, c) ? { repeat: Infinity, duration: 0.9 } : { duration: 0.2 },
-                                    x: { duration: 0.3 },
                                 }}
-                                style={{ width: size, height: size, zIndex: 2 }}
+                                style={{ width: size, height: size, zIndex: 2, willChange: 'transform' }}
                                 onPointerDown={(e) => onDown(r, c, e)}>
-                                <Candy t={p.t} sp={p.sp} size={candySize} />
+                                <div className={shakeIds.includes(p.id) ? 'sm-shake' : undefined}>
+                                    <Candy t={p.t} sp={p.sp} size={candySize} />
+                                </div>
                             </motion.div>
                         ))}
                         </div>

@@ -163,3 +163,9 @@ html, body { background: #070b18; overscroll-behavior: none; -webkit-tap-highlig
   background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.45), rgba(255,255,255,0.04) 60%);
   animation: bs-rise linear infinite; will-change: transform; }
 @keyframes bs-rise { from { transform: translate3d(0,0,0); opacity: 0; } 10% { opacity: 1; } to { transform: translate3d(14px,-105vh,0); opacity: 0; } }
+
+@keyframes sm-shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 50% { transform: translateX(5px); } 75% { transform: translateX(-3px); } }
+.sm-shake { animation: sm-shake 0.3s ease-out; }
+
+/* Phone app: no live backdrop blur (very slow in Android WebView); the translucent fills stay */
+html.native *, html.native *::before, html.native *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }

@@ -3,6 +3,8 @@ import { Capacitor } from '@capacitor/core';
 
 export async function setupNative() {
     if (!Capacitor.isNativePlatform()) return;
+    // Android WebView repaints backdrop blur every frame (big lag): the app turns it off.
+    document.documentElement.classList.add('native');
     const [{ App }, { StatusBar, Style }] = await Promise.all([
         import('@capacitor/app'),
         import('@capacitor/status-bar'),
