@@ -1,275 +1,356 @@
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useState, useContext, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppContext } from '../context/AppContext';
-import { Sparkles, Wallet, ShieldCheck, KeyRound, Crown, Trophy, Receipt, User } from 'lucide-react';
+import { Trophy, Wallet, Users, Play, X, Coins, LogIn, WifiOff, Home as HomeIcon, User, Shuffle, Swords, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import GameArt from '../components/GameArt';
+import { gameByKey, AVATARS } from '../games';
+import { playSound } from '../utils/audio';
+
+const newUserId = () => 'user_' + (crypto?.randomUUID?.().replace(/-/g, '').slice(0, 16) || Math.random().toString(36).slice(2, 14));
+
+// Games whose screens are routed in App.jsx (new ones are added here when they ship).
+const ROUTED = new Set(['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid']);
+
+const HERO = ['houseee', 'ludo', 'rummy', 'sweetmatch', 'bubbleshooter', 'snakesladders'];
+const SHELVES = [
+    { title: 'Party & Board', note: 'Play with friends', keys: ['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos'] },
+    { title: 'Solo Puzzles', note: 'Play anytime, even offline', keys: ['sweetmatch', 'bubbleshooter', 'blockblast'] },
+    { title: 'Cards', note: 'Practice tables vs smart bots', keys: ['rummy'] },
+    { title: 'Childhood Classics', note: 'The games from your first phone', keys: ['snake', 'dropball', 'spaceraid', 'laneracer'] },
+    { title: 'Retro Arcade', note: 'Old-school arcade, offline', keys: ['blockdrop', 'bricksmash', 'stardefender', 'paddleduel', 'tile2048'] },
+    { title: 'Arcade Arena', note: 'Fast real-time battles', keys: ['battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense'] },
+];
+
+function useConnection(socket) {
+    const [connected, setConnected] = useState(socket.connected);
+    useEffect(() => {
+        const on = () => setConnected(true);
+        const off = () => setConnected(false);
+        socket.on('connect', on);
+        socket.on('disconnect', off);
+        socket.on('connect_error', off);
+        return () => { socket.off('connect', on); socket.off('disconnect', off); socket.off('connect_error', off); };
+    }, [socket]);
+    return connected;
+}
+
+function GameCard({ g, onOpen, i }) {
+    return (
+        <motion.button
+            initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0, transition: { delay: 0.04 * i } }}
+            whileTap={{ scale: 0.96 }}
+            onClick={() => onOpen(g)}
+            className="relative shrink-0 w-[42vw] max-w-[180px] aspect-[3/4] rounded-[22px] overflow-hidden text-left border border-white/10 snap-start"
+            style={{ boxShadow: `0 16px 30px -16px ${g.accent}` }}
+        >
+            <GameArt game={g} className="absolute inset-0 w-full h-full" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent" />
+            <span className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/45 backdrop-blur flex items-center gap-1">
+                <Users size={10} /> {g.players}
+            </span>
+            {g.solo && <span className="absolute top-2 right-2 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-white/90 text-slate-900">Solo</span>}
+            <div className="absolute bottom-0 inset-x-0 p-3">
+                <div className="font-display font-extrabold text-[17px] leading-tight drop-shadow">{g.title}</div>
+                <div className="text-[11px] text-white/75 truncate">{g.subtitle}</div>
+            </div>
+        </motion.button>
+    );
+}
 
 export default function Home() {
     const { user, setUser, socket, roomCode, gameType } = useContext(AppContext);
     const [nameInput, setNameInput] = useState(user?.name || '');
+    const [avatar, setAvatar] = useState(user?.avatar || AVATARS[0]);
     const [joinCode, setJoinCode] = useState('');
-    const [selectedGame, setSelectedGame] = useState('houseee');
+    const [sheetGame, setSheetGame] = useState(null);
+    const [joinOpen, setJoinOpen] = useState(false);
+    const [profileFor, setProfileFor] = useState(null); // action waiting for a name
+    const [pending, setPending] = useState(false);
+    const [slide, setSlide] = useState(0);
+    const connected = useConnection(socket);
     const navigate = useNavigate();
+    const timer = useRef(null);
 
-    // Whenever we successfully receive a roomCode, navigate to the correct room type
     useEffect(() => {
         if (roomCode && gameType) {
-            if (gameType === 'houseee') navigate('/room');
-            if (gameType === 'tictactoe') navigate('/tictactoe');
-            if (gameType === 'sos') navigate('/sos');
-            if (gameType === 'snakesladders') navigate('/snakesladders');
-            if (gameType === 'ludo') navigate('/ludo');
-            if (gameType === 'blockblast') navigate('/blockblast');
-            if (gameType === 'territorywar') navigate('/territorywar');
-            if (gameType === 'agargame') navigate('/agargame');
-            if (gameType === 'battleroyale') navigate('/battleroyale');
-            if (gameType === 'bombergrid') navigate('/bombergrid');
-            if (gameType === 'coredefense') navigate('/coredefense');
-            if (gameType === 'cararena') navigate('/cararena');
+            setPending(false);
+            const g = gameByKey(gameType);
+            navigate(g ? g.route : '/room');
         }
     }, [roomCode, gameType, navigate]);
 
-    const handleHostGame = () => {
-        if (!nameInput.trim() && !user) return;
+    useEffect(() => {
+        const stop = () => setPending(false);
+        socket.on('errorMsg', stop);
+        return () => socket.off('errorMsg', stop);
+    }, [socket]);
 
-        let currentUser = user;
-        if (!currentUser) {
-            currentUser = {
-                id: 'user_' + Math.random().toString(36).substr(2, 9),
-                name: nameInput,
-                walletBalance: 100,
-                role: nameInput.toLowerCase() === 'admin' ? 'admin' : 'player'
-            };
-            setUser(currentUser);
-        }
+    // hero auto-advance
+    useEffect(() => {
+        timer.current = setInterval(() => setSlide(s => (s + 1) % HERO.length), 4500);
+        return () => clearInterval(timer.current);
+    }, []);
+    const goSlide = (n) => { clearInterval(timer.current); setSlide((n + HERO.length) % HERO.length); };
 
-        socket.emit('createRoom', { userId: currentUser.id, userFallback: currentUser, gameType: selectedGame });
+    // run an action; if we don't know the player yet, ask first
+    const withPlayer = (action) => {
+        if (user) return action(user);
+        setProfileFor(() => action);
+    };
+    const saveProfile = () => {
+        const name = nameInput.trim();
+        if (!name) return;
+        const created = { id: newUserId(), name: name.slice(0, 24), avatar, walletBalance: 0, role: 'player' };
+        setUser(created);
+        playSound('join');
+        const next = profileFor;
+        setProfileFor(null);
+        if (next) setTimeout(() => next(created), 50);
     };
 
-    const handleJoinGame = (e) => {
-        e.preventDefault();
-        if (!nameInput.trim() && !user) return;
+    const host = (key) => withPlayer((me) => {
+        const g = gameByKey(key);
+        setSheetGame(null);
+        if (g?.solo) { navigate(g.route); return; }
+        setPending(true);
+        socket.emit('createRoom', { userId: me.id, userFallback: me, gameType: key });
+    });
 
-        let currentUser = user;
-        if (!currentUser) {
-            currentUser = {
-                id: 'user_' + Math.random().toString(36).substr(2, 9),
-                name: nameInput,
-                walletBalance: 20,
-                role: nameInput.toLowerCase() === 'admin' ? 'admin' : 'player'
-            };
-            setUser(currentUser);
-        }
-
-        if (joinCode.length === 5) {
-            socket.emit('joinRoom', { userId: currentUser.id, roomCode: joinCode.toUpperCase(), userFallback: currentUser });
-        } else {
-            alert('Room code must be 5 characters');
-        }
+    const join = (e) => {
+        e?.preventDefault();
+        const code = joinCode.trim().toUpperCase();
+        if (code.length !== 5) return;
+        withPlayer((me) => {
+            setPending(true);
+            setJoinOpen(false);
+            socket.emit('joinRoom', { userId: me.id, roomCode: code, userFallback: me });
+        });
     };
+
+    const quickSolo = () => {
+        const solos = ['sweetmatch', 'bubbleshooter', 'blockblast', 'snake', 'blockdrop', 'bricksmash', 'stardefender', 'tile2048', 'dropball', 'laneracer', 'spaceraid'].filter(k => ROUTED.has(k));
+        host(solos[Math.floor(Math.random() * solos.length)]);
+    };
+
+    const hero = gameByKey(HERO[slide]);
 
     return (
-        <div className="min-h-screen flex flex-col items-center justify-center p-4">
-            <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="glass-panel p-8 md:p-12 w-full max-w-lg text-center relative overflow-hidden"
-            >
-                <div className="absolute top-0 right-0 p-4 opacity-10">
-                    <Sparkles size={120} />
+        <div className="min-h-screen pb-32 text-white">
+            <div className="pointer-events-none fixed inset-0 -z-10 hub-backdrop" />
+
+            {/* Top bar: player identity like a game profile */}
+            <header className="sticky top-0 z-30 px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 bg-[#070b18]/85 backdrop-blur-xl">
+                <div className="max-w-3xl mx-auto flex items-center gap-3">
+                    <button onClick={() => (user ? navigate('/profile') : setProfileFor(() => () => {}))} className="flex items-center gap-2.5 min-w-0">
+                        <span className="relative w-11 h-11 shrink-0 rounded-2xl grid place-items-center text-2xl bg-gradient-to-br from-violet-500 to-sky-500 p-[2px]">
+                            <span className="w-full h-full rounded-[14px] bg-[#0b1029] grid place-items-center">{user?.avatar || '🎮'}</span>
+                        </span>
+                        <span className="text-left min-w-0">
+                            <span className="block font-display font-extrabold text-base leading-tight truncate max-w-[150px]">{user ? user.name : 'Guest player'}</span>
+                            <span className="block text-[10px] font-bold uppercase tracking-[0.18em] text-sky-300">{user ? `${user.gamesWon || 0} wins` : 'Tap to set name'}</span>
+                        </span>
+                    </button>
+                    <div className="ml-auto flex items-center gap-2">
+                        {!connected && <span className="text-amber-300 animate-pulse" title="Connecting to game server"><WifiOff size={18} /></span>}
+                        <button onClick={() => user && navigate('/ledger')} className="flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full bg-gradient-to-b from-amber-300/20 to-amber-500/10 border border-amber-300/40">
+                            <span className="w-6 h-6 rounded-full grid place-items-center bg-gradient-to-br from-yellow-200 to-amber-500 shadow-inner"><Coins size={13} className="text-amber-900" /></span>
+                            <span className="font-black text-amber-200">{Number(user?.walletBalance || 0).toLocaleString('en-IN')}</span>
+                        </button>
+                    </div>
                 </div>
+            </header>
 
-                <h1 className="text-5xl md:text-6xl font-black mb-2 tracking-tighter bg-clip-text text-transparent bg-gradient-to-r from-neonGreen to-action drop-shadow-[0_0_15px_rgba(57,255,20,0.5)]">
-                    HOUSEEE...
-                </h1>
-                <p className="text-slate-400 text-lg mb-8 font-light">Private Games for Real Friends.</p>
-
-                {(!user) && (
-                    <div className="text-left mb-6">
-                        <label className="block text-slate-400 text-sm mb-2 ml-1">Choose your identity</label>
-                        <input
-                            type="text"
-                            value={nameInput}
-                            onChange={(e) => setNameInput(e.target.value)}
-                            placeholder="Enter your name..."
-                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-4 text-white placeholder-slate-500 focus:outline-none focus:border-action focus:ring-1 focus:ring-action transition-all"
-                            required
-                        />
+            <main className="max-w-3xl mx-auto space-y-6">
+                {!connected && (
+                    <div className="mx-4 rounded-2xl border border-amber-400/30 bg-amber-400/10 text-amber-200 text-xs px-4 py-2.5">
+                        Waking the game server… multiplayer is ready in under a minute. Solo games work right now.
                     </div>
                 )}
 
-                {user && (
-                    <div className="bg-slate-800/80 rounded-xl p-4 border border-slate-700 mb-6 relative overflow-hidden group hover:border-slate-600 transition-colors">
-                        <div className="flex justify-between items-center mb-2 relative z-10">
-                            <span className="text-slate-400">Welcome back,</span>
-                            <span className="font-bold text-white text-xl">{user.name}</span>
+                {/* Hero carousel */}
+                <section className="px-4">
+                    <div className="relative rounded-[28px] overflow-hidden aspect-[16/11] border border-white/10 shadow-[0_24px_50px_-20px_rgba(0,0,0,0.9)]">
+                        <AnimatePresence initial={false}>
+                            <motion.div key={hero.key} className="absolute inset-0"
+                                initial={{ opacity: 0, scale: 1.06 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}
+                                transition={{ duration: 0.6 }}
+                                drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.2}
+                                onDragEnd={(_, info) => { if (info.offset.x < -40) goSlide(slide + 1); else if (info.offset.x > 40) goSlide(slide - 1); }}
+                            >
+                                <GameArt game={hero} className="absolute inset-0 w-full h-full" />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent" />
+                                <div className="absolute bottom-0 inset-x-0 p-5">
+                                    <span className="text-[10px] font-black uppercase tracking-[0.25em] px-2 py-1 rounded-md" style={{ background: hero.accent, color: '#0b1029' }}>
+                                        {hero.solo ? 'Solo' : 'Multiplayer'}
+                                    </span>
+                                    <h1 className="mt-2 text-4xl font-black leading-none drop-shadow-lg">{hero.title}</h1>
+                                    <p className="text-sm text-white/80 mt-1">{hero.subtitle} · {hero.players} players</p>
+                                </div>
+                                <button disabled={pending} onClick={() => host(hero.key)}
+                                    className="absolute right-4 bottom-5 w-16 h-16 rounded-full grid place-items-center text-slate-900 font-black shadow-[0_10px_25px_-6px_rgba(0,0,0,0.8)] disabled:opacity-60"
+                                    style={{ background: `radial-gradient(circle at 35% 30%, #fff, ${hero.accent} 60%)` }}
+                                    aria-label={`Play ${hero.title}`}>
+                                    <Play size={26} fill="currentColor" className="ml-1" />
+                                </button>
+                            </motion.div>
+                        </AnimatePresence>
+                        <div className="absolute top-3 right-3 flex gap-1.5">
+                            {HERO.map((k, i) => (
+                                <button key={k} onClick={() => goSlide(i)} data-fx="off" aria-label={`Show ${k}`}
+                                    className={`h-1.5 rounded-full transition-all ${i === slide ? 'w-6 bg-white' : 'w-1.5 bg-white/45'}`} />
+                            ))}
                         </div>
-                        <div className="flex justify-between items-center bg-slate-900 rounded-lg p-3 relative z-10">
-                            <div className="flex items-center gap-2 text-action">
-                                <Wallet size={20} />
-                                <span>Wallet Balance</span>
+                    </div>
+                </section>
+
+                {/* Quick actions */}
+                <section className="px-4 grid grid-cols-3 gap-2.5">
+                    {[
+                        { label: 'Play with friends', icon: Swords, grad: 'from-emerald-400 to-teal-600', on: () => setSheetGame(gameByKey('ludo')) },
+                        { label: 'Join a room', icon: LogIn, grad: 'from-sky-400 to-indigo-600', on: () => setJoinOpen(true) },
+                        { label: 'Quick solo', icon: Shuffle, grad: 'from-fuchsia-400 to-pink-600', on: quickSolo },
+                    ].map(a => (
+                        <button key={a.label} onClick={a.on} className={`relative rounded-2xl p-3 pt-4 text-left bg-gradient-to-br ${a.grad} overflow-hidden shadow-[0_12px_24px_-14px_rgba(0,0,0,0.9)]`}>
+                            <span className="absolute -right-3 -top-3 w-14 h-14 rounded-full bg-white/15" />
+                            <a.icon size={22} className="relative" />
+                            <span className="relative block mt-2 text-[13px] font-extrabold leading-tight">{a.label}</span>
+                        </button>
+                    ))}
+                </section>
+
+                {/* Shelves */}
+                {SHELVES.filter(shelf => shelf.keys.some(k => ROUTED.has(k))).map(shelf => (
+                    <section key={shelf.title}>
+                        <div className="px-4 flex items-end justify-between mb-2.5">
+                            <div>
+                                <h2 className="text-xl font-extrabold leading-tight">{shelf.title}</h2>
+                                <p className="text-xs text-slate-400">{shelf.note}</p>
                             </div>
-                            <span className="text-2xl font-bold text-neonGreen">₹{user.walletBalance}</span>
+                            <ChevronRight size={18} className="text-slate-500" />
                         </div>
-                        <div className="flex gap-2 mt-4 relative z-10 w-full">
-                            <button onClick={() => navigate('/profile')} className="flex-1 bg-action/10 hover:bg-action/20 text-action border border-action/20 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-colors">
-                                <User size={16} /> Profile
-                            </button>
-                            <button onClick={() => navigate('/ledger')} className="flex-1 bg-slate-700/50 hover:bg-slate-700 text-slate-300 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-colors">
-                                <Receipt size={16} /> Ledger
-                            </button>
-                            <button onClick={() => navigate('/leaderboard')} className="flex-1 bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-500 border border-yellow-500/20 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-colors">
-                                <Trophy size={16} /> Leaders
-                            </button>
+                        <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-2 snap-x snap-mandatory">
+                            {shelf.keys.filter(k => ROUTED.has(k)).map((k, i) => gameByKey(k) && <GameCard key={k} g={gameByKey(k)} i={i} onOpen={setSheetGame} />)}
                         </div>
-                    </div>
+                    </section>
+                ))}
+            </main>
+
+            {/* Bottom nav */}
+            <nav className="fixed bottom-0 inset-x-0 z-30 pb-[max(env(safe-area-inset-bottom),10px)] pt-2 px-4 bg-gradient-to-t from-[#070b18] via-[#070b18]/95 to-transparent">
+                <div className="max-w-md mx-auto grid grid-cols-4 gap-1 p-1.5 rounded-[22px] bg-slate-900/90 border border-white/10 backdrop-blur">
+                    <button className="dock-btn text-white bg-white/10"><HomeIcon size={20} /><span>Home</span></button>
+                    <button onClick={() => navigate('/leaderboard')} className="dock-btn text-amber-300"><Trophy size={20} /><span>Leaders</span></button>
+                    <button onClick={() => withPlayer(() => navigate('/ledger'))} className="dock-btn text-sky-300"><Wallet size={20} /><span>Wallet</span></button>
+                    <button onClick={() => withPlayer(() => navigate('/profile'))} className="dock-btn text-violet-300"><User size={20} /><span>Profile</span></button>
+                </div>
+            </nav>
+
+            {/* Game sheet */}
+            <AnimatePresence>
+                {sheetGame && (
+                    <motion.div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setSheetGame(null)} />
+                        <motion.div
+                            initial={{ y: 60, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 60, opacity: 0 }}
+                            transition={{ type: 'spring', damping: 26, stiffness: 300 }}
+                            className="relative w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] overflow-hidden bg-slate-950 border border-white/10 pb-[env(safe-area-inset-bottom)]"
+                        >
+                            <div className="relative h-52">
+                                <GameArt game={sheetGame} className="absolute inset-0 w-full h-full" />
+                                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 to-transparent" />
+                                <button onClick={() => setSheetGame(null)} className="absolute top-3 right-3 p-2 rounded-full bg-black/50" aria-label="Close"><X size={18} /></button>
+                            </div>
+                            <div className="px-5 pb-5 -mt-8 relative">
+                                <h3 className="text-3xl font-black">{sheetGame.title}</h3>
+                                <p className="text-sm mt-1 font-semibold" style={{ color: sheetGame.accent }}>{sheetGame.subtitle} · {sheetGame.players} players</p>
+                                <p className="text-slate-300 text-sm mt-3 leading-relaxed">{sheetGame.howTo}</p>
+                                <button disabled={pending} onClick={() => host(sheetGame.key)} className="mt-5 w-full btn-primary text-lg"
+                                    style={{ background: `linear-gradient(135deg, ${sheetGame.accent}, ${sheetGame.to})` }}>
+                                    <Play size={20} fill="currentColor" /> {sheetGame.solo ? 'Play now' : pending ? 'Opening room…' : 'Create room'}
+                                </button>
+                                {!sheetGame.solo && (
+                                    <button onClick={() => { setSheetGame(null); setJoinOpen(true); }} className="mt-2 w-full py-3 rounded-2xl bg-white/5 border border-white/10 font-bold text-slate-200">
+                                        Join a friend's room
+                                    </button>
+                                )}
+                                {sheetGame.pass && (
+                                    <div className="mt-3 rounded-2xl bg-white/[0.04] border border-white/10 p-3">
+                                        <div className="text-xs font-bold text-slate-300 mb-2">📱 Pass &amp; Play — friends on this phone, offline</div>
+                                        <div className="flex gap-2">
+                                            {[2, 3, 4].filter(n => n <= sheetGame.pass).map(n => (
+                                                <button key={n} onClick={() => { setSheetGame(null); navigate(`${sheetGame.route}?mode=pass&players=${n}`); }}
+                                                    className="flex-1 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-b from-slate-700 to-slate-800 border border-white/10">
+                                                    {n} players
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                                {sheetGame.cpu && (
+                                    <div className="mt-3 rounded-2xl bg-white/[0.04] border border-white/10 p-3">
+                                        <div className="text-xs font-bold text-slate-300 mb-2">🤖 Play vs Computer — works offline</div>
+                                        <div className="flex gap-2">
+                                            {Array.from({ length: sheetGame.cpu }, (_, i) => i + 1).map(n => (
+                                                <button key={n} onClick={() => { setSheetGame(null); navigate(`${sheetGame.route}?mode=cpu&bots=${n}`); }}
+                                                    className="flex-1 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-b from-slate-700 to-slate-800 border border-white/10">
+                                                    {sheetGame.cpu === 1 ? 'Play now' : `vs ${n} bot${n > 1 ? 's' : ''}`}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </motion.div>
+                    </motion.div>
                 )}
+            </AnimatePresence>
 
-                {/* GAME SELECTION */}
-                <div className="mb-6 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2">
-                    <button
-                        onClick={() => setSelectedGame('houseee')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'houseee' ? 'bg-highlight/20 border-highlight text-highlight shadow-[0_0_15px_rgba(57,255,20,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <Sparkles size={24} className="mb-1" />
-                        <span className="text-[10px] font-bold uppercase tracking-wider">Houseee</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('tictactoe')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'tictactoe' ? 'bg-blue-500/20 border-blue-500 text-blue-500 shadow-[0_0_15px_rgba(59,130,246,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="text-xl font-black mb-1 leading-none tracking-widest px-1">X O</div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Tic Tac Toe</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('sos')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'sos' ? 'bg-red-500/20 border-red-500 text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="text-xl font-black mb-1 leading-none tracking-widest px-1">SOS</div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">S O S</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('snakesladders')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'snakesladders' ? 'bg-green-500/20 border-green-500 text-green-500 shadow-[0_0_15px_rgba(34,197,94,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="text-xl font-black mb-1 leading-none tracking-widest px-1">⚄</div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Snakes&Lad</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('ludo')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'ludo' ? 'bg-purple-500/20 border-purple-500 text-purple-500 shadow-[0_0_15px_rgba(168,85,247,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="text-xl font-black mb-1 leading-none tracking-widest px-1">✚</div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Ludo</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('blockblast')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'blockblast' ? 'bg-orange-500/20 border-orange-500 text-orange-500 shadow-[0_0_15px_rgba(249,115,22,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="grid grid-cols-2 gap-[1px] mb-1 opacity-90"><div className="w-2.5 h-2.5 bg-current rounded-sm"></div><div className="w-2.5 h-2.5 bg-current rounded-sm"></div><div className="w-2.5 h-2.5 bg-current rounded-sm"></div><div className="w-2.5 h-2.5 bg-current rounded-sm"></div></div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Blast</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('territorywar')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'territorywar' ? 'bg-cyan-500/20 border-cyan-500 text-cyan-500 shadow-[0_0_15px_rgba(6,182,212,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="grid grid-cols-3 gap-0.5 mb-1 opacity-90 w-5 h-5">
-                            <div className="bg-red-500"></div><div className="bg-blue-500"></div><div className="bg-green-500"></div>
-                            <div className="bg-red-500"></div><div className="bg-yellow-500"></div><div className="bg-green-500"></div>
-                            <div className="bg-purple-500"></div><div className="bg-yellow-500"></div><div className="bg-cyan-500"></div>
-                        </div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center flex items-center justify-center">Territory <br /> War</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('agargame')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'agargame' ? 'bg-pink-500/20 border-pink-500 text-pink-500 shadow-[0_0_15px_rgba(236,72,153,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <div className="relative w-6 h-6 mb-1">
-                            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full border-2 border-current"></div>
-                            <div className="absolute top-0 right-0 w-1.5 h-1.5 rounded-full bg-current"></div>
-                            <div className="absolute bottom-1 left-0 w-1 h-1 rounded-full bg-current"></div>
-                        </div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Agar</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('battleroyale')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'battleroyale' ? 'bg-orange-500/20 border-orange-500 text-orange-500 shadow-[0_0_15px_rgba(249,115,22,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <svg className="w-6 h-6 mb-1 opacity-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="8" y1="12" x2="16" y2="12" /></svg>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center flex items-center justify-center">Battle<br />Royale</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('bombergrid')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'bombergrid' ? 'bg-red-500/20 border-red-500 text-red-500 shadow-[0_0_15px_rgba(239,68,68,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <svg className="w-6 h-6 mb-1 opacity-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="14" r="4" /><path d="M10.5 11.5L14 8" /><circle cx="15" cy="7" r="1" fill="currentColor" /><path d="M12 4h4v4" /></svg>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Bomber<br />Grid</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('coredefense')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'coredefense' ? 'bg-indigo-500/20 border-indigo-500 text-indigo-400 shadow-[0_0_15px_rgba(99,102,241,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <ShieldCheck size={24} className="mb-1" />
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center flex items-center justify-center">Core<br />Defense</span>
-                    </button>
-                    <button
-                        onClick={() => setSelectedGame('cararena')}
-                        className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${selectedGame === 'cararena' ? 'bg-yellow-500/20 border-yellow-500 text-yellow-500 shadow-[0_0_15px_rgba(234,179,8,0.3)]' : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`}
-                    >
-                        <svg className="w-6 h-6 mb-1 opacity-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></svg>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-center">Car<br />Arena</span>
-                    </button>
-                </div>
+            {/* Join modal */}
+            <AnimatePresence>
+                {joinOpen && (
+                    <motion.div className="fixed inset-0 z-50 grid place-items-center px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                        <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setJoinOpen(false)} />
+                        <motion.form onSubmit={join} initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="relative w-full max-w-sm rounded-3xl p-6 bg-slate-900 border border-white/10 text-center">
+                            <LogIn size={32} className="mx-auto text-sky-300" />
+                            <h3 className="mt-2 text-2xl font-black">Join a room</h3>
+                            <p className="text-sm text-slate-400">Type the 5-letter code your friend shared.</p>
+                            <input autoFocus value={joinCode} maxLength={5}
+                                onChange={(e) => setJoinCode(e.target.value.replace(/[^a-z0-9]/gi, '').toUpperCase())}
+                                placeholder="ABCDE"
+                                className="mt-4 w-full bg-slate-950 border-2 border-slate-700 focus:border-sky-400 rounded-2xl py-4 text-center font-mono text-3xl tracking-[0.4em] outline-none uppercase" />
+                            <button type="submit" disabled={joinCode.length !== 5 || pending} className="mt-4 w-full btn-primary" style={{ background: 'linear-gradient(135deg,#38bdf8,#4f46e5)' }}>
+                                {pending ? 'Joining…' : 'Join'}
+                            </button>
+                        </motion.form>
+                    </motion.div>
+                )}
+            </AnimatePresence>
 
-                <div className="space-y-4">
-                    <button
-                        onClick={handleHostGame}
-                        disabled={!user && !nameInput.trim()}
-                        className={`btn-neon w-full flex items-center justify-center gap-2 text-lg py-4 ${(!user && !nameInput) ? 'opacity-50' : ''}`}
-                        style={{
-                            backgroundColor: selectedGame === 'tictactoe' ? 'rgba(59, 130, 246, 0.2)' : selectedGame === 'sos' ? 'rgba(239, 68, 68, 0.2)' : selectedGame === 'snakesladders' ? 'rgba(34, 197, 94, 0.2)' : selectedGame === 'ludo' ? 'rgba(168, 85, 247, 0.2)' : selectedGame === 'blockblast' ? 'rgba(249, 115, 22, 0.2)' : selectedGame === 'territorywar' ? 'rgba(6, 182, 212, 0.2)' : selectedGame === 'agargame' ? 'rgba(236, 72, 153, 0.2)' : selectedGame === 'battleroyale' ? 'rgba(249, 115, 22, 0.2)' : selectedGame === 'bombergrid' ? 'rgba(239, 68, 68, 0.2)' : selectedGame === 'coredefense' ? 'rgba(99, 102, 241, 0.2)' : selectedGame === 'cararena' ? 'rgba(234, 179, 8, 0.2)' : undefined,
-                            borderColor: selectedGame === 'tictactoe' ? '#3B82F6' : selectedGame === 'sos' ? '#EF4444' : selectedGame === 'snakesladders' ? '#22C55E' : selectedGame === 'ludo' ? '#A855F7' : selectedGame === 'blockblast' ? '#F97316' : selectedGame === 'territorywar' ? '#06B6D4' : selectedGame === 'agargame' ? '#EC4899' : selectedGame === 'battleroyale' ? '#F97316' : selectedGame === 'bombergrid' ? '#EF4444' : selectedGame === 'coredefense' ? '#6366F1' : selectedGame === 'cararena' ? '#EAB308' : undefined,
-                            color: selectedGame === 'tictactoe' ? '#3B82F6' : selectedGame === 'sos' ? '#EF4444' : selectedGame === 'snakesladders' ? '#22C55E' : selectedGame === 'ludo' ? '#A855F7' : selectedGame === 'blockblast' ? '#F97316' : selectedGame === 'territorywar' ? '#06B6D4' : selectedGame === 'agargame' ? '#EC4899' : selectedGame === 'battleroyale' ? '#F97316' : selectedGame === 'bombergrid' ? '#EF4444' : selectedGame === 'coredefense' ? '#818CF8' : selectedGame === 'cararena' ? '#FACC15' : undefined,
-                        }}
-                    >
-                        <Crown fill="currentColor" /> Host {selectedGame.toUpperCase()} Game
-                    </button>
-
-                    <div className="flex items-center gap-4 text-slate-500 text-sm my-4">
-                        <div className="flex-1 h-px bg-slate-800"></div>
-                        <span>OR JOIN EXISTING</span>
-                        <div className="flex-1 h-px bg-slate-800"></div>
-                    </div>
-
-                    <form onSubmit={handleJoinGame} className="flex gap-2">
-                        <input
-                            type="text"
-                            placeholder="5-Digit Code"
-                            maxLength={5}
-                            value={joinCode}
-                            onChange={(e) => setJoinCode(e.target.value)}
-                            className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-4 text-center tracking-[0.5em] font-mono text-xl text-white uppercase focus:border-highlight focus:outline-none"
-                            required
-                        />
-                        <button
-                            type="submit"
-                            disabled={!user && !nameInput.trim()}
-                            className="bg-highlight text-black font-bold px-6 rounded-xl hover:bg-neonGreen transition-colors whitespace-nowrap"
-                        >
-                            <KeyRound size={24} />
-                        </button>
-                    </form>
-
-                    {user?.role === 'admin' && (
-                        <button
-                            onClick={() => navigate('/admin')}
-                            className="w-full text-slate-400 hover:text-white transition-colors flex items-center justify-center gap-2 mt-4"
-                        >
-                            <ShieldCheck size={18} /> Master Admin Panel
-                        </button>
-                    )}
-                </div>
-            </motion.div>
+            {/* First-time player setup */}
+            <AnimatePresence>
+                {profileFor !== null && (
+                    <motion.div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                        <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={() => setProfileFor(null)} />
+                        <motion.div initial={{ y: 60 }} animate={{ y: 0 }} className="relative w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] p-6 bg-slate-950 border border-white/10 pb-[max(env(safe-area-inset-bottom),24px)]">
+                            <h3 className="text-2xl font-black">Create your player</h3>
+                            <p className="text-sm text-slate-400">Friends see this in every game.</p>
+                            <div className="mt-4 grid grid-cols-6 gap-2">
+                                {AVATARS.map(a => (
+                                    <button key={a} onClick={() => setAvatar(a)}
+                                        className={`aspect-square rounded-2xl text-2xl grid place-items-center transition-all ${avatar === a ? 'bg-violet-500/30 border-2 border-violet-400 scale-110' : 'bg-slate-800 border border-slate-700'}`}>{a}</button>
+                                ))}
+                            </div>
+                            <input autoFocus value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={24} placeholder="Your name"
+                                onKeyDown={(e) => e.key === 'Enter' && saveProfile()}
+                                className="mt-4 w-full bg-slate-900 border border-slate-700 rounded-2xl px-4 py-3.5 text-white placeholder-slate-500 outline-none focus:border-violet-400" />
+                            <button onClick={saveProfile} disabled={!nameInput.trim()} className="mt-4 w-full btn-primary" style={{ background: 'linear-gradient(135deg,#a855f7,#6366f1)' }}>
+                                Let's play
+                            </button>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
         </div>
     );
 }

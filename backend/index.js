@@ -7,6 +7,7 @@ const { generateTicket, checkJaldi5, checkRow, checkFullHouse, checkFourCorners 
 const { processLudoMove, canMoveAnyToken } = require('./utils/ludoEngine');
 
 dotenv.config();
+const store = require('./db');
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -30,7 +31,7 @@ const Transactions = []; // Array to store transaction ledger: { id, userId, use
 const addTransaction = (userId, type, amount, description) => {
   const user = DB.users[userId];
   if (user) {
-    Transactions.push({
+    const tx = {
       id: Date.now() + Math.random(),
       userId,
       userName: user.name,
@@ -38,9 +39,54 @@ const addTransaction = (userId, type, amount, description) => {
       amount,
       date: new Date().toISOString(),
       description
-    });
+    };
+    Transactions.push(tx);
+    if (Transactions.length > 5000) Transactions.shift();
+    store.saveTransaction(user, tx);
   }
 };
+
+// Starting coins for a brand-new player. The server, not the app, decides this.
+const STARTING_COINS = Number(process.env.STARTING_COINS || 100);
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+
+// College name typed or picked in the app: single spaces, max 40 chars.
+const cleanCollege = (value) => (typeof value === 'string'
+  ? [...value].filter(c => c >= ' ' && c !== '<' && c !== '>').join('').replace(/\s+/g, ' ').trim().slice(0, 40).trim()
+  : '');
+
+// Registers (or refreshes) a player. Wallet and role always come from the
+// server's own records, never from what the app sends.
+const registerUser = (clientUser, socketId) => {
+  if (!clientUser || typeof clientUser.id !== 'string' || !/^[\w-]{3,64}$/.test(clientUser.id)) return null;
+  const name = String(clientUser.name || 'Player').trim().slice(0, 24) || 'Player';
+  let user = DB.users[clientUser.id];
+  if (!user) {
+    user = { id: clientUser.id, name, walletBalance: STARTING_COINS, role: 'player', gamesPlayed: 0, gamesWon: 0 };
+    DB.users[user.id] = user;
+  }
+  user.name = name;
+  if (clientUser.avatar && typeof clientUser.avatar === 'string') user.avatar = clientUser.avatar.slice(0, 16);
+  if (clientUser.clan && typeof clientUser.clan === 'string') user.clan = clientUser.clan.slice(0, 24);
+  // Only a non-empty college from the app replaces the saved one (a device that
+  // doesn't know it yet must not wipe it); clearing goes through POST /api/profile.
+  const college = cleanCollege(clientUser.college);
+  if (college) user.college = college;
+  if (socketId) user.socketId = socketId;
+  store.savePlayer(user);
+  return user;
+};
+
+// Counts a win for the player and returns them (used inside winnerDeclared emits).
+const recordWin = (userId) => {
+  const u = DB.users[userId];
+  if (!u) return { name: 'Player' };
+  u.gamesWon = (u.gamesWon || 0) + 1;
+  return u;
+};
+const recordGameJoin = (u) => { if (u) u.gamesPlayed = (u.gamesPlayed || 0) + 1; };
+
+const publicUser = (u) => u && ({ id: u.id, name: u.name, walletBalance: u.walletBalance, role: u.role, avatar: u.avatar, gamesPlayed: u.gamesPlayed || 0, gamesWon: u.gamesWon || 0, college: u.college || null });
 
 const generateRoomCode = () => {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -50,12 +96,39 @@ const generateRoomCode = () => {
 };
 
 app.get('/', (req, res) => {
-  res.send({ status: 'HOUSEEE Backend Running', db: DB });
+  res.send({
+    status: 'Game Zone server running',
+    database: store.enabled() ? 'supabase' : 'memory-only',
+    playersOnline: Object.values(DB.users).filter(u => u.socketId).length,
+    rooms: Object.keys(DB.rooms).length
+  });
 });
 
-app.post('/api/admin/wallet', (req, res) => {
-  const { userId, amount, action } = req.body;
+app.get('/healthz', (req, res) => res.send('ok'));
+
+const requireAdmin = (req, res, next) => {
+  if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) return res.status(401).json({ error: 'Admin key required' });
+  next();
+};
+
+// Unlocks admin role for a player who knows ADMIN_KEY (set on Render).
+app.post('/api/admin/login', requireAdmin, (req, res) => {
+  const user = DB.users[req.body.userId];
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  user.role = 'admin';
+  store.savePlayer(user);
+  res.json({ success: true, user: publicUser(user) });
+});
+
+app.get('/api/admin/players', requireAdmin, (req, res) => {
+  res.json(Object.values(DB.users).map(publicUser).sort((a, b) => a.name.localeCompare(b.name)));
+});
+
+app.post('/api/admin/wallet', requireAdmin, (req, res) => {
+  const { userId, action } = req.body;
+  const amount = Number(req.body.amount);
   if (!DB.users[userId]) return res.status(404).json({ error: 'User not found' });
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) return res.status(400).json({ error: 'Bad amount' });
 
   if (action === 'add') {
     DB.users[userId].walletBalance += amount;
@@ -75,21 +148,119 @@ app.post('/api/admin/wallet', (req, res) => {
     }
   });
 
-  res.json({ success: true, user: DB.users[userId] });
+  const u = DB.users[userId];
+  if (u.socketId) io.to(u.socketId).emit('walletUpdate', u.walletBalance);
+  res.json({ success: true, user: publicUser(u) });
 });
 
 // APIs for Leaderboard and Ledger
-app.get('/api/leaderboard', (req, res) => {
-  const sortedUsers = Object.values(DB.users)
-    .filter(u => u.role !== 'admin')
-    .sort((a, b) => b.walletBalance - a.walletBalance)
-    .slice(0, 10);
-  res.json(sortedUsers);
+const LEADERBOARD_SIZE = 50;
+const byWinsThenCoins = (a, b) => (b.gamesWon || 0) - (a.gamesWon || 0) || (Number(b.walletBalance) || 0) - (Number(a.walletBalance) || 0);
+const boardEntry = (u) => {
+  const live = DB.users[u.id];
+  return {
+    id: u.id,
+    name: u.name,
+    avatar: u.avatar || null,
+    college: u.college || live?.college || null,
+    gamesWon: u.gamesWon || 0,
+    gamesPlayed: u.gamesPlayed || 0,
+    walletBalance: Number(u.walletBalance) || 0,
+  };
+};
+const rankedPlayers = () => Object.values(DB.users).filter(u => u.role !== 'admin').sort(byWinsThenCoins);
+
+app.get('/api/leaderboard', async (req, res) => {
+  try {
+    const fromDb = await store.getLeaderboard(LEADERBOARD_SIZE);
+    if (fromDb) return res.json(fromDb.map(boardEntry));
+  } catch (err) {
+    console.error('[leaderboard]', err.message);
+  }
+  res.json(rankedPlayers().slice(0, LEADERBOARD_SIZE).map(boardEntry));
 });
 
-app.get('/api/ledger/:userId', (req, res) => {
+// Top 20 colleges by total wins (tie-break: more players).
+app.get('/api/leaderboard/colleges', async (req, res) => {
+  let rows = null;
+  try {
+    rows = await store.getCollegePlayers();
+  } catch (err) {
+    console.error('[leaderboard/colleges]', err.message);
+  }
+  if (!rows) {
+    rows = Object.values(DB.users)
+      .filter(u => u.role !== 'admin' && u.college)
+      .map(u => ({ college: u.college, gamesWon: u.gamesWon || 0, name: u.name, avatar: u.avatar }));
+  }
+  const groups = new Map();
+  rows.forEach((r) => {
+    const name = cleanCollege(r.college);
+    if (!name) return;
+    const k = name.toLowerCase();
+    let g = groups.get(k);
+    if (!g) { g = { college: name, players: 0, wins: 0, topPlayer: null, topPlayerWins: -1, topPlayerAvatar: null }; groups.set(k, g); }
+    g.players += 1;
+    g.wins += r.gamesWon || 0;
+    if ((r.gamesWon || 0) > g.topPlayerWins) {
+      g.topPlayer = r.name || 'Player';
+      g.topPlayerWins = r.gamesWon || 0;
+      g.topPlayerAvatar = r.avatar || null;
+    }
+  });
+  const top = [...groups.values()]
+    .sort((a, b) => b.wins - a.wins || b.players - a.players || a.college.localeCompare(b.college))
+    .slice(0, 20);
+  res.json(top);
+});
+
+// Save profile details from the Profile screen: { userId, college, name?, avatar? }.
+// An empty college clears it.
+app.post('/api/profile', (req, res) => {
+  const { userId, college, name, avatar } = req.body || {};
+  if (typeof userId !== 'string' || !/^[\w-]{3,64}$/.test(userId)) return res.status(400).json({ error: 'Invalid player' });
+  let u = DB.users[userId];
+  // Server restarted without a database: let the app re-create its player.
+  if (!u && typeof name === 'string' && name.trim()) u = registerUser({ id: userId, name, avatar });
+  if (!u) return res.status(404).json({ error: 'Player not found - open the app home screen once and try again' });
+
+  if (college !== undefined) {
+    if (college !== null && typeof college !== 'string') return res.status(400).json({ error: 'Invalid college' });
+    u.college = cleanCollege(college) || null;
+  }
+  if (name !== undefined) {
+    const n = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 24) : '';
+    if (!n) return res.status(400).json({ error: 'Name cannot be empty' });
+    u.name = n;
+  }
+  if (avatar !== undefined) {
+    if (typeof avatar !== 'string' || !avatar || avatar.length > 16) return res.status(400).json({ error: 'Invalid avatar' });
+    u.avatar = avatar;
+  }
+  store.savePlayer(u);
+  const profile = publicUser(u);
+  if (u.socketId) io.to(u.socketId).emit('profileUpdate', profile);
+  res.json({ success: true, user: profile });
+});
+
+app.get('/api/ledger/:userId', async (req, res) => {
+  try {
+    const fromDb = await store.getLedger(req.params.userId);
+    if (fromDb) return res.json(fromDb);
+  } catch (err) {
+    console.error('[ledger]', err.message);
+  }
   const userTx = Transactions.filter(tx => tx.userId === req.params.userId).reverse();
   res.json(userTx);
+});
+
+app.get('/api/me/:userId', (req, res) => {
+  const u = DB.users[req.params.userId];
+  if (!u) return res.status(404).json({ error: 'User not found' });
+  // rank = place on the players leaderboard (wins, then coins); null for admins.
+  const ranked = rankedPlayers();
+  const idx = ranked.findIndex(p => p.id === u.id);
+  res.json({ ...publicUser(u), rank: idx >= 0 ? idx + 1 : null, totalPlayers: ranked.length });
 });
 
 const broadcastRoomState = (code) => {
@@ -98,8 +269,10 @@ const broadcastRoomState = (code) => {
   const safeState = {
     ...room,
     intervalId: undefined, // don't send interval to frontend
+    timerInterval: undefined, // timers can't be serialized (crashed socket.io)
+    tickInfo: undefined,
     players: room.players.map(p => ({
-      id: p.id, name: p.name, walletBalance: p.walletBalance
+      id: p.id, name: p.name, walletBalance: p.walletBalance, avatar: p.avatar
     })),
     tickets: undefined
   };
@@ -130,17 +303,17 @@ io.on('connection', (socket) => {
 
   // General auth connect
   socket.on('connectUser', (userData) => {
-    DB.users[userData.id] = { ...userData, socketId: socket.id };
-    socket.emit('walletUpdate', userData.walletBalance);
+    const user = registerUser(userData, socket.id);
+    if (!user) return;
+    socket.emit('walletUpdate', user.walletBalance);
+    socket.emit('profileUpdate', publicUser(user));
   });
 
   // Create Room
   socket.on('createRoom', ({ userId, userFallback, gameType }) => {
     let user = DB.users[userId];
-    if (!user && userFallback) {
-      user = userFallback;
-      DB.users[userId] = { ...userFallback, socketId: socket.id };
-    }
+    if (user) user.socketId = socket.id;
+    else if (userFallback && userFallback.id === userId) user = registerUser(userFallback, socket.id);
     if (!user) return;
 
     const code = generateRoomCode();
@@ -195,8 +368,10 @@ io.on('connection', (socket) => {
       defaultRoomData.positions = { [userId]: 0 };
       defaultRoomData.turn = userId;
       defaultRoomData.winner = null;
-      defaultRoomData.snakes = { 16: 6, 47: 26, 49: 11, 56: 53, 62: 19, 64: 60, 87: 24, 93: 73, 95: 75, 99: 30 };
-      defaultRoomData.ladders = { 1: 38, 4: 14, 9: 31, 21: 42, 28: 84, 36: 44, 51: 67, 71: 91, 80: 100 };
+      // Clean, readable board: 6 snakes + 6 ladders that don't pile on top of each other.
+      defaultRoomData.snakes = { 98: 62, 93: 54, 95: 75, 67: 27, 36: 6, 24: 5 };
+      defaultRoomData.ladders = { 2: 39, 8: 32, 15: 47, 45: 84, 51: 89, 60: 81 };
+      defaultRoomData.rollSeq = 0;
       defaultRoomData.history = []; // To store last rolls
     } else if (gameType === 'ludo') {
       defaultRoomData.turn = userId;
@@ -228,7 +403,7 @@ io.on('connection', (socket) => {
         color: ['#EF4444', '#3B82F6', '#22C55E', '#EAB308', '#A855F7', '#F97316'][Math.floor(Math.random() * 6)]
       }));
       defaultRoomData.timeLeft = 90;
-      defaultRoomData.status = 'playing';
+      defaultRoomData.status = 'waiting'; // host taps Start → startGame runs the loop
       defaultRoomData.history = [];
     } else if (gameType === 'battleroyale') {
       defaultRoomData.playersState = {
@@ -242,7 +417,7 @@ io.on('connection', (socket) => {
       defaultRoomData.bullets = [];
       defaultRoomData.zone = { cx: 50, cy: 50, radius: 100, shrinkRate: 0.05 };
       defaultRoomData.timeLeft = 90;
-      defaultRoomData.status = 'playing';
+      defaultRoomData.status = 'waiting'; // host taps Start → startGame runs the loop
       defaultRoomData.history = [];
     } else if (gameType === 'bombergrid') {
       defaultRoomData.grid = generateBomberGrid();
@@ -254,7 +429,7 @@ io.on('connection', (socket) => {
       defaultRoomData.explosions = [];
       defaultRoomData.powerups = [];
       defaultRoomData.timeLeft = 120;
-      defaultRoomData.status = 'playing';
+      defaultRoomData.status = 'waiting'; // host taps Start → startGame runs the loop
       defaultRoomData.history = [];
     } else if (gameType === 'coredefense') {
       defaultRoomData.coreHp = 1000;
@@ -267,7 +442,7 @@ io.on('connection', (socket) => {
       defaultRoomData.bullets = [];
       defaultRoomData.lasers = [];
       defaultRoomData.timeLeft = 180; // 3 minutes
-      defaultRoomData.status = 'playing';
+      defaultRoomData.status = 'waiting'; // host taps Start → startGame runs the loop
       defaultRoomData.history = [];
     } else if (gameType === 'cararena') {
       defaultRoomData.playersState = {
@@ -280,12 +455,13 @@ io.on('connection', (socket) => {
         y: Math.random() * 90 + 5
       }));
       defaultRoomData.timeLeft = 90;
-      defaultRoomData.status = 'playing';
+      defaultRoomData.status = 'waiting'; // host taps Start → startGame runs the loop
       defaultRoomData.history = [];
     }
 
     DB.rooms[code] = defaultRoomData;
 
+    recordGameJoin(user);
     socket.join(code);
     socket.emit('roomCreated', { code, type: gameType || 'houseee' });
     broadcastRoomState(code);
@@ -294,10 +470,8 @@ io.on('connection', (socket) => {
   // Join Room
   socket.on('joinRoom', ({ userId, roomCode, userFallback }) => {
     let user = DB.users[userId];
-    if (!user && userFallback) {
-      user = userFallback;
-      DB.users[userId] = { ...userFallback, socketId: socket.id };
-    }
+    if (user) user.socketId = socket.id;
+    else if (userFallback && userFallback.id === userId) user = registerUser(userFallback, socket.id);
     const room = DB.rooms[roomCode];
 
     if (!user || !room) {
@@ -305,7 +479,8 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (!room.players.find(p => p.id === userId)) {
+    const wasInRoom = Boolean(room.players.find(p => p.id === userId));
+    if (!wasInRoom) {
       room.players.push(user);
 
       // Initialize states for new players joining specific games
@@ -381,6 +556,7 @@ io.on('connection', (socket) => {
       }
     }
 
+    if (!wasInRoom) recordGameJoin(user);
     socket.join(roomCode);
     socket.emit('joinedRoom', { code: roomCode, type: room.gameType || 'houseee' });
     broadcastRoomState(roomCode);
@@ -436,6 +612,8 @@ io.on('connection', (socket) => {
     if (!room || room.hostId !== userId) return;
 
     room.status = 'waiting';
+    if (room.timerInterval) { clearInterval(room.timerInterval); room.timerInterval = null; }
+    room.tickInfo = 0;
     room.isPaused = true;
     room.winner = null;
 
@@ -464,7 +642,7 @@ io.on('connection', (socket) => {
       room.grid = Array(15).fill(null).map(() => Array(15).fill(null));
       room.scores = {};
       room.timeLeft = 60;
-      room.status = 'playing';
+      room.status = 'waiting'; // host taps Start → startGame runs the loop
       room.winner = null;
       room.history = [];
       room.players.forEach((p, idx) => {
@@ -477,7 +655,7 @@ io.on('connection', (socket) => {
       });
     } else if (room.gameType === 'agargame') {
       room.timeLeft = 90;
-      room.status = 'playing';
+      room.status = 'waiting'; // host taps Start → startGame runs the loop
       room.history = [];
       room.winner = null;
       room.food = Array.from({ length: 50 }).map((_, i) => ({
@@ -497,7 +675,7 @@ io.on('connection', (socket) => {
       });
     } else if (room.gameType === 'battleroyale') {
       room.timeLeft = 90;
-      room.status = 'playing';
+      room.status = 'waiting'; // host taps Start → startGame runs the loop
       room.history = [];
       room.winner = null;
       room.bullets = [];
@@ -530,7 +708,7 @@ io.on('connection', (socket) => {
       room.explosions = [];
       room.powerups = [];
       room.timeLeft = 120;
-      room.status = 'playing';
+      room.status = 'waiting'; // host taps Start → startGame runs the loop
       room.history = [];
       room.winner = null;
       room.players.forEach((p, idx) => {
@@ -545,7 +723,7 @@ io.on('connection', (socket) => {
       room.bullets = [];
       room.lasers = [];
       room.timeLeft = 180;
-      room.status = 'playing';
+      room.status = 'waiting'; // host taps Start → startGame runs the loop
       room.history = [];
       room.winner = null;
       room.players.forEach((p, idx) => {
@@ -558,7 +736,7 @@ io.on('connection', (socket) => {
       });
     } else if (room.gameType === 'cararena') {
       room.timeLeft = 90;
-      room.status = 'playing';
+      room.status = 'waiting'; // host taps Start → startGame runs the loop
       room.history = [];
       room.winner = null;
       room.coins = Array.from({ length: 20 }).map((_, i) => ({
@@ -714,6 +892,7 @@ io.on('connection', (socket) => {
       if (pIndex > -1) room.players[pIndex].walletBalance = user.walletBalance;
 
       socket.emit('walletUpdate', user.walletBalance);
+      recordWin(userId);
       io.to(roomCode).emit('winnerDeclared', {
         winnerName: user.name,
         claimType,
@@ -775,7 +954,7 @@ io.on('connection', (socket) => {
           }
           DB.rooms[roomCode].winner = winner;
           if (winner && DB.users[winner]) {
-            io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[winner].name, claimType: 'Territory War Win', prize: 0 });
+            io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(winner).name, claimType: 'Territory War Win', prize: 0 });
           }
         }
         broadcastRoomState(roomCode);
@@ -811,7 +990,7 @@ io.on('connection', (socket) => {
           }
           room.winner = winner;
           if (winner && DB.users[winner]) {
-            io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[winner].name, claimType: 'Agar Growth Win', prize: 0 });
+            io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(winner).name, claimType: 'Blob Arena Win', prize: 0 });
           }
         }
 
@@ -900,7 +1079,7 @@ io.on('connection', (socket) => {
           clearInterval(room.timerInterval);
           room.winner = lastAlive;
           if (lastAlive && DB.users[lastAlive]) {
-            io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[lastAlive].name, claimType: 'Battle Royale Victory', prize: 0 });
+            io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(lastAlive).name, claimType: 'Battle Royale Victory', prize: 0 });
           }
         }
 
@@ -1002,7 +1181,7 @@ io.on('connection', (socket) => {
           clearInterval(room.timerInterval);
           room.winner = lastAlive;
           if (lastAlive && DB.users[lastAlive]) {
-            io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[lastAlive].name, claimType: 'Bomber Grid Win', prize: 0 });
+            io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(lastAlive).name, claimType: 'Bomber Grid Win', prize: 0 });
           }
         }
 
@@ -1148,7 +1327,7 @@ io.on('connection', (socket) => {
           }
           room.winner = mvp;
           if (mvp && DB.users[mvp]) {
-            io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[mvp].name, claimType: 'Core Defense MVP', prize: 0 });
+            io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(mvp).name, claimType: 'Core Defense MVP', prize: 0 });
           } else {
             io.to(roomCode).emit('winnerDeclared', { winnerName: 'THE TEAM', claimType: 'Core Defense Victory', prize: 0 });
           }
@@ -1315,7 +1494,7 @@ io.on('connection', (socket) => {
           }
           room.winner = mvp;
           if (mvp && DB.users[mvp]) {
-            io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[mvp].name, claimType: 'Car Arena Winner', prize: 0 });
+            io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(mvp).name, claimType: 'Car Arena Winner', prize: 0 });
           }
         }
 
@@ -1359,7 +1538,7 @@ io.on('connection', (socket) => {
       // Simple transaction if they win simply for records (no wager yet)
       addTransaction(userId, 'credit', 0, `Won Tic Tac Toe in Room ${roomCode}`);
 
-      io.to(roomCode).emit('winnerDeclared', { winnerName: user ? user.name : 'Player', claimType: 'TicTacToe Win', prize: 0 });
+      io.to(roomCode).emit('winnerDeclared', { winnerName: user ? recordWin(userId).name : 'Player', claimType: 'TicTacToe Win', prize: 0 });
     } else if (!room.board.includes(null)) {
       room.status = 'finished';
       room.winner = 'draw';
@@ -1435,10 +1614,10 @@ io.on('connection', (socket) => {
 
       if (s1 > s2) {
         room.winner = p1;
-        io.to(roomCode).emit('winnerDeclared', { winnerName: room.players[0].name, claimType: 'SOS Win', prize: 0 });
+        io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(p1).name, claimType: 'SOS Win', prize: 0 });
       } else if (s2 > s1) {
         room.winner = p2;
-        io.to(roomCode).emit('winnerDeclared', { winnerName: room.players[1].name, claimType: 'SOS Win', prize: 0 });
+        io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(p2).name, claimType: 'SOS Win', prize: 0 });
       } else {
         room.winner = 'draw';
         io.to(roomCode).emit('winnerDeclared', { winnerName: 'Nobody', claimType: 'Draw', prize: 0 });
@@ -1457,10 +1636,13 @@ io.on('connection', (socket) => {
     const dice = Math.floor(Math.random() * 6) + 1;
     room.dice = dice; // EXPLICITLY BROADCAST DICE STATE
     let pos = (room.positions[userId] || 0);
+    const fromPos = pos;
+    let landed = pos;
     let moveType = 'roll';
 
     if (pos + dice <= 100) {
       pos += dice;
+      landed = pos;
       // check snakes/ladders
       if (room.snakes[pos]) {
         pos = room.snakes[pos];
@@ -1483,13 +1665,14 @@ io.on('connection', (socket) => {
 
     room.positions[userId] = pos;
 
-    room.history.push({ userId, dice, newPos: pos, type: moveType, victim: killVictim });
+    room.rollSeq = (room.rollSeq || 0) + 1;
+    room.history.push({ seq: room.rollSeq, userId, dice, from: fromPos, landed, newPos: pos, type: moveType, victim: killVictim });
     if (room.history.length > 5) room.history.shift();
 
     if (pos === 100) {
       room.status = 'finished';
       room.winner = userId;
-      io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[userId].name, claimType: 'Snake & Ladders Win', prize: 0 });
+      io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(userId).name, claimType: 'Snake & Ladders Win', prize: 0 });
     } else {
       if (dice !== 6) {
         // cycle turn
@@ -1569,7 +1752,7 @@ io.on('connection', (socket) => {
     if (result.hasWon) {
       room.status = 'finished';
       room.winner = userId;
-      io.to(roomCode).emit('winnerDeclared', { winnerName: DB.users[userId].name, claimType: 'Ludo Win', prize: 0 });
+      io.to(roomCode).emit('winnerDeclared', { winnerName: recordWin(userId).name, claimType: 'Ludo Win', prize: 0 });
     } else {
       // Pass turn if no extra turn
       if (!result.extraTurn) {
@@ -1894,10 +2077,35 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     console.log(`User disconnected: ${socket.id}`);
+    const u = Object.values(DB.users).find(x => x.socketId === socket.id);
+    if (u) { u.socketId = null; store.savePlayer(u); }
   });
 });
 
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => {
-  console.log(`HOUSEEE Server running on port ${PORT}`);
-});
+
+(async () => {
+  if (store.enabled()) {
+    try {
+      const players = await store.loadPlayers();
+      players.forEach(p => { DB.users[p.id] = { ...p, socketId: null }; });
+      console.log(`[db] Supabase connected, loaded ${players.length} players`);
+    } catch (err) {
+      console.error('[db] Could not load players, continuing in memory:', err.message);
+    }
+    // Wallets change in many places during games; save the changed ones every few seconds.
+    setInterval(() => store.flushPlayers(DB.users), 4000);
+  } else {
+    console.warn('[db] SUPABASE_URL / SUPABASE_SECRET_KEY not set: data is in memory only');
+  }
+  server.listen(PORT, () => {
+    console.log(`HOUSEEE Server running on port ${PORT}`);
+  });
+})();
+
+const shutdown = async () => {
+  try { await store.flushPlayers(DB.users); } catch { /* ignore */ }
+  process.exit(0);
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

@@ -19,6 +19,12 @@ const getBackendUrl = () => {
     return 'http://localhost:5000';
 };
 
-const backendUrl = getBackendUrl();
-export const socket = io(backendUrl);
+export const backendUrl = getBackendUrl().replace(/\/+$/, '');
+export const socket = io(backendUrl, {
+    transports: ['websocket', 'polling'],
+    reconnection: true,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 5000,
+    timeout: 60000 // free server can take ~50s to wake up
+});
 export const AppContext = React.createContext();

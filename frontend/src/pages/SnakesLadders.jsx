@@ -1,527 +1,405 @@
-import React, { useContext, useState, useEffect } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppContext } from '../context/AppContext';
-import { useNavigate } from 'react-router-dom';
-import { LogOut, Dice5, Trophy } from 'lucide-react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { ArrowLeft, Copy, Check, Trophy, RotateCcw } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VFXOverlay from '../components/VFXOverlay';
+import Dice3D from '../components/Dice3D';
+import { playSound } from '../utils/audio';
+
+// ── board geometry (viewBox 0..100) ─────────────────────────────
+const cellXY = (n) => {
+    const z = n - 1;
+    const row = Math.floor(z / 10);
+    let col = z % 10;
+    if (row % 2 === 1) col = 9 - col;
+    return { x: col * 10 + 5, y: (9 - row) * 10 + 5, row, col };
+};
+
+const TILE_COLORS = ['#ff6b6b', '#ffd23f', '#3bceac', '#4d96ff', '#b388eb'];
+const tileColor = (n) => {
+    const { row, col } = cellXY(n);
+    const base = TILE_COLORS[(row + col) % TILE_COLORS.length];
+    return { base, light: (row + col) % 2 === 0 };
+};
+
+const PLAYER_COLORS = ['#ef4444', '#3b82f6', '#22c55e', '#eab308', '#a855f7', '#ec4899', '#06b6d4', '#f97316', '#8b5cf6', '#14b8a6'];
+const SNAKE_SKINS = [
+    { body: '#16a34a', dark: '#14532d', belly: '#fde047' },
+    { body: '#dc2626', dark: '#7f1d1d', belly: '#fecaca' },
+    { body: '#7c3aed', dark: '#3b0764', belly: '#ddd6fe' },
+    { body: '#0284c7', dark: '#0c4a6e', belly: '#bae6fd' },
+    { body: '#ea580c', dark: '#7c2d12', belly: '#fed7aa' },
+    { body: '#db2777', dark: '#831843', belly: '#fbcfe8' },
+];
+
+// Points along a wavy body from head to tail.
+function snakePoints(head, tail, waves = 1.5, amp = 4.5, n = 36) {
+    const dx = tail.x - head.x, dy = tail.y - head.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const fade = Math.sin(Math.PI * Math.min(1, t * 1.15)); // straighter at head
+        const w = Math.sin(t * Math.PI * 2 * waves) * amp * fade;
+        pts.push({ x: head.x + dx * t + nx * w, y: head.y + dy * t + ny * w });
+    }
+    return pts;
+}
+
+function Snake({ head, tail, skin, idx }) {
+    const pts = useMemo(() => snakePoints(head, tail, 1.2 + (idx % 3) * 0.3, 3.2 + (idx % 2)), [head, tail, idx]);
+    const segs = pts.slice(1).map((p, i) => ({ a: pts[i], b: p, w: 4.6 - (i / pts.length) * 3.4 }));
+    const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180 / Math.PI;
+    return (
+        <g style={{ filter: 'drop-shadow(0.6px 1.2px 0.6px rgba(0,0,0,0.45))' }}>
+            {segs.map((s, i) => <line key={`o${i}`} x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y} stroke={skin.dark} strokeWidth={s.w + 0.9} strokeLinecap="round" />)}
+            {segs.map((s, i) => <line key={`b${i}`} x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y} stroke={skin.body} strokeWidth={s.w} strokeLinecap="round" />)}
+            {segs.map((s, i) => i % 3 === 0 && <circle key={`p${i}`} cx={(s.a.x + s.b.x) / 2} cy={(s.a.y + s.b.y) / 2} r={s.w * 0.22} fill={skin.belly} opacity="0.9" />)}
+            {segs.map((s, i) => <line key={`h${i}`} x1={s.a.x} y1={s.a.y - s.w * 0.22} x2={s.b.x} y2={s.b.y - s.w * 0.22} stroke="#fff" strokeOpacity="0.25" strokeWidth={s.w * 0.25} strokeLinecap="round" />)}
+            <g transform={`translate(${head.x} ${head.y}) rotate(${angle + 180})`}>
+                <path d="M3.6 0 L4.6 -0.5 M3.6 0 L4.6 0.5 M2.6 0 L3.6 0" stroke="#e11d48" strokeWidth="0.35" strokeLinecap="round" />
+                <ellipse cx="0" cy="0" rx="3.2" ry="2.6" fill={skin.dark} />
+                <ellipse cx="0.1" cy="0" rx="2.8" ry="2.2" fill={skin.body} />
+                <ellipse cx="-0.4" cy="-0.6" rx="1.4" ry="0.6" fill="#fff" opacity="0.3" />
+                <circle cx="1" cy="-1.1" r="0.75" fill="#fff" /><circle cx="1.2" cy="-1.1" r="0.4" fill="#111" />
+                <circle cx="1" cy="1.1" r="0.75" fill="#fff" /><circle cx="1.2" cy="1.1" r="0.4" fill="#111" />
+            </g>
+        </g>
+    );
+}
+
+function Ladder({ from, to }) {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = (-dy / len) * 2.2, ny = (dx / len) * 2.2;
+    const rungs = Math.max(2, Math.floor(len / 4.2));
+    const r = [];
+    for (let i = 1; i < rungs; i++) {
+        const t = i / rungs;
+        r.push({ x: from.x + dx * t, y: from.y + dy * t });
+    }
+    return (
+        <g style={{ filter: 'drop-shadow(0.5px 1px 0.5px rgba(0,0,0,0.5))' }}>
+            {r.map((p, i) => (
+                <g key={i}>
+                    <line x1={p.x - nx} y1={p.y - ny} x2={p.x + nx} y2={p.y + ny} stroke="#78350f" strokeWidth="1.3" strokeLinecap="round" />
+                    <line x1={p.x - nx} y1={p.y - ny - 0.2} x2={p.x + nx} y2={p.y + ny - 0.2} stroke="#f59e0b" strokeWidth="0.6" strokeLinecap="round" />
+                </g>
+            ))}
+            {[-1, 1].map(s => (
+                <g key={s}>
+                    <line x1={from.x + nx * s} y1={from.y + ny * s} x2={to.x + nx * s} y2={to.y + ny * s} stroke="#78350f" strokeWidth="1.5" strokeLinecap="round" />
+                    <line x1={from.x + nx * s} y1={from.y + ny * s} x2={to.x + nx * s} y2={to.y + ny * s} stroke="#d97706" strokeWidth="0.9" strokeLinecap="round" />
+                    <line x1={from.x + nx * s - 0.2} y1={from.y + ny * s} x2={to.x + nx * s - 0.2} y2={to.y + ny * s} stroke="#fde68a" strokeWidth="0.25" strokeLinecap="round" opacity="0.8" />
+                </g>
+            ))}
+        </g>
+    );
+}
+
+function Token({ color, label, size }) {
+    return (
+        <div className="relative" style={{ width: size, height: size * 1.25 }}>
+            <span className="absolute left-1/2 -translate-x-1/2 bottom-0 rounded-[50%] bg-black/40 blur-[1px]" style={{ width: size * 0.8, height: size * 0.22 }} />
+            <div
+                className="absolute left-0 top-0 grid place-items-center rounded-full border-2 border-white font-black text-white"
+                style={{
+                    width: size, height: size, fontSize: size * 0.42,
+                    background: `radial-gradient(circle at 32% 28%, #ffffffcc 0%, ${color} 42%, color-mix(in srgb, ${color} 60%, #000) 100%)`,
+                    boxShadow: '0 3px 6px rgba(0,0,0,0.45)',
+                    textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+                }}
+            >{label}</div>
+        </div>
+    );
+}
+
+const SNAKES = { 98: 62, 93: 54, 95: 75, 67: 27, 36: 6, 24: 5 };
+const LADDERS = { 2: 39, 8: 32, 15: 47, 45: 84, 51: 89, 60: 81 };
+const BOT_NAMES = [['Robo', '🤖'], ['Chitti', '👾'], ['Bolt', '⚡']];
+
+const PASS_AVATARS = ['🦁', '🐼', '🦊', '🐯'];
+function newLocalGame(me, bots, humans = 0) {
+    const players = humans
+        ? Array.from({ length: humans }, (_, i) => ({ id: `p${i + 1}`, name: i === 0 ? me.name : `Player ${i + 1}`, avatar: i === 0 && me.avatar ? me.avatar : PASS_AVATARS[i] }))
+        : [me, ...BOT_NAMES.slice(0, bots).map(([name, avatar], i) => ({ id: `cpu${i + 1}`, name, avatar, bot: true }))];
+    return { players, positions: Object.fromEntries(players.map(p => [p.id, 0])), turn: players[0].id, snakes: SNAKES, ladders: LADDERS, rollSeq: 0, history: [], winner: null, dice: 1 };
+}
+
+function localRoll(g, userId) {
+    if (g.winner || g.turn !== userId) return g;
+    const dice = Math.floor(Math.random() * 6) + 1;
+    let pos = g.positions[userId] || 0;
+    const from = pos;
+    let landed = pos, type = 'roll';
+    if (pos + dice <= 100) {
+        pos += dice; landed = pos;
+        if (g.snakes[pos]) { pos = g.snakes[pos]; type = 'snake'; } else if (g.ladders[pos]) { pos = g.ladders[pos]; type = 'ladder'; }
+    }
+    const positions = { ...g.positions };
+    let victim = null;
+    if (pos > 0 && pos < 100) {
+        for (const [id, pp] of Object.entries(positions)) if (id !== userId && pp === pos) { positions[id] = 0; victim = id; break; }
+    }
+    positions[userId] = pos;
+    const rollSeq = g.rollSeq + 1;
+    const history = [...g.history, { seq: rollSeq, userId, dice, from, landed, newPos: pos, type, victim }].slice(-5);
+    let turn = g.turn, winner = null;
+    if (pos === 100) winner = userId;
+    else if (dice !== 6) { const i = g.players.findIndex(p => p.id === userId); turn = g.players[(i + 1) % g.players.length].id; }
+    return { ...g, positions, rollSeq, history, turn, winner, dice };
+}
 
 export default function SnakesLadders() {
     const { user, socket, roomCode, gameState, setRoomCode, setGameType } = useContext(AppContext);
     const navigate = useNavigate();
+    const query = new URLSearchParams(useLocation().search);
+    const pass = query.get('mode') === 'pass';
+    const cpu = query.get('mode') === 'cpu' || pass;
+    const botCount = Math.min(3, Math.max(1, +query.get('bots') || 1));
+    const humanCount = pass ? Math.min(4, Math.max(2, +query.get('players') || 2)) : 0;
+    const me = useMemo(() => ({ id: user?.id || 'me', name: user?.name || 'You', avatar: user?.avatar }), [user?.id, user?.name, user?.avatar]);
+    const [local, setLocal] = useState(() => (cpu ? newLocalGame(me, botCount, humanCount) : null));
+    const gs = (cpu ? local : gameState) || {};
+    const myId = pass ? local?.turn : cpu ? me.id : user?.id;
+    const players = gs.players || [];
+    const snakes = gs.snakes || {};
+    const ladders = gs.ladders || {};
+    const isMyTurn = gs.turn === myId && !gs.winner;
 
-    const [isRolling, setIsRolling] = useState(false);
-    const [currentFace, setCurrentFace] = useState(1);
-    const [vfxType, setVfxType] = useState(null);
-    const [vfxTrigger, setVfxTrigger] = useState(0);
+    const [rolling, setRolling] = useState(false);
+    const [face, setFace] = useState(gs.dice || 1);
+    const [shown, setShown] = useState(() => ({ ...(gs.positions || {}) }));
+    const [vfx, setVfx] = useState({ type: null, n: 0 });
+    const [copied, setCopied] = useState(false);
+    const [boardPx, setBoardPx] = useState(320);
+    const lastSeq = useRef(gs.rollSeq || 0);
+    const animating = useRef(false);
+    const timers = useRef([]);
 
-    const safeGameState = gameState || { players: [], winner: null, turn: null, positions: {}, history: [] };
-    const isMyTurn = safeGameState.turn === user?.id;
+    const colorOf = (id) => PLAYER_COLORS[Math.max(0, players.findIndex(p => p.id === id)) % PLAYER_COLORS.length];
 
-    // Keep dice dots in sync, and flicker randomly while rolling
     useEffect(() => {
-        let interval;
-        if (isRolling) {
-            interval = setInterval(() => {
-                setCurrentFace(Math.floor(Math.random() * 6) + 1);
-            }, 80); // Fast 80ms flicker
-        } else if (safeGameState.dice) {
-            setTimeout(() => {
-                setCurrentFace(safeGameState.dice);
-            }, 0);
-        }
-        return () => clearInterval(interval);
-    }, [isRolling, safeGameState.dice]);
+        const fit = () => setBoardPx(Math.floor(Math.min(window.innerWidth - 24, window.innerHeight - 300, 560)));
+        fit();
+        window.addEventListener('resize', fit);
+        return () => { window.removeEventListener('resize', fit); timers.current.forEach(clearTimeout); };
+    }, []);
 
-    // Detect Snake, Ladder, or Kill from history
-    const prevHistoryLength = React.useRef(safeGameState.history?.length || 0);
+    // Animate each new roll: dice → hop tile by tile → snake/ladder → capture.
     useEffect(() => {
-        if (safeGameState.history?.length > prevHistoryLength.current) {
-            const latest = safeGameState.history[safeGameState.history.length - 1];
-            setTimeout(() => {
-                if (latest.victim) {
-                    setVfxType('kill');
-                    setVfxTrigger(v => v + 1);
-                } else if (latest.type === 'snake') {
-                    setVfxType('snake');
-                    setVfxTrigger(v => v + 1);
-                } else if (latest.type === 'ladder') {
-                    setVfxType('ladder');
-                    setVfxTrigger(v => v + 1);
+        const seq = gs.rollSeq || 0;
+        const later = (fn, ms) => timers.current.push(setTimeout(fn, ms));
+        if (seq > lastSeq.current) {
+            lastSeq.current = seq;
+            const h = (gs.history || []).find(x => x.seq === seq);
+            if (!h) { setShown({ ...(gs.positions || {}) }); return; }
+            animating.current = true;
+            setRolling(true);
+            playSound('dice');
+            later(() => {
+                setRolling(false);
+                setFace(h.dice);
+                const steps = [];
+                for (let p = (h.from || 0) + 1; p <= (h.landed || h.from); p++) steps.push(p);
+                steps.forEach((p, i) => later(() => {
+                    setShown(s => ({ ...s, [h.userId]: p }));
+                    playSound('step', { haptic: i === steps.length - 1 });
+                }, 350 + i * 190));
+                const after = 350 + steps.length * 190 + 150;
+                if (h.type === 'ladder' || h.type === 'snake') {
+                    later(() => {
+                        playSound(h.type);
+                        setShown(s => ({ ...s, [h.userId]: h.newPos }));
+                        setVfx(v => ({ type: h.type, n: v.n + 1 }));
+                    }, after);
                 }
-            }, 0);
+                const end = after + (h.type === 'roll' ? 0 : 700);
+                later(() => {
+                    if (h.victim) {
+                        playSound('cut');
+                        setVfx(v => ({ type: 'kill', n: v.n + 1 }));
+                    }
+                    setShown({ ...(gs.positions || {}) });
+                    animating.current = false;
+                    if (gs.turn === myId && !gs.winner && h.userId !== myId) playSound('turn');
+                }, end);
+            }, 650);
+        } else if (!animating.current) {
+            setShown({ ...(gs.positions || {}) });
+            if (gs.dice) setFace(gs.dice);
         }
-        prevHistoryLength.current = safeGameState.history?.length || 0;
-    }, [safeGameState.history]);
+    }, [gs.rollSeq, gs.positions, gs.history, gs.dice, gs.turn, gs.winner, myId]);
 
-    // Detect Victory
-    const prevWinner = React.useRef(safeGameState.winner);
+    const prevWinner = useRef(gs.winner);
     useEffect(() => {
-        if (!prevWinner.current && safeGameState.winner) {
-            setTimeout(() => {
-                setVfxType('victory');
-                setVfxTrigger(v => v + 1);
-            }, 0);
+        if (!prevWinner.current && gs.winner) {
+            timers.current.push(setTimeout(() => {
+                playSound(gs.winner === myId ? 'win' : 'lose');
+                setVfx(v => ({ type: 'victory', n: v.n + 1 }));
+            }, 2200));
         }
-        prevWinner.current = safeGameState.winner;
-    }, [safeGameState.winner]);
+        prevWinner.current = gs.winner;
+    }, [gs.winner, myId]);
 
-    // Generate Boustrophedon 10x10 Grid (1 to 100)
-    // Row 9 (top) down to Row 0 (bottom)
-    const boardCells = [];
-    for (let row = 9; row >= 0; row--) {
-        for (let col = 0; col < 10; col++) {
-            if (row % 2 === 0) {
-                // Left to right
-                boardCells.push(row * 10 + col + 1);
-            } else {
-                // Right to left
-                boardCells.push(row * 10 + (9 - col) + 1);
-            }
-        }
-    }
-
-    const snakesDict = { 16: 6, 47: 26, 49: 11, 56: 53, 62: 19, 64: 60, 87: 24, 93: 73, 95: 75, 99: 30 };
-    const laddersDict = { 1: 38, 4: 14, 9: 31, 21: 42, 28: 84, 36: 44, 51: 67, 71: 91, 80: 100 };
-
-    const getPosCoordinates = (pos, playerId) => {
-        if (pos === 0 || pos > 100) {
-            // Off-board (Start)
-            // Stagger them near the bottom-left edge slightly outside
-            const pIdx = safeGameState.players?.findIndex(p => p.id === playerId) || 0;
-            return { x: -3 + (pIdx * 2), y: 102 };
-        }
-        const zeroBased = pos - 1;
-        let rowFromBottom = Math.floor(zeroBased / 10);
-        let col = zeroBased % 10;
-
-        if (rowFromBottom % 2 !== 0) {
-            col = 9 - col;
-        }
-
-        const rowFromTop = 9 - rowFromBottom;
-
-        // Add circular offset per player so they don't exactly stack
-        const pIdx = safeGameState.players?.findIndex(p => p.id === playerId) || 0;
-        const angle = (pIdx / 10) * Math.PI * 2;
-        const radius = 2.0; // percent offset
-
-        return {
-            x: (col * 10) + 5 + Math.cos(angle) * radius,
-            y: (rowFromTop * 10) + 5 + Math.sin(angle) * radius
-        };
+    const roll = () => {
+        if (!isMyTurn || rolling || animating.current) return;
+        if (cpu) setLocal(g => localRoll(g, myId));
+        else socket.emit('rollDiceSL', { roomCode, userId: user.id });
     };
 
-    const handleRoll = () => {
-        if (!isMyTurn || isRolling || safeGameState.winner) return;
-        setIsRolling(true);
-        socket.emit('rollDiceSL', { roomCode, userId: user.id });
-        setTimeout(() => {
-            setIsRolling(false);
-        }, 600);
+    // computer players take their turn once the previous move has finished animating
+    useEffect(() => {
+        if (!cpu || !local || local.winner) return;
+        const bot = local.players.find(p => p.id === local.turn && p.bot);
+        if (!bot) return;
+        const t = setTimeout(function tryBot() {
+            if (animating.current) { timers.current.push(setTimeout(tryBot, 400)); return; }
+            setLocal(g => localRoll(g, bot.id));
+        }, 1300);
+        timers.current.push(t);
+        return () => clearTimeout(t);
+    }, [cpu, local?.turn, local?.rollSeq, local?.winner]);
+
+    const playAgain = () => {
+        if (cpu) { lastSeq.current = 0; setLocal(newLocalGame(me, botCount, humanCount)); setShown({}); }
+        else socket.emit('restartGame', { roomCode, userId: user.id });
     };
 
-    const leaveRoom = () => {
-        setRoomCode(null);
-        setGameType(null);
-        navigate('/');
+    const leave = () => { if (!cpu) { setRoomCode(null); setGameType(null); } navigate('/'); };
+    const copyCode = async () => {
+        try { await navigator.clipboard.writeText(roomCode); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* ignore */ }
     };
 
-    // Color palette for players (up to 10)
-    const playerColors = [
-        '#EF4444', '#3B82F6', '#22C55E', '#EAB308', '#A855F7',
-        '#EC4899', '#06B6D4', '#F97316', '#8B5CF6', '#14B8A6'
-    ];
+    if (!cpu && (!user || !roomCode)) return null;
 
-    // Determine color for each player based on join order
-    const getPlayerColor = (playerId) => {
-        const index = safeGameState.players?.findIndex(p => p.id === playerId) || 0;
-        return playerColors[index % playerColors.length];
-    };
-
-    if (!user || !roomCode) return null;
+    // group tokens per cell so they sit side by side
+    const byCell = {};
+    players.forEach(p => {
+        const pos = shown[p.id] || 0;
+        if (pos > 0) (byCell[pos] = byCell[pos] || []).push(p);
+    });
+    const tokenSize = Math.max(18, boardPx * 0.068);
+    const turnPlayer = players.find(p => p.id === gs.turn);
 
     return (
-        <div className="min-h-screen flex flex-col items-center p-2 md:p-4">
-            <EmojiOverlay />
-            <VFXOverlay type={vfxType} trigger={vfxTrigger} message={safeGameState.winner === user.id ? 'VICTORY' : 'DEFEAT'} />
+        <div className="min-h-screen flex flex-col items-center bg-[radial-gradient(ellipse_at_top,#1e3a8a_0%,#0b1029_55%,#070b18_100%)] pb-[max(env(safe-area-inset-bottom),12px)]">
+            {!cpu && <EmojiOverlay />}
+            <VFXOverlay type={vfx.type} trigger={vfx.n} message={gs.winner === myId ? 'VICTORY' : 'DEFEAT'} />
 
-            <motion.div initial={{ y: -20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="w-full max-w-6xl flex flex-wrap items-center justify-between mb-4 bg-slate-900/80 p-3 md:p-4 rounded-3xl border border-slate-700/50 backdrop-blur-xl gap-3">
-                <div className="flex items-center gap-3 md:gap-4">
-                    <button onClick={leaveRoom} className="p-3 bg-red-500/10 text-red-500 hover:bg-red-500/20 rounded-xl transition-colors">
-                        <LogOut size={20} />
-                    </button>
-                    <div>
-                        <div className="text-[10px] md:text-xs text-slate-400 font-bold tracking-widest uppercase">Room Code</div>
-                        <div className="text-lg md:text-xl font-black text-white tracking-[0.2em]">{roomCode}</div>
-                    </div>
+            {/* Header */}
+            <header className="w-full max-w-xl flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
+                <button onClick={leave} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Leave"><ArrowLeft size={20} /></button>
+                <div className="flex-1 min-w-0">
+                    <div className="font-display font-extrabold text-lg leading-none">Snakes &amp; Ladders</div>
+                    {cpu ? (
+                        <div className="mt-1 text-xs text-sky-200/90 font-semibold">{pass ? 'Pass & Play · offline' : 'vs Computer · works offline'}</div>
+                    ) : (
+                        <button onClick={copyCode} className="mt-1 inline-flex items-center gap-1.5 text-xs text-sky-200/90 font-mono tracking-[0.25em]">
+                            {roomCode} {copied ? <Check size={12} /> : <Copy size={12} />}
+                        </button>
+                    )}
                 </div>
+                {!cpu && <VoiceChat />}
+            </header>
 
-                <div className="flex items-center gap-3">
-                    <VoiceChat />
-                </div>
-            </motion.div>
-
-            <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-full max-w-6xl flex flex-col xl:flex-row gap-4 items-start pb-20">
-                {/* GAME BOARD */}
-                <div className="w-[95vmin] h-[95vmin] lg:w-[80vmin] lg:h-[80vmin] max-w-[800px] max-h-[800px] mx-auto rounded-xl md:rounded-3xl border-4 md:border-8 border-green-500/80 p-0 relative z-10 shadow-[0_0_40px_rgba(0,0,0,0.8)] bg-slate-900" style={{ backgroundImage: 'url("/board.jpg")', backgroundSize: '100% 100%', backgroundPosition: 'center', backgroundRepeat: 'no-repeat' }}>
-
-                    {/* Absolute Tokens Overlay */}
-                    <div className="absolute inset-0 pointer-events-none z-20">
-                        <AnimatePresence>
-                            {safeGameState.players?.map(p => {
-                                const pos = safeGameState.positions[p.id] || 0;
-                                const coords = getPosCoordinates(pos, p.id);
-                                return (
-                                    <motion.div
-                                        key={p.id}
-                                        initial={{ scale: 0, opacity: 0 }}
-                                        animate={{
-                                            scale: 1,
-                                            opacity: 1,
-                                            left: `${coords.x}% `,
-                                            top: `${coords.y}% `
-                                        }}
-                                        transition={{
-                                            type: "spring", stiffness: 45, damping: 12, mass: 1.2
-                                        }}
-                                        exit={{ scale: 0, opacity: 0 }}
-                                        className="absolute w-[8%] h-[8%] -ml-[4%] -mt-[4%] min-w-[15px] min-h-[15px] md:min-w-[30px] md:min-h-[30px] rounded-full shadow-[0_5px_15px_rgba(0,0,0,0.9),inset_0_-5px_15px_rgba(0,0,0,0.6)] border-[2px] md:border-[3px] border-white/90 flex items-center justify-center font-black text-white text-[8px] md:text-xs drop-shadow-md z-50 transform-gpu"
-                                        style={{ backgroundColor: getPlayerColor(p.id) }}
-                                        title={p.name}
-                                    >
-                                        {p.name.charAt(0).toUpperCase()}
-                                    </motion.div>
-                                );
-                            })}
-                        </AnimatePresence>
-                    </div>
-
-                    {/* SVG Snakes and Ladders Vectors */}
-                    <svg className="absolute inset-0 w-full h-full pointer-events-none z-10 drop-shadow-[0_10px_15px_rgba(0,0,0,0.9)]" viewBox="0 0 100 100" preserveAspectRatio="none">
-
-                        {/* SVG Definitions for hyper-realistic textures */}
+            {/* Board */}
+            <div className="relative rounded-[18px] p-[6px] bg-gradient-to-br from-amber-300 via-orange-500 to-amber-700 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.8)]" style={{ width: boardPx + 12 }}>
+                <div className="relative rounded-xl overflow-hidden" style={{ width: boardPx, height: boardPx }}>
+                    <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full">
                         <defs>
-                            <linearGradient id="ladder-wood" x1="0%" y1="0%" x2="100%" y2="0%">
-                                <stop offset="0%" stopColor="#451a03" />
-                                <stop offset="50%" stopColor="#b45309" />
-                                <stop offset="100%" stopColor="#280f01" />
-                            </linearGradient>
-
-                            <linearGradient id="snake-body-1" x1="0%" y1="0%" x2="100%" y2="100%">
-                                <stop offset="0%" stopColor="#ef4444" />
-                                <stop offset="50%" stopColor="#991b1b" />
-                                <stop offset="100%" stopColor="#450a0a" />
-                            </linearGradient>
-
-                            <linearGradient id="snake-body-2" x1="0%" y1="0%" x2="100%" y2="100%">
-                                <stop offset="0%" stopColor="#a855f7" />
-                                <stop offset="50%" stopColor="#6b21a8" />
-                                <stop offset="100%" stopColor="#3b0764" />
+                            <linearGradient id="tileGloss" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0" stopColor="#fff" stopOpacity="0.35" />
+                                <stop offset="0.5" stopColor="#fff" stopOpacity="0" />
+                                <stop offset="1" stopColor="#000" stopOpacity="0.12" />
                             </linearGradient>
                         </defs>
-
-                        {/* Draw Rich 3D Wooden Ladders */}
-                        {Object.entries(laddersDict).map(([start, end]) => {
-                            const p1 = getPosCoordinates(parseInt(start), null);
-                            const p2 = getPosCoordinates(parseInt(end), null);
-
-                            // Calculate angle for ladder rungs
-                            const dx = p2.x - p1.x;
-                            const dy = p2.y - p1.y;
-                            const distance = Math.sqrt(dx * dx + dy * dy);
-                            const steps = Math.floor(distance / 5); // A rung every 5% 
-
-                            const rungs = [];
-                            for (let i = 1; i < steps; i++) {
-                                const fraction = i / steps;
-                                const rx = p1.x + (dx * fraction);
-                                const ry = p1.y + (dy * fraction);
-                                rungs.push({ x: rx, y: ry });
-                            }
-
+                        {Array.from({ length: 100 }, (_, i) => i + 1).map(n => {
+                            const { x, y } = cellXY(n);
+                            const { base, light } = tileColor(n);
                             return (
-                                <g key={`ladder - ${start} `} style={{ filter: 'drop-shadow(3px 5px 4px rgba(0,0,0,0.8))' }}>
-                                    {/* Left Rail (Thick 3D) */}
-                                    <line x1={p1.x - 2.5} y1={p1.y} x2={p2.x - 2.5} y2={p2.y} stroke="#280f01" strokeWidth="2.5" strokeLinecap="round" />
-                                    <line x1={p1.x - 2.5} y1={p1.y} x2={p2.x - 2.5} y2={p2.y} stroke="url(#ladder-wood)" strokeWidth="1.5" strokeLinecap="round" />
-                                    {/* Right Rail (Thick 3D) */}
-                                    <line x1={p1.x + 2.5} y1={p1.y} x2={p2.x + 2.5} y2={p2.y} stroke="#280f01" strokeWidth="2.5" strokeLinecap="round" />
-                                    <line x1={p1.x + 2.5} y1={p1.y} x2={p2.x + 2.5} y2={p2.y} stroke="url(#ladder-wood)" strokeWidth="1.5" strokeLinecap="round" />
-                                    {/* Rungs (3D offset) */}
-                                    {rungs.map((rung, i) => (
-                                        <g key={i}>
-                                            <line x1={rung.x - 2.5} y1={rung.y + 0.3} x2={rung.x + 2.5} y2={rung.y + 0.3} stroke="#280f01" strokeWidth="1.8" strokeLinecap="square" />
-                                            <line x1={rung.x - 2.5} y1={rung.y} x2={rung.x + 2.5} y2={rung.y} stroke="url(#ladder-wood)" strokeWidth="1.2" strokeLinecap="square" />
-                                        </g>
-                                    ))}
+                                <g key={n}>
+                                    <rect x={x - 5} y={y - 5} width="10" height="10" fill={base} />
+                                    {light && <rect x={x - 5} y={y - 5} width="10" height="10" fill="#fff" opacity="0.28" />}
+                                    <rect x={x - 5} y={y - 5} width="10" height="10" fill="url(#tileGloss)" />
+                                    <rect x={x - 5 + 0.15} y={y - 5 + 0.15} width="9.7" height="9.7" fill="none" stroke="#000" strokeOpacity="0.08" strokeWidth="0.3" />
+                                    <text x={x - 4} y={y - 1.6} fontSize="2.9" fontWeight="900" fill="#1f2937" fillOpacity="0.75" fontFamily="Outfit, sans-serif">{n}</text>
                                 </g>
                             );
                         })}
-                        {/* Draw Anatomically Realistic Winding Snakes */}
-                        {Object.entries(snakesDict).map(([start, end], index) => {
-                            const p1 = getPosCoordinates(parseInt(start), null); // Head
-                            const p2 = getPosCoordinates(parseInt(end), null);   // Tail
-
-                            // Calculate biological slither curve
-                            const dx = p2.x - p1.x;
-                            const dy = p2.y - p1.y;
-                            const dist = Math.sqrt(dx * dx + dy * dy);
-
-                            // Organic offset
-                            const curveOffset = index % 2 === 0 ? dist * 0.3 : -dist * 0.3;
-
-                            // Earthy Biological Tones: Pythons, Rattlesnakes, Cobras
-                            const isViper = index % 3 === 0;
-                            const isPython = index % 3 === 1;
-
-                            // Base Colors
-                            const bodyColor = isViper ? "#654321" : isPython ? "#2E472D" : "#5C4033";
-                            const bellyColor = isViper ? "#D2B48C" : isPython ? "#8F9779" : "#C19A6B";
-                            const patternColor = isViper ? "#3B2F2F" : isPython ? "#1A2421" : "#2A1B14";
-
-                            return (
-                                <g key={`snake - ${start} `} style={{ filter: 'drop-shadow(2px 4px 4px rgba(0,0,0,0.6))' }}>
-
-                                    {/* Core Path Definition for anatomical tapering */}
-                                    <path
-                                        id={`snake - path - ${start} `}
-                                        d={`M ${p1.x} ${p1.y} C ${p1.x - curveOffset} ${p1.y + (dy * 0.3)}, ${p2.x + curveOffset} ${p2.y - (dy * 0.3)}, ${p2.x} ${p2.y} `}
-                                        fill="none"
-                                        stroke="none"
-                                    />
-
-                                    {/* 1. Base Shadow & Thick Body */}
-                                    <path
-                                        d={`M ${p1.x} ${p1.y} C ${p1.x - curveOffset} ${p1.y + (dy * 0.3)}, ${p2.x + curveOffset} ${p2.y - (dy * 0.3)}, ${p2.x} ${p2.y} `}
-                                        stroke="#111" strokeWidth="5.5" fill="none"
-                                        strokeLinecap="round"
-                                    />
-
-                                    {/* 2. Main Body (Darker top scales) */}
-                                    <path
-                                        d={`M ${p1.x} ${p1.y} C ${p1.x - curveOffset} ${p1.y + (dy * 0.3)}, ${p2.x + curveOffset} ${p2.y - (dy * 0.3)}, ${p2.x} ${p2.y} `}
-                                        stroke={bodyColor} strokeWidth="4.5" fill="none"
-                                        strokeLinecap="round"
-                                    />
-
-                                    {/* 3. Biological Pattern (Diamond/Bands) */}
-                                    <path
-                                        d={`M ${p1.x} ${p1.y} C ${p1.x - curveOffset} ${p1.y + (dy * 0.3)}, ${p2.x + curveOffset} ${p2.y - (dy * 0.3)}, ${p2.x} ${p2.y} `}
-                                        stroke={patternColor} strokeWidth="2.5" fill="none"
-                                        strokeDasharray={isPython ? "4 2" : "3 4"} strokeLinecap="round" opacity="0.85"
-                                    />
-
-                                    {/* 4. Belly / Highlights (Underbelly shine) */}
-                                    <path
-                                        d={`M ${p1.x} ${p1.y} C ${p1.x - curveOffset} ${p1.y + (dy * 0.3)}, ${p2.x + curveOffset} ${p2.y - (dy * 0.3)}, ${p2.x} ${p2.y} `}
-                                        stroke={bellyColor} strokeWidth="1" fill="none"
-                                        strokeDasharray="1 6" strokeLinecap="round" opacity="0.6"
-                                    />
-
-                                    {/* Realistic Head Anatomy (Diamond shape for Vipers, Oval for Pythons) */}
-                                    <g transform={`translate(${p1.x}, ${p1.y}) rotate(${Math.atan2(dy, dx) * (180 / Math.PI) - 90})`}>
-                                        {/* Head Shape */}
-                                        <path d={isViper ? "M 0 -3 L 2.5 0 L 1.5 3 L -1.5 3 L -2.5 0 Z" : "M 0 -3 C 2 0, 2 2, 1.5 3 C 0 3, 0 3, -1.5 3 C -2 2, -2 0, 0 -3 Z"} fill={bodyColor} stroke="#111" strokeWidth="0.5" />
-
-                                        {/* Head Pattern */}
-                                        <path d="M 0 -1 L 1 1 L -1 1 Z" fill={patternColor} opacity="0.8" />
-
-                                        {/* Organic Eyes (Small, dark, realistic bead eyes) */}
-                                        <circle cx="-1.2" cy="0" r="0.6" fill="#000" />
-                                        <circle cx="1.2" cy="0" r="0.6" fill="#000" />
-                                        {/* Extremely subtle slit highlight, not glowing */}
-                                        <line x1="-1.2" y1="-0.3" x2="-1.2" y2="0.3" stroke="#8B6508" strokeWidth="0.2" />
-                                        <line x1="1.2" y1="-0.3" x2="1.2" y2="0.3" stroke="#8B6508" strokeWidth="0.2" />
-
-                                        {/* Forked Tongue (Thin, organic red) */}
-                                        <path d="M 0 -3 L 0 -4.5 L -0.5 -5 M 0 -4.5 L 0.5 -5" stroke="#8B0000" strokeWidth="0.3" fill="none" strokeLinecap="round" />
-                                    </g>
-                                </g>
-                            );
-                        })}
+                        {/* Home + start markers */}
+                        <text x={cellXY(100).x} y={cellXY(100).y + 3.2} textAnchor="middle" fontSize="5.2">🏆</text>
+                        {Object.entries(ladders).map(([a, b]) => <Ladder key={`l${a}`} from={cellXY(+a)} to={cellXY(+b)} />)}
+                        {Object.entries(snakes).map(([h, t], i) => <Snake key={`s${h}`} head={cellXY(+h)} tail={cellXY(+t)} skin={SNAKE_SKINS[i % SNAKE_SKINS.length]} idx={i} />)}
                     </svg>
 
-                    <div className="absolute inset-0 w-full h-full pointer-events-none rounded-2xl md:rounded-3xl overflow-hidden shadow-[inset_0_0_40px_rgba(0,0,0,0.8)] border border-slate-900/50" style={{ display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gridTemplateRows: 'repeat(10, 1fr)' }}>
-                        {boardCells.map((cellNum) => {
-
-                            const zeroBased = cellNum - 1;
-                            const row = Math.floor(zeroBased / 10);
-                            const col = zeroBased % 10;
-                            const isEven = (row + col) % 2 === 0;
-
-                            // Advanced Base Checkerboard Texturing
-                            let bgColor = isEven ? 'bg-slate-800' : 'bg-slate-900';
-                            let borderStyle = "border-slate-700/60";
-                            let innerBevel = isEven
-                                ? "shadow-[inset_2px_2px_4px_rgba(255,255,255,0.05),inset_-2px_-2px_4px_rgba(0,0,0,0.4)]"
-                                : "shadow-[inset_2px_2px_4px_rgba(255,255,255,0.02),inset_-2px_-2px_4px_rgba(0,0,0,0.6)]";
-
-                            // Special Highlights 
-                            const isStart = cellNum === 1;
-                            const isEnd = cellNum === 100;
-                            const isSnakePit = Object.values(snakesDict).includes(cellNum); // Where a snake drops you
-                            const isLadderBase = Object.keys(laddersDict).includes(String(cellNum));
-
-                            if (isStart) {
-                                bgColor = "bg-green-900/40";
-                                borderStyle = "border-green-500/50";
-                                innerBevel += ", inset 0 0 20px rgba(34,197,94,0.3)";
-                            } else if (isEnd) {
-                                bgColor = "bg-yellow-900/40";
-                                borderStyle = "border-yellow-500/50";
-                                innerBevel += ", inset 0 0 30px rgba(234,179,8,0.4)";
-                            } else if (isSnakePit) {
-                                bgColor = "bg-red-950/40";
-                                innerBevel += ", inset 0 0 15px rgba(239,68,68,0.1)";
-                            } else if (isLadderBase) {
-                                bgColor = "bg-blue-900/30";
-                                innerBevel += ", inset 0 0 15px rgba(59,130,246,0.1)";
-                            }
-
-                            return (
-                                <div key={cellNum} className={`relative flex items - center justify - center p - 0.5 md: p - 1 border - [1px] ${borderStyle} ${bgColor} transition - colors`} style={{ boxShadow: innerBevel }}>
-
-                                    {/* Number Styling */}
-                                    <span className={`absolute top - 1 left - 2 font - black tracking - tighter text - [10px] sm: text - sm md: text - xl lg: text - 2xl pointer - events - none select - none z - 30 ${isStart ? 'text-green-300 drop-shadow-[0_0_8px_rgba(74,222,128,0.8)]' : isEnd ? 'text-yellow-300 drop-shadow-[0_0_8px_rgba(253,224,71,0.8)]' : 'text-slate-200 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] opacity-90'} `}>
-                                        {cellNum}
-                                    </span>
-
-                                    {/* Subtle Ambient Glow for End Cell */}
-                                    {isEnd && <div className="absolute inset-0 bg-yellow-400/10 animate-pulse pointer-events-none mix-blend-screen" />}
-                                </div>
-                            );
-                        })}
-                    </div>
-                </div>
-
-                {/* SIDEBAR */}
-                <div className="w-full xl:w-80 flex flex-col gap-4">
-
-                    {/* DICE CONTROLS */}
-                    <div className="bg-slate-900 rounded-3xl p-6 border border-slate-700/50 shadow-xl flex flex-col items-center">
-                        <div className="w-full flex justify-between items-center mb-6">
-                            <span className="text-slate-400 font-bold uppercase tracking-widest text-xs">Play</span>
-                            {safeGameState.winner ? (
-                                <span className="text-yellow-500 font-black uppercase text-xs animate-pulse flex items-center gap-1"><Trophy size={14} /> Game Over</span>
-                            ) : (
-                                <span className={`${isMyTurn ? 'text-green-500' : 'text-slate-500'} font - black uppercase text - xs flex items - center gap - 2`}>
-                                    {isMyTurn ? (
-                                        <><span className="w-2 h-2 rounded-full bg-green-500 animate-ping"></span> YOUR TURN</>
-                                    ) : 'WAITING...'}
-                                </span>
-                            )}
-                        </div>
-
-                        {/* GIANT SNAKE 3D DICE */}
-                        <div className="relative perspective-[1500px]">
-                            <motion.button
-                                onClick={handleRoll}
-                                disabled={!isMyTurn || isRolling || safeGameState.winner}
-                                animate={isRolling ? {
-                                    rotateX: [0, 400, -200, 720, 1080],
-                                    rotateY: [0, 360, 900, -180, 720],
-                                    rotateZ: [0, 180, -90, 360, 0],
-                                    scale: [1, 1.4, 0.6, 1.1, 1],
-                                    z: [0, 150, -80, 50, 0],
-                                    y: [0, -40, 20, -10, 0]
-                                } : { rotateX: 0, rotateY: 0, rotateZ: 0, scale: 1, z: 0, y: 0 }}
-                                transition={{ duration: 0.8, times: [0, 0.25, 0.5, 0.75, 1], ease: "anticipate" }}
-                                className={`w - 28 h - 28 md: w - 32 md: h - 32 rounded - [25 %] flex items - center justify - center border - 4 shadow - 2xl transition - colors transform - style - 3d overflow - hidden ${!isMyTurn || safeGameState.winner ? 'bg-slate-800 border-slate-700 text-slate-600 opacity-50 cursor-not-allowed'
-                                    : 'bg-gradient-to-br from-green-400 to-emerald-700 border-green-300 text-green-950 hover:scale-[1.05] hover:rotate-3 shadow-[0_0_40px_rgba(34,197,94,0.6)] ring-4 ring-green-500/50'
-                                    } `}
+                    {/* Tokens */}
+                    {Object.entries(byCell).map(([cell, ps]) => ps.map((p, i) => {
+                        const { x, y } = cellXY(+cell);
+                        const off = ps.length > 1 ? (i - (ps.length - 1) / 2) * (tokenSize * 0.45) : 0;
+                        return (
+                            <motion.div
+                                key={p.id}
+                                className="absolute z-20 pointer-events-none"
+                                initial={false}
+                                animate={{ left: (x / 100) * boardPx - tokenSize / 2 + off, top: (y / 100) * boardPx - tokenSize * 0.95 }}
+                                transition={{ type: 'spring', stiffness: 520, damping: 26 }}
                             >
-                                <div className="w-full h-full flex items-center justify-center relative drop-shadow-[0_6px_15px_rgba(0,0,0,0.6)]">
-                                    {/* Dynamic Dice Dots based on value 1 to 6 */}
-                                    {currentFace === 1 && (
-                                        <div className="w-4 h-4 md:w-6 md:h-6 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div>
-                                    )}
-                                    {currentFace === 2 && (
-                                        <div className="w-full h-full flex justify-between p-5 md:p-6 pb-6 md:pb-8">
-                                            <div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full self-start shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div>
-                                            <div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full self-end shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div>
-                                        </div>
-                                    )}
-                                    {currentFace === 3 && (
-                                        <div className="w-full h-full flex flex-col justify-between items-center p-5 md:p-6 pb-6 md:pb-8">
-                                            <div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full self-start shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div>
-                                            <div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full self-center shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div>
-                                            <div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full self-end shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div>
-                                        </div>
-                                    )}
-                                    {currentFace === 4 && (
-                                        <div className="w-full h-full flex flex-col justify-between p-5 md:p-6 pb-6 md:pb-8">
-                                            <div className="flex justify-between w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                            <div className="flex justify-between w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                        </div>
-                                    )}
-                                    {currentFace === 5 && (
-                                        <div className="w-full h-full flex flex-col justify-between p-5 md:p-6 pb-6 md:pb-8">
-                                            <div className="flex justify-between w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                            <div className="flex justify-center w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                            <div className="flex justify-between w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                        </div>
-                                    )}
-                                    {currentFace === 6 && (
-                                        <div className="w-full h-full flex flex-col justify-between p-5 md:p-6 pb-6 md:pb-8">
-                                            <div className="flex justify-between w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                            <div className="flex justify-between w-full"><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div><div className="w-4 h-4 md:w-5 md:h-5 bg-white rounded-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"></div></div>
-                                        </div>
-                                    )}
-                                </div>
-                            </motion.button>
-                            {isMyTurn && !isRolling && !safeGameState.winner && (
-                                <div className="absolute -top-4 -right-4 bg-yellow-400 text-yellow-950 text-xs font-black uppercase px-3 py-1.5 rounded-full shadow-lg animate-bounce border-2 border-white">
-                                    Roll!
-                                </div>
-                            )}
-                        </div>
-
-                        {/* Recent History */}
-                        <div className="w-full mt-6 space-y-2">
-                            {safeGameState.history?.slice().reverse().map((h, i) => {
-                                const p = safeGameState.players?.find(p => p.id === h.userId);
-                                return (
-                                    <div key={i} className="flex justify-between items-center text-xs bg-slate-950/50 p-2 rounded-lg border border-slate-800">
-                                        <span className="text-slate-300 font-bold truncate max-w-[100px]">{p?.name}</span>
-                                        <span className="text-slate-500">Rolled a</span>
-                                        <span className="font-black text-white text-base w-6 text-center">{h.dice}</span>
-                                    </div>
-                                )
-                            })}
-                        </div>
-
-
-                        {safeGameState.winner && (
-                            <button onClick={() => socket.emit('restartGame', { roomCode, userId: user.id })} className="mt-6 w-full py-3 bg-action/20 text-action hover:bg-action/30 rounded-xl font-bold uppercase tracking-widest border border-action/30">
-                                Play Again
-                            </button>
-                        )}
-                    </div>
-
-                    {/* PLAYERS */}
-                    <div className="bg-slate-900 rounded-3xl p-5 border border-slate-700/50 shadow-xl flex-1">
-                        <h3 className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-3">Leaderboard ({safeGameState.players?.length}/10)</h3>
-                        <div className="space-y-2">
-                            {safeGameState.players?.slice().sort((a, b) => (safeGameState.positions?.[b.id] || 0) - (safeGameState.positions?.[a.id] || 0)).map((p) => {
-                                const pos = safeGameState.positions?.[p.id] || 0;
-                                return (
-                                    <div key={p.id} className={`flex items - center gap - 3 p - 3 rounded - xl transition - all ${safeGameState.turn === p.id ? 'bg-slate-800 shadow-lg border-l-4 border-green-500' : 'bg-slate-950 block transform scale-[0.98]'} `}>
-                                        <div className="w-8 h-8 rounded-full border-2 bg-slate-900 flex items-center justify-center font-black text-xs shadow-inner" style={{ borderColor: getPlayerColor(p.id), color: getPlayerColor(p.id) }}>
-                                            {pos}
-                                        </div>
-                                        <div className="flex-1 overflow-hidden flex justify-between items-center">
-                                            <div className="text-sm font-bold text-white truncate">{p.name} {p.id === user.id && <span className="text-slate-500">(You)</span>}</div>
-                                            {safeGameState.winner === p.id && <Trophy size={16} className="text-yellow-500" />}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
+                                <motion.div animate={{ y: [0, -6, 0] }} transition={{ duration: 0.19 }} key={shown[p.id]}>
+                                    <Token color={colorOf(p.id)} label={(p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()} size={tokenSize} />
+                                </motion.div>
+                            </motion.div>
+                        );
+                    }))}
                 </div>
-            </motion.div>
+            </div>
+
+            {/* Players */}
+            <div className="w-full max-w-xl px-3 mt-3 flex gap-2 overflow-x-auto no-scrollbar">
+                {players.map(p => {
+                    const active = gs.turn === p.id && !gs.winner;
+                    const pos = shown[p.id] || 0;
+                    return (
+                        <div key={p.id} className={`shrink-0 flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full border transition-all ${active ? 'bg-white/15 border-white/50 scale-105' : 'bg-white/5 border-white/10 opacity-80'}`}>
+                            <span className="w-7 h-7 rounded-full grid place-items-center text-sm font-black text-white border-2 border-white" style={{ background: colorOf(p.id) }}>
+                                {(p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()}
+                            </span>
+                            <div className="leading-tight">
+                                <div className="text-xs font-bold max-w-[90px] truncate">{!pass && p.id === myId ? 'You' : p.name}</div>
+                                <div className="text-[10px] text-slate-300">{pos === 0 ? 'At start' : `Tile ${pos}`}</div>
+                            </div>
+                            {gs.winner === p.id && <Trophy size={14} className="text-yellow-400" />}
+                        </div>
+                    );
+                })}
+            </div>
+
+            {/* Dice area */}
+            <div className="flex-1 w-full max-w-xl flex flex-col items-center justify-center gap-1 mt-2">
+                {gs.winner ? (
+                    <div className="text-center">
+                        <div className="text-2xl font-extrabold text-yellow-300">{!pass && gs.winner === myId ? 'You won! 🎉' : `${players.find(p => p.id === gs.winner)?.name || 'Someone'} won`}</div>
+                        <button onClick={playAgain} className="mt-3 btn-primary">
+                            <RotateCcw size={18} /> Play again
+                        </button>
+                    </div>
+                ) : (
+                    <>
+                        <Dice3D value={face} rolling={rolling} size={Math.min(78, boardPx * 0.2)} onClick={roll} disabled={!isMyTurn || rolling}
+                            glow={isMyTurn && !rolling ? colorOf(myId) : undefined} color={isMyTurn ? '#ffffff' : '#cbd5e1'} />
+                        <AnimatePresence mode="wait">
+                            <motion.div key={`${gs.turn}-${isMyTurn}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+                                className={`text-sm font-bold ${isMyTurn ? 'text-emerald-300' : 'text-slate-300'}`}>
+                                {!cpu && players.length < 2 ? `Share code ${roomCode} — friends can join anytime` : isMyTurn ? (pass ? `${turnPlayer?.name} — tap the dice!` : 'Your turn — tap the dice!') : `${turnPlayer?.name || 'Player'}'s turn`}
+                            </motion.div>
+                        </AnimatePresence>
+                    </>
+                )}
+            </div>
         </div>
     );
 }

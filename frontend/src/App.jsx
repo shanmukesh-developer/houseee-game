@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import Intro from './components/Intro';
+import { motion, AnimatePresence } from 'framer-motion';
 import Home from './pages/Home';
 import GameRoom from './pages/GameRoom';
 import AdminPanel from './pages/AdminPanel';
@@ -12,6 +13,18 @@ import SOSGame from './pages/SOSGame';
 import SnakesLadders from './pages/SnakesLadders';
 import Ludo from './pages/Ludo';
 import BlockBlast from './pages/BlockBlast';
+import BubbleShooter from './pages/BubbleShooter';
+import SweetMatch from './pages/SweetMatch';
+import Rummy from './pages/Rummy';
+import PaddleDuel from './pages/PaddleDuel';
+import StarDefender from './pages/StarDefender';
+import Tile2048 from './pages/Tile2048';
+import RetroSnake from './pages/RetroSnake';
+import BrickSmash from './pages/BrickSmash';
+import BlockDrop from './pages/BlockDrop';
+import DropBall from './pages/DropBall';
+import LaneRacer from './pages/LaneRacer';
+import SpaceRaid from './pages/SpaceRaid';
 import TerritoryWar from './pages/TerritoryWar';
 import AgarGame from './pages/AgarGame';
 import BattleRoyale from './pages/BattleRoyale';
@@ -42,16 +55,31 @@ function App() {
   const [roomCode, setRoomCode] = useState(null);
   const [gameType, setGameType] = useState(null);
   const [introDone, setIntroDone] = useState(false);
+  const [toasts, setToasts] = useState([]);
+  const pushToast = (t) => {
+    const id = Date.now() + Math.random();
+    setToasts(list => [...list.slice(-2), { ...t, id }]);
+    setTimeout(() => setToasts(list => list.filter(x => x.id !== id)), t.kind === 'error' ? 2800 : 3800);
+  };
 
+  // Keep the saved profile in sync on this device.
   useEffect(() => {
-    if (user) {
-      console.log('User identified from localStorage:', user);
-      localStorage.setItem('houseee_user', JSON.stringify(user));
-      socket.emit('connectUser', user);
-    } else {
-      console.log('No user found in localStorage on App load.');
-    }
+    try {
+      if (user) localStorage.setItem('houseee_user', JSON.stringify(user));
+      else localStorage.removeItem('houseee_user');
+    } catch { /* storage unavailable */ }
   }, [user]);
+
+  // Tell the server who we are when identity changes or the socket (re)connects.
+  const identity = user ? JSON.stringify([user.id, user.name, user.avatar || '', user.clan || '', user.college || '']) : '';
+  useEffect(() => {
+    if (!identity) return;
+    const [id, name, avatar, clan, college] = JSON.parse(identity);
+    const hello = () => socket.emit('connectUser', { id, name, avatar, clan, college });
+    if (socket.connected) hello();
+    socket.on('connect', hello);
+    return () => socket.off('connect', hello);
+  }, [identity]);
 
   useEffect(() => {
     socket.on('connect', () => {
@@ -75,24 +103,31 @@ function App() {
       setUser(prev => prev ? { ...prev, walletBalance: newBalance } : prev);
     });
 
+    // Server is the source of truth for wallet, role and stats.
+    socket.on('profileUpdate', (profile) => {
+      setUser(prev => (prev && profile && prev.id === profile.id) ? { ...prev, ...profile } : prev);
+    });
+
     socket.on('errorMsg', (msg) => {
-      playSound('error');
-      alert(msg);
+      playSound('error', { shakeScreen: false });
+      pushToast({ kind: 'error', title: 'Oops', text: String(msg) });
     });
 
     socket.on('winnerDeclared', ({ winnerName, claimType, prize }) => {
-      playSound('win');
+      // game screens play their own win/lose sounds; Tambola prize claims get a coin chime
+      if (['jaldi5', 'fourCorners', 'rowTop', 'rowMid', 'rowBot', 'fullHouse'].includes(claimType)) playSound('coin');
       const labels = {
         jaldi5: 'Early 5', fourCorners: 'Four Corners', rowTop: 'Top Line', rowMid: 'Middle Line', rowBot: 'Bottom Line', fullHouse: 'Full House'
       };
 
       const prizeText = prize > 0 ? ` and received ₹${prize}` : '';
       const displayClaim = labels[claimType] || claimType; // Fallback to raw claimType
-      const gamePrefix = labels[claimType] ? 'HOUSEEE' : 'WINNER';
+      const gamePrefix = labels[claimType] ? 'TAMBOLA' : 'WINNER';
 
-      alert(`🎉 ${gamePrefix}! ${winnerName} won ${displayClaim}${prizeText}!`);
+      pushToast({ kind: 'win', title: `${gamePrefix}!`, text: `${winnerName} won ${displayClaim}${prizeText}` });
     });
 
+    socket.on('joinedRoom', () => playSound('join'));
     socket.on('roomCreated', ({ code, type }) => {
       setRoomCode(code);
       setGameType(type);
@@ -107,6 +142,7 @@ function App() {
       socket.off('gameStateUpdate');
       socket.off('ticketUpdate');
       socket.off('walletUpdate');
+      socket.off('profileUpdate');
       socket.off('errorMsg');
       socket.off('winnerDeclared');
       socket.off('roomCreated');
@@ -118,6 +154,23 @@ function App() {
   return (
     <AppContext.Provider value={{ user, setUser, socket, gameState, setGameState, myTickets, setMyTickets, roomCode, setRoomCode, gameType, setGameType }}>
       {!introDone && <Intro onComplete={() => setIntroDone(true)} />}
+      {/* In-game banners (replace browser alerts) */}
+      <div className="fixed top-0 inset-x-0 z-[300] flex flex-col items-center gap-2 pt-[max(env(safe-area-inset-top),12px)] px-4 pointer-events-none">
+        <AnimatePresence>
+          {toasts.map(t => (
+            <motion.div key={t.id} initial={{ y: -40, opacity: 0, scale: 0.95 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: -30, opacity: 0 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+              className={`pointer-events-auto w-full max-w-sm flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-[0_14px_30px_-12px_rgba(0,0,0,0.8)] backdrop-blur-xl ${t.kind === 'error' ? 'bg-rose-950/90 border-rose-400/30' : 'bg-gradient-to-r from-amber-500/95 to-orange-500/95 border-amber-200/50 text-amber-950'}`}
+              onClick={() => setToasts(list => list.filter(x => x.id !== t.id))}>
+              <span className="text-2xl">{t.kind === 'error' ? '⚠️' : '🏆'}</span>
+              <span className="min-w-0">
+                <span className="block font-black text-sm leading-tight">{t.title}</span>
+                <span className={`block text-sm leading-snug ${t.kind === 'error' ? 'text-rose-100' : ''}`}>{t.text}</span>
+              </span>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
       <Router>
         <div className="app-container relative min-h-screen">
           <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-96 bg-action/20 blur-[100px] rounded-full pointer-events-none -z-10"></div>
@@ -129,6 +182,18 @@ function App() {
             <Route path="/snakesladders" element={<SnakesLadders />} />
             <Route path="/ludo" element={<Ludo />} />
             <Route path="/blockblast" element={<BlockBlast />} />
+            <Route path="/bubbleshooter" element={<BubbleShooter />} />
+            <Route path="/sweetmatch" element={<SweetMatch />} />
+            <Route path="/rummy" element={<Rummy />} />
+            <Route path="/paddleduel" element={<PaddleDuel />} />
+            <Route path="/stardefender" element={<StarDefender />} />
+            <Route path="/tile2048" element={<Tile2048 />} />
+            <Route path="/snake" element={<RetroSnake />} />
+            <Route path="/bricksmash" element={<BrickSmash />} />
+            <Route path="/blockdrop" element={<BlockDrop />} />
+            <Route path="/dropball" element={<DropBall />} />
+            <Route path="/laneracer" element={<LaneRacer />} />
+            <Route path="/spaceraid" element={<SpaceRaid />} />
             <Route path="/territorywar" element={<TerritoryWar />} />
             <Route path="/agargame" element={<AgarGame />} />
             <Route path="/battleroyale" element={<BattleRoyale />} />

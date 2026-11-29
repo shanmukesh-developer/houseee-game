@@ -1,13 +1,14 @@
 import React, { useContext, useState, useEffect } from 'react';
 import { AppContext } from '../context/AppContext';
-import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Dice5, Trophy, LogOut } from 'lucide-react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { processLudoMove, canMoveAnyToken, LUDO_CONFIG, SAFE_SPOTS } from '../utils/ludoEngine';
+import { motion } from 'framer-motion';
+import { ArrowLeft, RotateCcw } from 'lucide-react';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VFXOverlay from '../components/VFXOverlay';
-import ThreeDice from '../components/ThreeDice';
-import { Star } from 'lucide-react';
+import Dice3D from '../components/Dice3D';
+import { playSound } from '../utils/audio';
 
 // Ludo 52-step peripheral track coordinates (x=col, y=row)
 // Ludo 52-step peripheral track coordinates (x=col, y=row)
@@ -71,11 +72,72 @@ const getPosCoordinates = (color, tokenIdx, relPos) => {
 };
 
 const COLOR_MAP = {
-    red: '#EF4444',
-    green: '#22C55E',
-    yellow: '#EAB308',
-    blue: '#3B82F6'
+    red: '#ef3b3b',
+    green: '#1fb455',
+    yellow: '#f6c21c',
+    blue: '#2f7bf0'
 };
+
+// ── offline engine (same rules as the server) ───────────────────
+const BOTS = [['Robo', '🤖'], ['Chitti', '👾'], ['Bolt', '⚡']];
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const PASS_AVATARS = ['🦁', '🐼', '🦊', '🐯'];
+function newLocalLudo(me, bots, humans = 0) {
+    const count = humans || bots + 1;
+    const colorsFor = count === 2 ? ['red', 'green'] : ['red', 'blue', 'green', 'yellow'];
+    const players = humans
+        ? Array.from({ length: humans }, (_, i) => ({ id: `p${i + 1}`, name: i === 0 ? me.name : `Player ${i + 1}`, avatar: i === 0 && me.avatar ? me.avatar : PASS_AVATARS[i] }))
+        : [me, ...BOTS.slice(0, bots).map(([name, avatar], i) => ({ id: `cpu${i + 1}`, name, avatar, bot: true }))];
+    return {
+        players, turn: players[0].id, winner: null, lastDice: 1, diceRolled: false, history: [],
+        colors: Object.fromEntries(players.map((p, i) => [p.id, colorsFor[i]])),
+        tokens: Object.fromEntries(players.map(p => [p.id, [-1, -1, -1, -1]])),
+        sixStreak: Object.fromEntries(players.map(p => [p.id, 0])),
+    };
+}
+const nextTurn = (g, id) => g.players[(g.players.findIndex(p => p.id === id) + 1) % g.players.length].id;
+function localRollLudo(g0, id) {
+    if (g0.winner || g0.turn !== id || g0.diceRolled) return g0;
+    const g = clone(g0);
+    const dice = Math.floor(Math.random() * 6) + 1;
+    g.lastDice = dice; g.diceRolled = true;
+    g.sixStreak[id] = dice === 6 ? (g.sixStreak[id] || 0) + 1 : 0;
+    if (g.sixStreak[id] === 3) { g.sixStreak[id] = 0; g.diceRolled = false; g.turn = nextTurn(g, id); return g; }
+    g.history = [...g.history, { userId: id, type: 'roll', value: dice }].slice(-10);
+    if (!canMoveAnyToken(id, g.colors[id], dice, g.tokens[id])) { g.diceRolled = false; g.turn = nextTurn(g, id); }
+    return g;
+}
+function localMoveLudo(g0, id, t) {
+    if (g0.turn !== id || !g0.diceRolled) return g0;
+    const g = clone(g0);
+    const r = processLudoMove(id, g.colors[id], t, g.lastDice, g);
+    if (!r.success) return g0;
+    g.diceRolled = false;
+    if (r.capturedUser) g.history = [...g.history, { userId: id, type: 'capture', victim: r.capturedUser }].slice(-10);
+    if (r.hasWon) g.winner = id;
+    else if (!r.extraTurn) g.turn = nextTurn(g, id);
+    return g;
+}
+// computer picks the best token: capture > finish > leave base > safe star > furthest
+function botChoice(g, id) {
+    let best = null, bestScore = -Infinity;
+    for (let t = 0; t < 4; t++) {
+        const sim = clone(g);
+        const before = sim.tokens[id][t];
+        const r = processLudoMove(id, sim.colors[id], t, sim.lastDice, sim);
+        if (!r.success) continue;
+        const after = sim.tokens[id][t];
+        let score = Math.random() * 3;
+        if (r.capturedUser) score += 100;
+        if (after === 999) score += 80;
+        if (before === -1) score += 40;
+        if (after >= 0 && after <= 50 && SAFE_SPOTS.includes((LUDO_CONFIG[sim.colors[id]].start + after) % 52)) score += 20;
+        if (after >= 100 && after < 999) score += 25;
+        score += Math.max(0, Math.min(after, 60)) * 0.3;
+        if (score > bestScore) { bestScore = score; best = t; }
+    }
+    return best;
+}
 
 export default function Ludo() {
     const { user, socket, roomCode, gameState, setRoomCode, setGameType } = useContext(AppContext);
@@ -84,8 +146,18 @@ export default function Ludo() {
     const [isRolling, setIsRolling] = useState(false);
     const [currentFace, setCurrentFace] = useState(1);
 
-    const safeGameState = gameState || { players: [], winner: null, turn: null, tokens: {}, colors: {}, history: [] };
-    const isMyTurn = safeGameState.turn === user.id;
+    const query = new URLSearchParams(useLocation().search);
+const pass = query.get('mode') === 'pass';
+    const cpu = query.get('mode') === 'cpu' || pass;           // both run fully offline
+    const botCount = Math.min(3, Math.max(1, +query.get('bots') || 1));
+    const humanCount = pass ? Math.min(4, Math.max(2, +query.get('players') || 2)) : 0;
+    const meRef = React.useRef({ id: user?.id || 'me', name: user?.name || 'You', avatar: user?.avatar });
+    const freshLocal = () => newLocalLudo(meRef.current, botCount, humanCount);
+    const [local, setLocal] = useState(() => (cpu ? freshLocal() : null));
+    // in Pass & Play whoever's turn it is controls the phone
+    const myId = pass ? local?.turn : cpu ? meRef.current.id : user?.id;
+    const safeGameState = (cpu ? local : gameState) || { players: [], winner: null, turn: null, tokens: {}, colors: {}, history: [] };
+    const isMyTurn = safeGameState.turn === myId;
 
     // Keep dice dots in sync, and flicker randomly while rolling
     useEffect(() => {
@@ -113,6 +185,7 @@ export default function Ludo() {
         if (safeGameState.history?.length > prevHistoryLength.current) {
             const latest = safeGameState.history[safeGameState.history.length - 1];
             if (latest.type === 'capture') {
+                playSound('cut');
                 setVfxType('kill');
                 setVfxTrigger(v => v + 1);
             }
@@ -125,6 +198,7 @@ export default function Ludo() {
         if (!prevWinner.current && safeGameState.winner) {
             setVfxType('victory');
             setVfxTrigger(v => v + 1);
+            playSound(safeGameState.winner === myId ? 'win' : 'lose');
         }
         prevWinner.current = safeGameState.winner;
     }, [safeGameState.winner]);
@@ -132,17 +206,19 @@ export default function Ludo() {
     const handleRoll = () => {
         if (!isMyTurn || safeGameState.winner || safeGameState.diceRolled) return;
         setIsRolling(true);
-        socket.emit('rollDiceLudo', { roomCode, userId: user.id });
+        playSound('dice');
+        if (cpu) setLocal(g => localRollLudo(g, myId));
+        else socket.emit('rollDiceLudo', { roomCode, userId: user.id });
         setTimeout(() => {
             setIsRolling(false);
         }, 600);
     };
 
     const handleTokenClick = (tokenIndex, ownerId) => {
-        if (!isMyTurn || ownerId !== user.id || !safeGameState.diceRolled) return;
+        if (!isMyTurn || ownerId !== myId || !safeGameState.diceRolled) return;
 
         const dice = safeGameState.lastDice;
-        const pos = safeGameState.tokens[user.id][tokenIndex];
+        const pos = safeGameState.tokens[myId][tokenIndex];
 
         // The validation is handled natively by the backend, the UI relies on valid boolean merely for cursor rendering
         let valid = false;
@@ -151,15 +227,30 @@ export default function Ludo() {
         if (pos >= 100 && pos <= 404) valid = true;
 
         if (valid) {
-            socket.emit('moveTokenLudo', { roomCode, userId: user.id, tokenIndex });
+            if (cpu) setLocal(g => localMoveLudo(g, myId, tokenIndex));
+            else socket.emit('moveTokenLudo', { roomCode, userId: user.id, tokenIndex });
         }
     };
 
     const leaveRoom = () => {
-        setRoomCode(null);
-        setGameType(null);
+        if (!cpu) { setRoomCode(null); setGameType(null); }
         navigate('/');
     };
+
+    // computer players: roll, then move after a short "thinking" pause
+    useEffect(() => {
+        if (!cpu || !local || local.winner) return;
+        const bot = local.players.find(p => p.id === local.turn && p.bot);
+        if (!bot) return;
+        const t = setTimeout(() => {
+            if (!local.diceRolled) { playSound('dice', { haptic: false }); setLocal(g => localRollLudo(g, bot.id)); }
+            else {
+                const choice = botChoice(local, bot.id);
+                if (choice != null) setLocal(g => localMoveLudo(g, bot.id, choice));
+            }
+        }, local.diceRolled ? 750 : 1100);
+        return () => clearTimeout(t);
+    }, [cpu, local]);
 
     const [displayTokens, setDisplayTokens] = useState({});
 
@@ -199,6 +290,7 @@ export default function Ludo() {
                                 let currentStep = startPos;
                                 const interval = setInterval(() => {
                                     currentStep++;
+                                    playSound('step', { haptic: false });
                                     setDisplayTokens(prev => ({
                                         ...prev,
                                         [pId]: prev[pId].map((v, i) => i === tIdx ? currentStep : v)
@@ -214,308 +306,229 @@ export default function Ludo() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [safeGameState.tokens]);
 
-    const renderBoardBackground = () => {
-        const cells = [];
-
-        // 1. Render giant sand-pits
-        const sandPits = [
-            { x: 1, y: 1, color: 'red' },
-            { x: 10, y: 1, color: 'blue' },
-            { x: 1, y: 10, color: 'yellow' },
-            { x: 10, y: 10, color: 'green' }
-        ];
-
-        sandPits.forEach(pit => {
-            cells.push(
-                <div key={`pit-${pit.color}`} className="absolute bg-[#e8dcb8] rounded-full shadow-[0_10px_20px_rgba(0,0,0,0.6),inset_0_0_30px_rgba(0,0,0,0.2)] border-[3px] md:border-4 border-[#c7b58c] z-0"
-                    style={{
-                        left: `${(pit.x / 15) * 100}%`,
-                        top: `${(pit.y / 15) * 100}%`,
-                        width: `${(4 / 15) * 100}%`,
-                        height: `${(4 / 15) * 100}%`,
-                        backgroundImage: `url("https://www.transparenttextures.com/patterns/sandpaper.png")`
-                    }}
-                >
-                    {/* Token indentations */}
-                    {[{ tx: 0.5, ty: 0.5 }, { tx: 2.5, ty: 0.5 }, { tx: 0.5, ty: 2.5 }, { tx: 2.5, ty: 2.5 }].map((pos, i) => (
-                        <div key={`ind-${i}`} className="absolute bg-[#d6c79e] rounded-full shadow-[inset_0_5px_10px_rgba(0,0,0,0.5)] border border-[#a89874]" style={{
-                            left: `${(pos.tx / 4) * 100}%`,
-                            top: `${(pos.ty / 4) * 100}%`,
-                            width: `${1 / 4 * 100}%`,
-                            height: `${1 / 4 * 100}%`,
-                        }} />
-                    ))}
-                </div>
-            );
-        });
-
-        // 2. Render Path tiles
-        for (let r = 0; r < 15; r++) {
-            for (let c = 0; c < 15; c++) {
-                const isPath = TRACK.some(pos => pos.x === c && pos.y === r);
-                const isHomeStretch =
-                    (r === 7 && c >= 1 && c <= 5) || // Yellow
-                    (c === 7 && r >= 1 && r <= 5) || // Blue
-                    (r === 7 && c >= 9 && c <= 13) || // Red
-                    (c === 7 && r >= 9 && r <= 13);   // Green
-
-                if (isPath || isHomeStretch) {
-                    let bg = 'bg-[#f0c386]'; // default light wood
-                    let isSafe = false;
-
-                    // Starts (Corrected to standard mapping for Red:TopLeft, Blue:TopRight)
-                    if (r === 6 && c === 1) bg = 'bg-[#EF4444]'; // Red (TopLeft arm)
-                    else if (r === 1 && c === 8) bg = 'bg-[#3B82F6]'; // Blue (TopRight arm)
-                    else if (r === 8 && c === 13) bg = 'bg-[#22C55E]'; // Green (Right arm)
-                    else if (r === 13 && c === 6) bg = 'bg-[#EAB308]'; // Yellow (Bottom arm)
-
-                    // Other Safes
-                    else if (r === 2 && c === 6) { bg = 'bg-[#EF4444]'; isSafe = true; } // Red Safe
-                    else if (r === 6 && c === 12) { bg = 'bg-[#3B82F6]'; isSafe = true; } // Blue Safe
-                    else if (r === 12 && c === 8) { bg = 'bg-[#22C55E]'; isSafe = true; } // Green Safe
-                    else if (r === 8 && c === 2) { bg = 'bg-[#EAB308]'; isSafe = true; } // Yellow Safe
-
-                    // Home stretches
-                    else if (r === 7 && c >= 1 && c <= 5) bg = 'bg-[#FCA5A5]'; // Red (left horizontal)
-                    else if (c === 7 && r >= 1 && r <= 5) bg = 'bg-[#93C5FD]'; // Blue (top vertical)
-                    else if (r === 7 && c >= 9 && c <= 13) bg = 'bg-[#86EFAC]'; // Green (right horizontal)
-                    else if (c === 7 && r >= 9 && r <= 13) bg = 'bg-[#FDE047]'; // Yellow (bottom vertical)
-
-                    cells.push(
-                        <div key={`${r}-${c}`}
-                            className={`absolute border-[1px] md:border-[2px] border-[#825424] shadow-[inset_0_0_5px_rgba(0,0,0,0.3)] ${bg} flex items-center justify-center z-10 rounded-[1px]`}
-                            style={{
-                                left: `${(c / 15) * 100}%`,
-                                top: `${(r / 15) * 100}%`,
-                                width: `${100 / 15}%`,
-                                height: `${100 / 15}%`,
-                                backgroundImage: `url("https://www.transparenttextures.com/patterns/wood-pattern.png")`
-                            }}
-                        >
-                            {isSafe && <Star className="text-white/80 w-[60%] h-[60%]" fill="white" />}
-                        </div>
-                    );
-                }
-            }
+    // ── sounds for other players' rolls / captures ─────────────
+    const lastRollKey = React.useRef(`${safeGameState.turn}-${safeGameState.lastDice}-${safeGameState.diceRolled}`);
+    useEffect(() => {
+        const key = `${safeGameState.turn}-${safeGameState.lastDice}-${safeGameState.diceRolled}`;
+        if (key !== lastRollKey.current) {
+            if (safeGameState.diceRolled && safeGameState.turn !== myId) playSound('dice', { haptic: false });
+            if (!safeGameState.diceRolled && safeGameState.turn === myId && !safeGameState.winner) playSound('turn');
+            lastRollKey.current = key;
         }
+    }, [safeGameState.turn, safeGameState.lastDice, safeGameState.diceRolled, safeGameState.winner, myId]);
 
-        // 3. Center Cross Triangles
-        cells.push(
-            <div key="center-home" className="absolute z-10" style={{
-                left: `${(6 / 15) * 100}%`, top: `${(6 / 15) * 100}%`, width: `${(3 / 15) * 100}%`, height: `${(3 / 15) * 100}%`
-            }}>
-                <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-[0_0_15px_rgba(0,0,0,0.6)]">
-                    <polygon points="0,0 50,50 0,100" fill="#F87171" stroke="#78350F" strokeWidth="2" />
-                    <polygon points="0,0 100,0 50,50" fill="#60A5FA" stroke="#78350F" strokeWidth="2" />
-                    <polygon points="100,0 100,100 50,50" fill="#4ADE80" stroke="#78350F" strokeWidth="2" />
-                    <polygon points="0,100 100,100 50,50" fill="#FACC15" stroke="#78350F" strokeWidth="2" />
-                </svg>
+    const [boardPx, setBoardPx] = useState(340);
+    useEffect(() => {
+        const fit = () => setBoardPx(Math.floor(Math.min(window.innerWidth - 12, window.innerHeight - 250, 620)));
+        fit();
+        window.addEventListener('resize', fit);
+        return () => window.removeEventListener('resize', fit);
+    }, []);
+
+    if (!cpu && (!user || !roomCode)) return null;
+
+    const players = safeGameState.players || [];
+    const colorOfPlayer = (id) => safeGameState.colors?.[id];
+    const turnColor = colorOfPlayer(safeGameState.turn);
+    const playerByColor = (c) => players.find(p => colorOfPlayer(p.id) === c);
+    const cell = boardPx / 15;
+
+    // which cells are safe stars / starts (global track index)
+    const START = { red: 43, blue: 4, green: 17, yellow: 30 };
+    const startCells = Object.entries(START).map(([c, i]) => ({ c, ...TRACK[i] }));
+    const starCells = Object.values(START).map(i => TRACK[(i + 8) % 52]);
+    const LANE = [
+        ...[1, 2, 3, 4, 5].map(x => ({ x, y: 7, c: 'red' })),
+        ...[9, 10, 11, 12, 13].map(x => ({ x, y: 7, c: 'green' })),
+        ...[9, 10, 11, 12, 13].map(y => ({ x: 7, y, c: 'yellow' })),
+        ...[1, 2, 3, 4, 5].map(y => ({ x: 7, y, c: 'blue' })),
+    ];
+    const YARDS = { red: [0, 0], blue: [9, 0], yellow: [0, 9], green: [9, 9] };
+
+    // stack offsets when several tokens share a cell
+    const placed = [];
+    players.forEach(p => {
+        const c = colorOfPlayer(p.id);
+        const arr = safeGameState.tokens?.[p.id];
+        if (!c || !arr) return;
+        arr.forEach((_, tIdx) => {
+            const relPos = displayTokens[p.id]?.[tIdx] ?? arr[tIdx];
+            const coords = getPosCoordinates(c, tIdx, relPos);
+            if (!coords) return;
+            const actual = arr[tIdx];
+            const canMove = isMyTurn && p.id === myId && safeGameState.diceRolled && !safeGameState.winner &&
+                ((actual === -1 && safeGameState.lastDice === 6) || (actual >= 0 && actual <= 51) || (actual >= 100 && actual <= 404));
+            placed.push({ p, c, tIdx, coords, canMove, key: `${Math.round(coords.x * 2)}-${Math.round(coords.y * 2)}` });
+        });
+    });
+    const groups = {};
+    placed.forEach(t => { (groups[t.key] = groups[t.key] || []).push(t); });
+
+    const youLabel = (p) => (pass ? p.name : p.id === myId ? 'You' : p.name);
+    const Corner = ({ color, align }) => {
+        const p = playerByColor(color);
+        const active = p && safeGameState.turn === p.id && !safeGameState.winner;
+        const mine = active && isMyTurn;
+        const hex = COLOR_MAP[color];
+        return (
+            <div className={`flex items-center gap-2 ${align === 'right' ? 'flex-row-reverse' : ''} ${p ? '' : 'opacity-30'}`}>
+                {/* dice box: the dice sits in the box of whoever's turn it is */}
+                <div className={`relative w-[58px] h-[58px] rounded-2xl grid place-items-center border-2 ${active ? 'ludo-active' : ''}`}
+                    style={{ background: active ? `color-mix(in srgb, ${hex} 28%, #0b0a22)` : 'rgba(255,255,255,0.05)', borderColor: active ? hex : 'rgba(255,255,255,0.12)', '--glow': hex }}>
+                    {active && (
+                        <div className="scale-[0.62] -m-6">
+                            <Dice3D value={currentFace || 1} rolling={isRolling} size={60} onClick={handleRoll}
+                                disabled={!mine || safeGameState.diceRolled || isRolling} />
+                        </div>
+                    )}
+                    {mine && !safeGameState.diceRolled && !isRolling && (
+                        <span className={`absolute ${align === 'right' ? '-left-5' : '-right-5'} top-1/2 -translate-y-1/2 text-lg ludo-point`} style={{ color: hex }}>{align === 'right' ? '▶' : '◀'}</span>
+                    )}
+                </div>
+                <div className={`leading-tight min-w-0 ${align === 'right' ? 'text-right' : ''}`}>
+                    <div className="flex items-center gap-1.5" style={{ flexDirection: align === 'right' ? 'row-reverse' : 'row' }}>
+                        <span className="w-7 h-7 rounded-full grid place-items-center text-sm border-2 border-white/90" style={{ background: hex }}>
+                            {p ? ((p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()) : '+'}
+                        </span>
+                        <span className="text-sm font-bold text-white truncate max-w-[92px]">{p ? youLabel(p) : 'Waiting…'}</span>
+                    </div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider mt-0.5" style={{ color: hex }}>
+                        {safeGameState.winner === p?.id && p ? '🏆 Winner' : active ? (safeGameState.diceRolled ? 'Moving…' : 'Rolling') : color}
+                    </div>
+                </div>
             </div>
         );
-
-        return cells;
     };
-
-    const renderPlayerTags = () => {
-        return safeGameState.players?.map(p => {
-            const pColorName = safeGameState.colors?.[p.id];
-            if (!pColorName) return null;
-
-            // Positioning exactly over the 4 quadrants corresponding to the reference image
-            let posProps = {};
-            if (pColorName === 'red') posProps = { left: '-12%', top: '-8%' };
-            if (pColorName === 'blue') posProps = { right: '-12%', top: '-8%' };
-            if (pColorName === 'yellow') posProps = { left: '-12%', bottom: '-8%' };
-            if (pColorName === 'green') posProps = { right: '-12%', bottom: '-8%' };
-
-
-
-            const isTurn = safeGameState.turn === p.id;
-
-            return (
-                <div key={p.id} className={`absolute flex flex-col items-center gap-2 z-30 pointer-events-none transition-all duration-300 ${isTurn ? 'scale-110 drop-shadow-[0_0_25px_rgba(253,224,71,0.6)]' : 'opacity-80'}`} style={posProps}>
-                    <div
-                        className={`w-12 h-12 md:w-20 md:h-20 rounded-2xl border-[3px] md:border-[5px] flex items-center justify-center font-black text-white text-2xl md:text-4xl shadow-[0_10px_25px_rgba(0,0,0,0.6)] ${isTurn ? 'ring-4 ring-yellow-400 animate-pulse' : ''}`}
-                        style={{
-                            backgroundColor: COLOR_MAP[pColorName],
-                            borderColor: '#ffffff',
-                            backgroundImage: 'linear-gradient(135deg, rgba(255,255,255,0.4) 0%, rgba(255,255,255,0) 50%, rgba(0,0,0,0.2) 100%)'
-                        }}
-                    >
-                        {p.name.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="bg-[#5c3a21] border-2 border-white/20 rounded-full text-white text-[10px] md:text-sm font-black shadow-2xl px-3 md:px-5 py-0.5 md:py-1 truncate max-w-[100px] md:max-w-[150px] text-center border-t-white/30 border-b-black/40">
-                        {p.name}
-                        {p.id === user.id && <span className="text-yellow-400 text-[8px] md:text-[10px] block mt- -1">YOU</span>}
-                    </div>
-                </div>
-            )
-        });
-    };
-
-    if (!user || !roomCode) return null;
 
     return (
-        <div className="min-h-screen flex flex-col items-center p-2 md:p-4 text-emerald-900" style={{ backgroundColor: '#2d3a1f' }}>
+        <div className="min-h-screen flex flex-col items-center text-white bg-[radial-gradient(ellipse_at_top,#3b2a7a_0%,#1a1442_50%,#0b0a22_100%)] pb-[max(env(safe-area-inset-bottom),10px)]">
             <EmojiOverlay />
-            <VFXOverlay type={vfxType} trigger={vfxTrigger} message={safeGameState.winner === user.id ? 'VICTORY' : 'DEFEAT'} />
+            <VFXOverlay type={vfxType} trigger={vfxTrigger} message={safeGameState.winner === myId ? 'VICTORY' : 'DEFEAT'} />
 
-            {/* Custom Wooden Header Bar */}
-            <motion.div initial={{ y: -20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="w-full max-w-6xl flex flex-wrap items-center justify-between mb-4 bg-[#633a1e] p-3 md:p-4 rounded-2xl border-[3px] md:border-[4px] border-[#3d2210] shadow-[0_15px_30px_rgba(0,0,0,0.6)] gap-3" style={{ backgroundImage: 'url("https://www.transparenttextures.com/patterns/wood-pattern.png")' }}>
-                <div className="flex items-center gap-3 md:gap-4">
-                    <button onClick={leaveRoom} className="p-3 bg-red-600/90 text-white hover:bg-red-500 rounded-xl transition-colors shadow-lg border-2 border-red-900">
-                        <LogOut size={20} />
-                    </button>
-                    <div>
-                        <div className="text-[10px] md:text-xs text-amber-300 font-black tracking-widest uppercase drop-shadow-md">Classic Board</div>
-                        <div className="text-lg md:text-xl font-black text-white tracking-[0.2em]">{roomCode}</div>
-                    </div>
+            {/* Header */}
+            <header className="w-full max-w-xl flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
+                <button onClick={leaveRoom} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Leave"><ArrowLeft size={20} /></button>
+                <div className="flex-1 min-w-0">
+                    <div className="font-display font-extrabold text-lg leading-none">Ludo</div>
+                    <div className="mt-1 text-xs text-violet-200/90 font-mono tracking-[0.25em]">{pass ? 'Pass & Play · offline' : cpu ? 'vs Computer · offline' : roomCode}</div>
                 </div>
+                {!cpu && <VoiceChat />}
+            </header>
 
-                <div className="flex items-center gap-3 bg-[#4a2e15] p-2 rounded-xl border border-[#2b190a] shadow-inner">
-                    <VoiceChat />
-                </div>
-            </motion.div>
+            {/* Top corners */}
+            <div className="flex justify-between items-center px-1 mb-2" style={{ width: boardPx }}>
+                <Corner color="red" />
+                <Corner color="blue" align="right" />
+            </div>
 
-            <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-full max-w-6xl flex justify-center pb-20 relative">
-
-                {/* FULL SCREEN HERO BOARD */}
-                <div className="w-full aspect-square max-w-[95vw] md:max-w-[85vh] xl:max-w-[900px] xl:h-[900px] mx-auto rounded-md md:rounded-[1rem] border-[10px] md:border-[16px] border-[#5c3a21] p-[1%] relative z-10 shadow-[0_20px_50px_rgba(0,0,0,0.9)]" style={{ backgroundColor: '#5c8a32', backgroundImage: 'url("https://www.transparenttextures.com/patterns/dark-matter.png")' }}>
-
-                    <div className="w-full h-full relative" style={{ display: 'grid', gridTemplateColumns: 'repeat(15, 1fr)', gridTemplateRows: 'repeat(15, 1fr)' }}>
-                        {renderBoardBackground()}
-                        {renderPlayerTags()}
-
-                        {/* Token Overlay Rendering */}
-                        <AnimatePresence>
-                            {safeGameState.players?.map(p => {
-                                const pColorName = safeGameState.colors?.[p.id];
-                                const tokensArray = safeGameState.tokens?.[p.id];
-                                if (!pColorName || !tokensArray) return null;
-
-                                return tokensArray.map((_, tIdx) => {
-                                    const relPos = displayTokens[p.id]?.[tIdx] ?? tokensArray[tIdx];
-                                    const coords = getPosCoordinates(pColorName, tIdx, relPos);
-                                    if (!coords) return null;
-
-                                    const actualRelPos = safeGameState.tokens[p.id][tIdx];
-                                    const canMove = isMyTurn && p.id === user.id && safeGameState.diceRolled &&
-                                        ((actualRelPos === -1 && safeGameState.lastDice === 6) || (actualRelPos >= 0 && actualRelPos <= 51) || (actualRelPos >= 100 && actualRelPos <= 404));
-
-                                    return (
-                                        <motion.div
-                                            layout
-                                            initial={{ scale: 0, opacity: 0, left: `${(coords.x / 15) * 100}%`, top: `${(coords.y / 15) * 100}%` }}
-                                            animate={{ scale: 1, opacity: 1, left: `${(coords.x / 15) * 100}%`, top: `${(coords.y / 15) * 100}%` }}
-                                            exit={{ scale: 0, opacity: 0 }}
-                                            transition={{ type: 'spring', stiffness: 50, damping: 12, mass: 1 }}
-                                            key={`${p.id}-t${tIdx}`}
-                                            className="absolute flex items-center justify-center pointer-events-none z-30"
-                                            style={{
-                                                width: `${100 / 15}%`,
-                                                height: `${100 / 15}%`,
-                                            }}
-                                        >
-                                            <motion.div
-                                                className={`w-[85%] h-[85%] rounded-full shadow-[0_8px_10px_rgba(0,0,0,0.6),inset_0_-5px_15px_rgba(0,0,0,0.5)] flex flex-col items-center pt-[15%] transition-transform
-                                                   ${canMove ? 'pointer-events-auto cursor-pointer border-white ring-4 ring-white/50 animate-bounce z-50 shadow-[0_0_20px_#ffffff]' : 'border-black/50 pointer-events-none'}
-                                                `}
-                                                style={{
-                                                    background: `radial-gradient(circle at 35% 35%, ${COLOR_MAP[pColorName]} 5%, #000 120%)`,
-                                                    borderWidth: '2px'
-                                                }}
-                                                whileTap={canMove ? { scale: 0.8 } : {}}
-                                                onClick={() => handleTokenClick(tIdx, p.id)}
-                                            >
-                                                {/* Mini cute eyes for characters! */}
-                                                <div className="flex gap-[15%] w-[45%] h-[30%]">
-                                                    <div className="w-[45%] h-full bg-white rounded-full relative shadow-[0_2px_4px_rgba(0,0,0,0.5)]">
-                                                        <div className="absolute w-[40%] h-[40%] bg-black rounded-full top-[30%] left-[30%]"></div>
-                                                    </div>
-                                                    <div className="w-[45%] h-full bg-white rounded-full relative shadow-[0_2px_4px_rgba(0,0,0,0.5)]">
-                                                        <div className="absolute w-[40%] h-[40%] bg-black rounded-full top-[30%] left-[30%]"></div>
-                                                    </div>
-                                                </div>
-                                            </motion.div>
-                                        </motion.div>
-                                    );
-                                });
-                            })}
-                        </AnimatePresence>
-
-                        {/* DYNAMIC POSITIONED DICE CONTAINER (NOW IN A TRAY/BOX) */}
-                        <motion.div
-                            layout
-                            initial={false}
-                            animate={(() => {
-                                const turnColor = safeGameState.colors?.[safeGameState.turn];
-                                // Positioning DICE BOX beside the profile HUDs (Floating outside the board)
-                                if (turnColor === 'red') return { left: '-18%', top: '-8%', y: '0%', scale: 1.1 };
-                                if (turnColor === 'blue') return { right: '115%', top: '-8%', y: '0%', scale: 1.1 };
-                                if (turnColor === 'yellow') return { left: '-18%', bottom: '-8%', y: '0%', scale: 1.1 };
-                                if (turnColor === 'green') return { right: '115%', bottom: '-8%', y: '0%', scale: 1.1 };
-                                return { right: '2%', bottom: '2%', x: '0%', y: '0%', scale: 1 };
-                            })()}
-                            transition={{ type: 'spring', stiffness: 120, damping: 25 }}
-                            className="absolute z-[100] flex flex-col items-center pointer-events-auto"
-                        >
-                            <div className="relative group p-4 bg-[#5c3a21]/80 rounded-3xl border-4 border-white/30 shadow-[0_15px_35px_rgba(0,0,0,0.8)] backdrop-blur-md">
-                                {/* Ambient Tray Glow */}
-                                <div className="absolute inset-0 bg-white/10 blur-xl rounded-full opacity-0 group-hover:opacity-100 transition-opacity" />
-
-                                <button
-                                    onClick={handleRoll}
-                                    disabled={!isMyTurn || safeGameState.diceRolled || isRolling || safeGameState.winner}
-                                    className="p-0 bg-transparent border-none outline-none focus:outline-none transform active:scale-95 transition-transform"
-                                >
-                                    <ThreeDice value={currentFace || 1} isRolling={isRolling} />
-                                </button>
-
-                                {safeGameState.diceRolled && isMyTurn && (
-                                    <motion.div
-                                        initial={{ scale: 0, y: 10 }}
-                                        animate={{ scale: 1, y: 0 }}
-                                        className="absolute -top-12 left-1/2 -translate-x-1/2 bg-gradient-to-t from-green-600 to-green-400 text-white text-[10px] md:text-sm font-black uppercase px-4 py-2 rounded-xl shadow-2xl border-2 border-white/40 whitespace-nowrap z-[101]"
-                                    >
-                                        MOVE!
-                                    </motion.div>
+            {/* Board */}
+            <div className="relative rounded-2xl p-1.5 bg-gradient-to-br from-amber-200 via-amber-400 to-amber-600 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)]">
+                <div className="relative rounded-xl overflow-hidden bg-white" style={{ width: boardPx, height: boardPx }}>
+                    <svg viewBox="0 0 15 15" className="absolute inset-0 w-full h-full">
+                        <defs>
+                            {Object.entries(COLOR_MAP).map(([c, hex]) => (
+                                <linearGradient key={c} id={`yard-${c}`} x1="0" y1="0" x2="1" y2="1">
+                                    <stop offset="0" stopColor={`color-mix(in srgb, ${hex} 75%, #fff)`} />
+                                    <stop offset="1" stopColor={`color-mix(in srgb, ${hex} 80%, #000)`} />
+                                </linearGradient>
+                            ))}
+                        </defs>
+                        {/* track cells */}
+                        {TRACK.map((t, i) => <rect key={`t${i}`} x={t.x + 0.03} y={t.y + 0.03} width="0.94" height="0.94" rx="0.12" fill="#fff" stroke="#cbd5e1" strokeWidth="0.04" />)}
+                        {LANE.map((l, i) => <rect key={`l${i}`} x={l.x + 0.03} y={l.y + 0.03} width="0.94" height="0.94" rx="0.12" fill={COLOR_MAP[l.c]} />)}
+                        {startCells.map(s => (
+                            <g key={`s${s.c}`}>
+                                <rect x={s.x + 0.03} y={s.y + 0.03} width="0.94" height="0.94" rx="0.12" fill={COLOR_MAP[s.c]} />
+                                <text x={s.x + 0.5} y={s.y + 0.72} textAnchor="middle" fontSize="0.62" fontWeight="900" fill="#fff">
+                                    {{ red: '→', blue: '↓', green: '←', yellow: '↑' }[s.c]}
+                                </text>
+                            </g>
+                        ))}
+                        {starCells.map((s, i) => (
+                            <path key={`st${i}`} transform={`translate(${s.x + 0.5} ${s.y + 0.52}) scale(0.034)`} fill="#94a3b8"
+                                d="M0,-10 L2.9,-4 L9.5,-3.1 L4.7,1.5 L5.9,8.1 L0,5 L-5.9,8.1 L-4.7,1.5 L-9.5,-3.1 L-2.9,-4 Z" />
+                        ))}
+                        {/* yards */}
+                        {Object.entries(YARDS).map(([c, [x, y]]) => (
+                            <g key={`y${c}`}>
+                                <rect x={x} y={y} width="6" height="6" fill={`url(#yard-${c})`} />
+                                {playerByColor(c) && (
+                                    <text x={x + 3} y={c === 'red' || c === 'blue' ? y + 0.68 : y + 5.72} textAnchor="middle" fontSize="0.56" fontWeight="800" fill="#fff" fontFamily="Outfit, sans-serif"
+                                        style={{ paintOrder: 'stroke', stroke: 'rgba(0,0,0,0.25)', strokeWidth: 0.08 }}>
+                                        {youLabel(playerByColor(c)).slice(0, 14)}
+                                    </text>
                                 )}
-                            </div>
-                        </motion.div>
-                    </div>
-                </div>
-            </motion.div>
+                                <rect x={x + 0.9} y={y + 0.9} width="4.2" height="4.2" rx="0.5" fill="#fff" />
+                                <rect x={x + 0.9} y={y + 0.9} width="4.2" height="4.2" rx="0.5" fill="none" stroke="#000" strokeOpacity="0.08" strokeWidth="0.08" />
+                                {[[2, 2], [4, 2], [2, 4], [4, 4]].map(([dx, dy], i) => (
+                                    <g key={i}>
+                                        <circle cx={x + dx} cy={y + dy} r="0.62" fill={COLOR_MAP[c]} opacity="0.18" />
+                                        <circle cx={x + dx} cy={y + dy} r="0.5" fill="none" stroke={COLOR_MAP[c]} strokeWidth="0.1" />
+                                    </g>
+                                ))}
+                            </g>
+                        ))}
+                        {/* centre home */}
+                        <polygon points="6,6 6,9 7.5,7.5" fill={COLOR_MAP.red} />
+                        <polygon points="6,6 9,6 7.5,7.5" fill={COLOR_MAP.blue} />
+                        <polygon points="9,6 9,9 7.5,7.5" fill={COLOR_MAP.green} />
+                        <polygon points="6,9 9,9 7.5,7.5" fill={COLOR_MAP.yellow} />
+                        <text x="7.5" y="7.85" textAnchor="middle" fontSize="1" >🏠</text>
+                    </svg>
 
-            {safeGameState.winner && (
-                <div className="w-full max-w-xl mx-auto mt-4 px-4 z-20">
-                    <button onClick={() => socket.emit('restartGame', { roomCode, userId: user.id })} className="w-full py-4 bg-yellow-500 hover:bg-yellow-400 text-yellow-950 rounded-xl font-black uppercase tracking-widest border-[4px] border-[#825424] shadow-[0_10px_20px_rgba(0,0,0,0.8)] text-xl" style={{ backgroundImage: 'url("https://www.transparenttextures.com/patterns/wood-pattern.png")' }}>
-                        Play Rematch!
-                    </button>
+                    {/* Tokens */}
+                    {Object.values(groups).flatMap(g => g.map((t, i) => {
+                        const spread = g.length > 1 ? (i - (g.length - 1) / 2) * 0.32 : 0;
+                        const left = (t.coords.x + 0.5 + spread) * cell - cell * 0.42;
+                        const top = (t.coords.y + 0.5) * cell - cell * 0.78;
+                        const hex = COLOR_MAP[t.c];
+                        return (
+                            <motion.button
+                                key={`${t.p.id}-t${t.tIdx}`}
+                                type="button"
+                                initial={false}
+                                animate={{ left, top }}
+                                transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+                                onClick={() => t.canMove && handleTokenClick(t.tIdx, t.p.id)}
+                                className={`absolute ${t.canMove ? 'z-40 ludo-can-move' : 'z-30 pointer-events-none'}`}
+                                style={{ width: cell * 0.84, height: cell * 1.05 }}
+                                data-fx="off"
+                                aria-label={`${t.c} token ${t.tIdx + 1}`}
+                            >
+                                <svg viewBox="0 0 20 25" className="w-full h-full overflow-visible">
+                                    <ellipse cx="10" cy="23" rx="7" ry="2" fill="#000" opacity="0.35" />
+                                    <path d="M10 24 C4 17 2.5 13 2.5 9.5 A7.5 7.5 0 0 1 17.5 9.5 C17.5 13 16 17 10 24 Z" fill={hex} stroke="#fff" strokeWidth="1.4" />
+                                    <circle cx="10" cy="9.5" r="4.2" fill="#fff" />
+                                    <circle cx="10" cy="9.5" r="2.8" fill={hex} />
+                                    <ellipse cx="7.3" cy="5.6" rx="2.6" ry="1.4" fill="#fff" opacity="0.55" transform="rotate(-30 7.3 5.6)" />
+                                </svg>
+                            </motion.button>
+                        );
+                    }))}
                 </div>
-            )}
+            </div>
 
-            <div className="w-full max-w-4xl mx-auto flex flex-col md:flex-row gap-4 mt-8">
-                <div className="flex-1 bg-[#4a2e15]/80 rounded-3xl p-4 md:p-6 border-[4px] border-[#3d2210] shadow-xl flex flex-col relative z-20" style={{ backgroundImage: 'url("https://www.transparenttextures.com/patterns/wood-pattern.png")' }}>
-                    <h3 className="text-amber-200 font-bold uppercase tracking-widest text-xs mb-4">Live History Log</h3>
-                    <div className="w-full flex flex-col gap-2 overflow-y-auto max-h-48 custom-scrollbar">
-                        {safeGameState.history?.slice().reverse().map((h, i) => {
-                            const p = safeGameState.players?.find(p => p.id === h.userId);
-                            return (
-                                <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} key={i} className={`flex justify-between items-center text-xs p-3 rounded-xl border-2 ${h.type === 'capture' ? 'bg-red-950/90 border-red-900 shadow-inner' : 'bg-black/30 border-[#3d2210]'}`}>
-                                    <span className="text-white font-bold truncate">{p?.name}</span>
-                                    {h.type === 'roll' ? (
-                                        <div className="flex gap-2 items-center">
-                                            <span className="text-amber-500">Rolled a </span>
-                                            <span className="font-black text-white text-lg bg-black/50 px-3 py-1 rounded shadow-inner text-[#FDE047]">{h.value}</span>
-                                        </div>
-                                    ) : h.type === 'capture' ? (
-                                        <span className="text-red-500 font-black uppercase tracking-widest animate-pulse">Eliminated Opponent 💀</span>
-                                    ) : null}
-                                </motion.div>
-                            )
-                        })}
+            {/* Bottom corners */}
+            <div className="flex justify-between items-center px-1 mt-2" style={{ width: boardPx }}>
+                <Corner color="yellow" />
+                <Corner color="green" align="right" />
+            </div>
+
+            {/* Status */}
+            <div className="flex-1 flex flex-col items-center justify-center min-h-[90px] px-4 text-center">
+                {safeGameState.winner ? (
+                    <div>
+                        <div className="text-2xl font-extrabold text-yellow-300">{!pass && safeGameState.winner === myId ? 'You won! 🎉' : `${players.find(p => p.id === safeGameState.winner)?.name || 'Someone'} won! 🎉`}</div>
+                        <button onClick={() => (cpu ? setLocal(freshLocal()) : socket.emit('restartGame', { roomCode, userId: user.id }))} className="mt-3 btn-primary"><RotateCcw size={18} /> Play again</button>
                     </div>
-                </div>
+                ) : (
+                    <div className={`text-sm font-bold ${isMyTurn ? 'text-emerald-300' : 'text-slate-300'}`}>
+                        {!cpu && players.length < 2 ? `Share code ${roomCode} to start` :
+                            pass ? `${players.find(p => p.id === safeGameState.turn)?.name || 'Player'} — ${safeGameState.diceRolled ? 'tap a glowing token' : 'tap your dice'}` :
+                                isMyTurn ? (safeGameState.diceRolled ? 'Tap a glowing token to move' : 'Your turn — tap your dice') :
+                                    `${players.find(p => p.id === safeGameState.turn)?.name || 'Player'}'s turn`}
+                    </div>
+                )}
             </div>
         </div>
     );

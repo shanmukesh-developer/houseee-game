@@ -1,155 +1,117 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { playSound } from '../utils/audio';
 
-export default function Ticket({ ticketData, drawnNumbers, onClaim, winners }) {
-    const [isAutoMark, setIsAutoMark] = useState(false);
-    const [manualMarks, setManualMarks] = useState([]);
+// Paper Tambola ticket. Marks (dabs) live in the parent so the claim buttons
+// can read every ticket at once; this component only draws and reports taps.
+const THEMES = [
+    { head: 'linear-gradient(135deg,#f43f5e 0%,#be123c 60%,#881337 100%)', ink: '#e11d48', inkLight: '#fb7185', tint: 'rgba(225,29,72,0.07)', line: '#e9c9b8' },
+    { head: 'linear-gradient(135deg,#3b82f6 0%,#1d4ed8 60%,#1e3a8a 100%)', ink: '#2563eb', inkLight: '#60a5fa', tint: 'rgba(37,99,235,0.07)', line: '#cfd3d9' },
+    { head: 'linear-gradient(135deg,#10b981 0%,#047857 60%,#064e3b 100%)', ink: '#059669', inkLight: '#34d399', tint: 'rgba(5,150,105,0.07)', line: '#cfdcc8' },
+];
 
-    // Store local fallback ticketId immediately so we don't re-render an impure Math.random() string.
-    const [localId] = useState(() => Math.random().toString(36).substr(2, 6).toUpperCase());
+const PAPER = '#fbf3de';
 
-    useEffect(() => {
-        if (isAutoMark) {
-            setTimeout(() => setManualMarks([...drawnNumbers]), 0);
-        }
-    }, [drawnNumbers, isAutoMark]);
-
-
-    const handleCellClick = (cellValue) => {
-        if (cellValue === 0 || isAutoMark) return;
-        setManualMarks(prev => {
-            const isMarking = !prev.includes(cellValue);
-            if (isMarking) playSound('mark');
-            return isMarking ? [...prev, cellValue] : prev.filter(n => n !== cellValue);
-        });
-    };
-
-    // Helper checks locally for UI feedback (backend handles actual validation)
-    const ticketNums = ticketData.numbers.flat().filter(n => n !== 0);
-    const markedNums = ticketNums.filter(n => manualMarks.includes(n));
-    const markedCount = markedNums.length;
-
-    const rowCounts = [0, 1, 2].map(r => {
-        const rowNums = ticketData.numbers[r].filter(n => n !== 0);
-        const marks = rowNums.filter(n => manualMarks.includes(n));
-        return { total: rowNums.length, marked: marks.length };
-    });
-
-    const isJaldi5Ready = markedCount >= 5;
-    const isRowReady = (r) => rowCounts[r].marked === rowCounts[r].total && rowCounts[r].total > 0;
-    const isFullHouseReady = markedCount === 15;
-    const isFourCornersReady = (() => {
-        const topRow = ticketData.numbers[0];
-        const bottomRow = ticketData.numbers[2];
-        const firstTop = topRow.find(n => n !== 0);
-        const lastTop = [...topRow].reverse().find(n => n !== 0);
-        const firstBot = bottomRow.find(n => n !== 0);
-        const lastBot = [...bottomRow].reverse().find(n => n !== 0);
-        const corners = [firstTop, lastTop, firstBot, lastBot];
-        return corners.every(c => c && manualMarks.includes(c));
-    })();
-
-    const claimButtons = [
-        { id: 'jaldi5', label: 'Early 5', isReady: isJaldi5Ready },
-        { id: 'fourCorners', label: '4 Corners', isReady: isFourCornersReady },
-        { id: 'rowTop', label: 'Top Line', isReady: isRowReady(0) },
-        { id: 'rowMid', label: 'Middle Line', isReady: isRowReady(1) },
-        { id: 'rowBot', label: 'Bottom Line', isReady: isRowReady(2) },
-        { id: 'fullHouse', label: 'Full House', isReady: isFullHouseReady },
-        { id: 'pyramid', label: 'Pyramid', isReady: markedCount >= 6 }
-    ];
+export default function Ticket({ ticketData, index = 0, drawnNumbers = [], marks = [], onDab, autoMark = false }) {
+    const [wiggle, setWiggle] = useState({ cell: null, n: 0 });
 
     if (!ticketData || !ticketData.numbers) return null;
+    const t = THEMES[index % THEMES.length];
+    const marked = new Set(marks);
+    const drawn = new Set(drawnNumbers);
+    const total = ticketData.numbers.flat().filter(n => n !== 0).length;
+
+    const tap = (n, cell) => {
+        if (!n || marked.has(n)) return;
+        if (autoMark) return;
+        if (drawn.has(n)) {
+            playSound('mark', { shakeScreen: false });
+            onDab?.(n);
+        } else {
+            playSound('error', { shakeScreen: false });
+            setWiggle(w => ({ cell, n: w.n + 1 }));
+        }
+    };
 
     return (
-        <div className="flex flex-col gap-3 md:gap-4 w-full">
-            {/* Ticket Grid */}
-            <div className="bg-white/5 backdrop-blur-md border border-slate-700 p-2 md:p-6 rounded-2xl shadow-2xl w-full">
-                <div className="flex items-center justify-between mb-4">
-                    <span className="text-slate-400 text-sm font-bold tracking-widest uppercase">Your Ticket</span>
-                    <label className="flex items-center gap-2 cursor-pointer group" onClick={(e) => { e.preventDefault(); setIsAutoMark(!isAutoMark); }}>
-                        <span className={`text-xs font-bold uppercase tracking-widest transition-colors ${isAutoMark ? 'text-highlight' : 'text-slate-500'}`}>
-                            Auto Mark {isAutoMark ? 'ON' : 'OFF'}
-                        </span>
-                        <div className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${isAutoMark ? 'bg-highlight' : 'bg-slate-700'}`}>
-                            <span className={`inline-block h-4 w-4 transform rounded-full bg-black shadow transition-transform ${isAutoMark ? 'translate-x-6' : 'translate-x-1'}`} />
-                        </div>
-                    </label>
-                </div>
-                <div className="grid grid-rows-3 gap-1 md:gap-2 w-full max-w-full">
-                    {ticketData.numbers.map((row, rowIndex) => (
-                        <div key={rowIndex} className="grid grid-cols-9 gap-0.5 sm:gap-1 md:gap-2">
-                            {row.map((cellValue, colIndex) => {
-                                const isNumber = cellValue !== 0;
-                                const isMarked = isNumber && manualMarks.includes(cellValue);
+        <div className="relative w-full select-none" style={{ filter: 'drop-shadow(0 14px 18px rgba(0,0,0,0.45))' }}>
+            <style>{`
+                @keyframes tambolaDabIn { 0% { transform: scale(1.75) rotate(-12deg); opacity: 0; } 55% { transform: scale(0.9) rotate(4deg); opacity: 0.95; } 100% { transform: scale(1) rotate(0); opacity: 0.9; } }
+                @keyframes tambolaSplat { 0% { transform: scale(0.7); opacity: 0.55; } 100% { transform: scale(1.55); opacity: 0; } }
+                @keyframes tambolaWiggle { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-3px); } 50% { transform: translateX(3px); } 80% { transform: translateX(-2px); } }
+                .tambola-dab { animation: tambolaDabIn 0.32s cubic-bezier(.2,.9,.3,1.2) both; }
+                .tambola-splat { animation: tambolaSplat 0.45s ease-out both; }
+                .tambola-wiggle { animation: tambolaWiggle 0.32s ease-in-out; }
+            `}</style>
 
-                                return (
-                                    <div
-                                        key={`${rowIndex}-${colIndex}`}
-                                        onClick={() => handleCellClick(cellValue)}
-                                        className={`flex items-center justify-center border aspect-square w-full rounded text-sm sm:text-lg md:text-2xl font-black transition-all ${!isAutoMark && isNumber ? 'cursor-pointer' : ''}
-                        ${!isNumber ? 'bg-transparent border-slate-800' :
-                                                isMarked
-                                                    ? 'bg-highlight border-highlight text-black shadow-[0_0_15px_rgba(34,197,94,0.6)] scale-105'
-                                                    : 'bg-slate-800 border-slate-600 text-white hover:bg-slate-700'
-                                            }
-                      `}
-                                    >
-                                        {isNumber ? cellValue : ''}
-
-                                        {isMarked && (
-                                            <div
-                                                className="absolute w-full h-full flex items-center justify-center text-black/20 pointer-events-none"
-                                            >
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4" className="w-8 h-8">
-                                                    <polyline points="20 6 9 17 4 12" />
-                                                </svg>
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    ))}
-                </div>
-
-                <div className="mt-4 flex justify-between items-center text-slate-400 text-xs md:text-sm font-medium uppercase tracking-widest border-t border-slate-800 pt-3 md:pt-4 px-2">
-                    <span>ID: {ticketData.ticketId || localId}</span>
-                    <span className="text-highlight font-bold">
-                        {markedCount}/15
+            {/* Paper body */}
+            <div className="relative rounded-t-2xl overflow-hidden" style={{ background: PAPER }}>
+                {/* Coloured header strip */}
+                <div className="relative flex items-center gap-2 px-3 py-2 text-white" style={{ background: t.head }}>
+                    <span className="absolute inset-x-2 top-0.5 h-1/2 rounded-xl bg-white/15 pointer-events-none" />
+                    <span className="relative grid place-items-center w-7 h-7 rounded-full bg-white/95 font-display font-black text-sm shadow" style={{ color: t.ink }}>{index + 1}</span>
+                    <div className="relative leading-none min-w-0">
+                        <div className="font-display font-extrabold text-[13px] tracking-[0.18em]">TAMBOLA</div>
+                        <div className="text-[10px] font-mono opacity-85 mt-0.5 truncate">{ticketData.ticketId || `Ticket ${index + 1}`}</div>
+                    </div>
+                    <span className="relative ml-auto flex items-center gap-1 rounded-full bg-black/25 border border-white/25 px-2.5 py-1 text-[11px] font-black tabular-nums">
+                        {marks.length}<span className="opacity-70">/{total}</span>
                     </span>
+                </div>
+
+                {/* 3 x 9 grid */}
+                <div className="p-2 pb-2.5" style={{ backgroundImage: 'repeating-linear-gradient(0deg, rgba(120,90,40,0.025) 0 2px, transparent 2px 4px)' }}>
+                    <div className="grid grid-cols-9 rounded-md overflow-hidden" style={{ border: `1.5px solid ${t.line}`, gap: 1.5, background: t.line }}>
+                        {ticketData.numbers.map((row, r) => row.map((n, c) => {
+                            const key = `${r}-${c}`;
+                            const isMarked = n !== 0 && marked.has(n);
+                            if (n === 0) {
+                                return (
+                                    <div key={key} className="aspect-[1/1.08]" style={{ background: `repeating-linear-gradient(135deg, ${t.tint} 0 4px, transparent 4px 8px), ${PAPER}` }} />
+                                );
+                            }
+                            return (
+                                <button
+                                    key={key}
+                                    type="button"
+                                    data-fx="off"
+                                    onClick={() => tap(n, key)}
+                                    aria-label={`Number ${n}${isMarked ? ', marked' : ''}`}
+                                    className="relative aspect-[1/1.08] grid place-items-center active:brightness-95"
+                                    style={{ background: PAPER, touchAction: 'manipulation' }}
+                                >
+                                    {isMarked && (
+                                        <>
+                                            <span className="tambola-splat absolute inset-[8%] rounded-full pointer-events-none" style={{ border: `2px solid ${t.inkLight}` }} />
+                                            <span
+                                                className="tambola-dab absolute inset-[9%] pointer-events-none"
+                                                style={{
+                                                    borderRadius: '46% 54% 50% 50% / 53% 46% 54% 47%',
+                                                    background: `radial-gradient(circle at 38% 32%, ${t.inkLight} 0%, ${t.ink} 62%, color-mix(in srgb, ${t.ink} 75%, #000) 100%)`,
+                                                    boxShadow: `inset 0 -2px 3px rgba(0,0,0,0.25)`,
+                                                }}
+                                            />
+                                        </>
+                                    )}
+                                    <span
+                                        key={wiggle.cell === key ? `w${wiggle.n}` : 'n'}
+                                        className={`relative font-display font-black tabular-nums text-[15px] leading-none ${wiggle.cell === key ? 'tambola-wiggle' : ''}`}
+                                        style={{ color: isMarked ? '#fff' : '#2b2118', textShadow: isMarked ? '0 1px 1px rgba(0,0,0,0.35)' : 'none' }}
+                                    >
+                                        {n}
+                                    </span>
+                                </button>
+                            );
+                        }))}
+                    </div>
                 </div>
             </div>
 
-            {/* Claim Buttons */}
-            {onClaim && winners && (
-                <div className="grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-6 gap-2 md:gap-3 mt-1">
-                    {claimButtons.map(btn => {
-                        const hasWinner = winners[btn.id];
-                        const disabled = hasWinner || !btn.isReady;
-
-                        return (
-                            <button
-                                key={btn.id}
-                                disabled={disabled}
-                                onClick={() => onClaim(btn.id)}
-                                className={`py-2 px-1 md:py-3 md:px-2 rounded-xl border text-[10px] sm:text-xs md:text-base font-bold transition-all shadow-md flex flex-col items-center justify-center text-center
-                                    ${hasWinner
-                                        ? 'bg-slate-800 border-slate-700 text-slate-500 opacity-70 cursor-not-allowed'
-                                        : btn.isReady
-                                            ? 'bg-action text-white hover:bg-neonGreen hover:text-black border-action/50 hover:shadow-[0_0_20px_rgba(57,255,20,0.5)] transform hover:-translate-y-1'
-                                            : 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
-                                    }
-                                `}
-                            >
-                                <span className="uppercase tracking-wider leading-tight">{btn.label}</span>
-                                {hasWinner && <span className="text-[9px] md:text-xs text-yellow-500 mt-0.5 md:mt-1 line-clamp-1">{hasWinner.name} Won!</span>}
-                                {!hasWinner && btn.isReady && <span className="text-[9px] md:text-xs mt-0.5 md:mt-1 animate-pulse">CLAIM!</span>}
-                            </button>
-                        );
-                    })}
-                </div>
-            )}
+            {/* Torn / scalloped bottom edge */}
+            <div
+                aria-hidden
+                className="h-2 w-full"
+                style={{ background: `radial-gradient(circle at 6px 8px, transparent 5px, ${PAPER} 5.5px) 0 0 / 12px 8px repeat-x` }}
+            />
         </div>
     );
 }

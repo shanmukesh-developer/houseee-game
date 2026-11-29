@@ -2,38 +2,77 @@ import React, { useState, useEffect, useContext, useRef, useCallback, useMemo } 
 import { AppContext } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Trophy, LogOut, RotateCcw, Star } from 'lucide-react';
+import { ArrowLeft, RotateCcw, Crown } from 'lucide-react';
+import { playSound } from '../utils/audio';
+
+// Glossy jewel look shared by board, tray and dragged piece.
+const jewel = (color, size) => {
+    const b = Math.max(2, Math.round(size * 0.1));
+    return {
+        background: `linear-gradient(160deg, color-mix(in srgb, ${color} 88%, #fff) 0%, ${color} 45%, color-mix(in srgb, ${color} 90%, #000) 100%)`,
+        boxShadow: `inset ${b}px ${b}px 0 rgba(255,255,255,0.32), inset -${b}px -${b}px 0 rgba(0,0,0,0.26), 0 1px 2px rgba(0,0,0,0.35)`,
+        borderRadius: Math.max(3, size * 0.1),
+    };
+};
 
 const SHAPES = [
-    { shape: [[1]], color: '#f87171' },
-    { shape: [[1, 1]], color: '#fb923c' },
-    { shape: [[1, 1, 1]], color: '#facc15' },
-    { shape: [[1, 1, 1, 1]], color: '#4ade80' },
-    { shape: [[1, 1, 1, 1, 1]], color: '#2dd4bf' },
-    { shape: [[1], [1]], color: '#fb923c' },
-    { shape: [[1], [1], [1]], color: '#facc15' },
-    { shape: [[1], [1], [1], [1]], color: '#4ade80' },
-    { shape: [[1], [1], [1], [1], [1]], color: '#2dd4bf' },
-    { shape: [[1, 1], [1, 1]], color: '#60a5fa' },
-    { shape: [[1, 1, 1], [1, 1, 1], [1, 1, 1]], color: '#818cf8' },
-    { shape: [[1, 0], [1, 1]], color: '#c084fc' },
-    { shape: [[0, 1], [1, 1]], color: '#c084fc' },
-    { shape: [[1, 1], [1, 0]], color: '#c084fc' },
-    { shape: [[1, 1], [0, 1]], color: '#c084fc' },
-    { shape: [[1, 0, 0], [1, 0, 0], [1, 1, 1]], color: '#f472b6' },
-    { shape: [[0, 0, 1], [0, 0, 1], [1, 1, 1]], color: '#f472b6' },
-    { shape: [[1, 1, 1], [1, 0, 0], [1, 0, 0]], color: '#f472b6' },
-    { shape: [[1, 1, 1], [0, 0, 1], [0, 0, 1]], color: '#f472b6' },
-    { shape: [[0, 1, 0], [1, 1, 1]], color: '#38bdf8' },
-    { shape: [[1, 1, 1], [0, 1, 0]], color: '#38bdf8' },
-    { shape: [[1, 0], [1, 1], [1, 0]], color: '#38bdf8' },
-    { shape: [[0, 1], [1, 1], [0, 1]], color: '#38bdf8' }
+    { shape: [[1]], color: '#ff4d5e' },
+    { shape: [[1, 1]], color: '#ff9f1c' },
+    { shape: [[1, 1, 1]], color: '#ffd60a' },
+    { shape: [[1, 1, 1, 1]], color: '#2ec46d' },
+    { shape: [[1, 1, 1, 1, 1]], color: '#1fc8e3' },
+    { shape: [[1], [1]], color: '#ff9f1c' },
+    { shape: [[1], [1], [1]], color: '#ffd60a' },
+    { shape: [[1], [1], [1], [1]], color: '#2ec46d' },
+    { shape: [[1], [1], [1], [1], [1]], color: '#1fc8e3' },
+    { shape: [[1, 1], [1, 1]], color: '#3d7bff' },
+    { shape: [[1, 1, 1], [1, 1, 1], [1, 1, 1]], color: '#6a5cff' },
+    { shape: [[1, 0], [1, 1]], color: '#a35cff' },
+    { shape: [[0, 1], [1, 1]], color: '#a35cff' },
+    { shape: [[1, 1], [1, 0]], color: '#a35cff' },
+    { shape: [[1, 1], [0, 1]], color: '#a35cff' },
+    { shape: [[1, 0, 0], [1, 0, 0], [1, 1, 1]], color: '#ff5fa2' },
+    { shape: [[0, 0, 1], [0, 0, 1], [1, 1, 1]], color: '#ff5fa2' },
+    { shape: [[1, 1, 1], [1, 0, 0], [1, 0, 0]], color: '#ff5fa2' },
+    { shape: [[1, 1, 1], [0, 0, 1], [0, 0, 1]], color: '#ff5fa2' },
+    { shape: [[0, 1, 0], [1, 1, 1]], color: '#19b5fe' },
+    { shape: [[1, 1, 1], [0, 1, 0]], color: '#19b5fe' },
+    { shape: [[1, 0], [1, 1], [1, 0]], color: '#19b5fe' },
+    { shape: [[0, 1], [1, 1], [0, 1]], color: '#19b5fe' }
 ];
 
 const BOARD_SIZE = 8;
 const GAP = 3; // gap between cells in px
 const HS_KEY = 'blockblast_highscore';
 const createEmptyBoard = () => Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
+const START_COLORS = ['#ff9f1c', '#3d7bff', '#2ec46d', '#a35cff', '#ff4d5e'];
+// A random half-built board so line clears are possible from the first move.
+const createStartBoard = () => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+        const b = createEmptyBoard();
+        const main = START_COLORS[Math.floor(Math.random() * START_COLORS.length)];
+        const accent = START_COLORS.filter(c => c !== main)[Math.floor(Math.random() * (START_COLORS.length - 1))];
+        // each row gets a set number of blocks laid in runs — denser at the bottom, never a full line
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            const want = Math.min(BOARD_SIZE - 1, Math.round((0.1 + 0.7 * (r / (BOARD_SIZE - 1))) * BOARD_SIZE + (Math.random() * 2 - 1)));
+            let placed = 0, guard = 0;
+            while (placed < want && guard++ < 50) {
+                const len = 1 + Math.floor(Math.random() * 3);
+                const c0 = Math.floor(Math.random() * BOARD_SIZE);
+                for (let c = c0; c < Math.min(BOARD_SIZE, c0 + len) && placed < want; c++) {
+                    if (!b[r][c]) { b[r][c] = Math.random() < 0.85 ? main : accent; placed++; }
+                }
+            }
+        }
+        // break any full column
+        for (let c = 0; c < BOARD_SIZE; c++) if (b.every(row => row[c])) b[Math.floor(Math.random() * 3)][c] = null;
+        const fullRow = b.some(row => row.every(Boolean));
+        const fullCol = Array.from({ length: BOARD_SIZE }, (_, c) => b.every(row => row[c])).some(Boolean);
+        const nearly = b.filter(row => row.filter(Boolean).length >= 6).length; // rows one/two short of clearing
+        if (!fullRow && !fullCol && nearly >= 1) return b;
+    }
+    return createEmptyBoard();
+};
 
 // How good is placing this shape on this board for clearing lines?
 function shapeLineScore(shape, board) {
@@ -72,7 +111,7 @@ export default function BlockBlast() {
     const navigate = useNavigate();
 
     // ── Core game state ──────────────────────────────────────
-    const [board, setBoard] = useState(createEmptyBoard());
+    const [board, setBoard] = useState(createStartBoard);
     const [score, setScore] = useState(0);
     const [highScore, setHighScore] = useState(() => parseInt(localStorage.getItem(HS_KEY) || '0', 10));
     const [blocks, setBlocks] = useState([]);
@@ -80,6 +119,9 @@ export default function BlockBlast() {
     const [shake, setShake] = useState(false);
     const [comboMsg, setComboMsg] = useState(null);
     const [nudge, setNudge] = useState(null);
+    const [bursts, setBursts] = useState([]);   // flying shards on line clear
+    const [popups, setPopups] = useState([]);   // "+120" floating scores
+    const streakRef = useRef(0);                // consecutive moves that cleared lines
 
     // ── Drag state — index is React state (triggers render once), XY is ref ──
     const [draggingIndex, setDraggingIndex] = useState(null);
@@ -91,14 +133,20 @@ export default function BlockBlast() {
     const prevHoverRef = useRef(null);
     const boardRectCache = useRef(null); // cached on drag start, avoids getBCR every frame
 
-    // ── Measure grid ─────────────────────────────────────────
+    // ── Size the grid from the screen (never wider than the phone) ──
+    const fitCell = () => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        // side gutters 16px each + board padding (GAP*2 each side) + border
+        const byWidth = (vw - 20 - GAP * 4 - 2 - GAP * (BOARD_SIZE - 1)) / BOARD_SIZE;
+        // leave room for header (~80px) and tray (~140px)
+        const byHeight = (vh - 300 - GAP * 4 - GAP * (BOARD_SIZE - 1)) / BOARD_SIZE;
+        return Math.max(24, Math.min(60, Math.floor(Math.min(byWidth, byHeight))));
+    };
+    const [cellSize, setCellSize] = useState(fitCell);
+    cellSzRef.current = cellSize;
     useEffect(() => {
-        const measure = () => {
-            if (!boardRef.current) return;
-            const w = boardRef.current.offsetWidth;
-            cellSzRef.current = Math.floor((w - GAP * (BOARD_SIZE - 1)) / BOARD_SIZE);
-        };
-        measure();
+        const measure = () => setCellSize(fitCell());
         window.addEventListener('resize', measure);
         return () => window.removeEventListener('resize', measure);
     }, []);
@@ -183,18 +231,38 @@ export default function BlockBlast() {
             const lines = rowsToClear.length + colsToClear.length;
             const cellCount = block.shape.flat().filter(v => v).length;
             let pts = 10 + cellCount * 5;
+            const popAt = { x: sc + block.shape[0].length / 2, y: sr + block.shape.length / 2 };
 
             if (lines > 0) {
+                streakRef.current += 1;
+                const streak = streakRef.current;
                 pts += lines * 100 + (lines > 1 ? 50 * lines : 0);
-                const msg = lines >= 4 ? '🔥 UNBELIEVABLE!' : lines === 3 ? '✨ AWESOME!' : lines === 2 ? '⚡ COMBO x2!' : '🎯 GREAT!';
-                setComboMsg(msg);
-                setShake(true);
-                setTimeout(() => { setShake(false); setComboMsg(null); }, 1500);
+                pts = Math.round(pts * (1 + (streak - 1) * 0.5));
+                const msg = lines >= 4 ? 'UNBELIEVABLE!' : lines === 3 ? 'AMAZING!' : lines === 2 ? 'EXCELLENT!' : streak > 1 ? 'NICE!' : 'GOOD!';
+                setComboMsg({ text: msg, streak, id: Date.now() });
+                playSound(lines >= 2 || streak >= 3 ? 'combo' : 'clear', { shakeScreen: false });
+                if (lines >= 3) setShake(true);
+                setTimeout(() => { setShake(false); setComboMsg(null); }, 1300);
 
                 const animSet = new Set();
                 rowsToClear.forEach(r => { for (let c = 0; c < BOARD_SIZE; c++) animSet.add(`${r}-${c}`); });
                 colsToClear.forEach(c => { for (let r = 0; r < BOARD_SIZE; r++) animSet.add(`${r}-${c}`); });
                 setClearingCells([...animSet]);
+
+                // shards: 2 per cleared cell, coloured like the cell
+                const shards = [];
+                animSet.forEach(key => {
+                    const [r, c] = key.split('-').map(Number);
+                    const color = nb[r][c] || block.color;
+                    for (let k = 0; k < 2; k++) {
+                        const ang = Math.random() * Math.PI * 2;
+                        const dist = 30 + Math.random() * 70;
+                        shards.push({ id: `${key}-${k}-${Math.random()}`, r, c, color, dx: Math.cos(ang) * dist, dy: Math.sin(ang) * dist - 30, rot: (Math.random() - 0.5) * 540 });
+                    }
+                });
+                setBursts(shards);
+                setTimeout(() => setBursts([]), 750);
+                setPopups(p => [...p, { id: Date.now() + Math.random(), ...popAt, text: `+${pts}`, big: true }]);
 
                 // Update score & HS
                 setScore(prev => {
@@ -213,10 +281,14 @@ export default function BlockBlast() {
                         return cleared;
                     });
                     setClearingCells([]);
-                }, 300);
+                }, 280);
 
                 return nb; // show placed block before clearing
             }
+
+            streakRef.current = 0;
+            playSound('place', { shakeScreen: false });
+            setPopups(p => [...p, { id: Date.now() + Math.random(), ...popAt, text: `+${pts}`, big: false }]);
 
             // No lines cleared
             setScore(prev => {
@@ -369,49 +441,48 @@ export default function BlockBlast() {
     }, [hoverPos, draggingIndex, blocks, board]);
 
     const restartGame = () => {
-        setBoard(createEmptyBoard());
+        setBoard(createStartBoard());
         setScore(0);
         setBlocks([]);
         setDraggingIndex(null);
         setHoverPos(null);
         setClearingCells([]);
+        setBursts([]);
+        setPopups([]);
+        streakRef.current = 0;
     };
     const leaveRoom = () => { setRoomCode(null); setGameType(null); navigate('/'); };
     if (!user) return null;
 
     const cs = cellSzRef.current;
-    const trayCellSize = Math.max(16, Math.floor(cs * 0.58));
+    const trayCellSize = Math.max(18, Math.floor(cs * 0.62));
     const draggingBlock = draggingIndex !== null ? blocks[draggingIndex] : null;
     const initGhostPos = draggingBlock
         ? computeGhostPos(ptrRef.current.x, ptrRef.current.y, draggingBlock.shape)
         : { left: -999, top: -999 };
 
     return (
-        <div className="fixed inset-0 flex flex-col bg-slate-950 text-white select-none overflow-hidden touch-none">
+        <div className="fixed inset-0 flex flex-col text-white select-none overflow-hidden touch-none bg-[linear-gradient(180deg,#3346a0_0%,#2b3b86_45%,#22306e_100%)]">
             {/* Glow BG */}
-            <div className="absolute top-0 left-1/4 w-[60vw] h-[60vw] bg-violet-700/10 blur-[160px] rounded-full pointer-events-none" />
-            <div className="absolute bottom-0 right-1/4 w-[50vw] h-[50vw] bg-cyan-500/8 blur-[130px] rounded-full pointer-events-none" />
-
+                        
             {/* Header */}
-            <div className="flex-shrink-0 flex items-center justify-between px-4 py-3 relative z-10 gap-2">
-                <button onClick={leaveRoom} className="p-3 bg-red-700/80 hover:bg-red-600 rounded-xl transition-colors border border-red-900">
-                    <LogOut size={20} />
-                </button>
-                <div className="text-center flex-1">
-                    <div className="text-[9px] text-cyan-400 font-black tracking-[0.35em] uppercase mb-0.5">BLOCK BLAST</div>
-                    <div className="flex items-center justify-center gap-3">
-                        <span className="text-3xl font-black tracking-wider drop-shadow-[0_0_10px_rgba(255,255,255,0.15)]">
-                            {score.toLocaleString()}
-                        </span>
-                        <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 px-2 py-1 rounded-lg text-xs">
-                            <Star size={10} className="text-yellow-400 fill-yellow-400" />
-                            <span className="text-yellow-400 font-bold">{highScore.toLocaleString()}</span>
+            <div className="flex-shrink-0 relative z-10 px-4 pt-[max(env(safe-area-inset-top),10px)]">
+                <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                        <button onClick={leaveRoom} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Back"><ArrowLeft size={20} /></button>
+                        <div className="flex items-center gap-1.5">
+                            <Crown size={22} className="text-amber-400 fill-amber-400 drop-shadow" />
+                            <span className="text-xl font-black text-amber-300 tabular-nums">{highScore.toLocaleString()}</span>
                         </div>
                     </div>
+                    <button onClick={restartGame} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="New game"><RotateCcw size={20} /></button>
                 </div>
-                <button onClick={restartGame} className="p-3 bg-slate-800/80 hover:bg-slate-700 rounded-xl transition-colors border border-slate-700">
-                    <RotateCcw size={20} />
-                </button>
+                <div className="text-center -mt-1">
+                    <motion.div key={score} initial={{ scale: 1.12 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 500, damping: 18 }}
+                        className="bb-score font-display text-6xl font-black tabular-nums leading-none py-1">
+                        {score.toLocaleString()}
+                    </motion.div>
+                </div>
             </div>
 
             {/* Board */}
@@ -421,7 +492,7 @@ export default function BlockBlast() {
                 transition={{ duration: 0.32 }}
             >
                 <div
-                    className="relative bg-slate-900/80 rounded-2xl border border-slate-800/80 shadow-[0_0_60px_rgba(0,0,0,0.6)] backdrop-blur-sm"
+                    className="relative rounded-xl bg-[#1a2456] shadow-[0_14px_30px_-12px_rgba(0,0,0,0.7)]"
                     style={{ padding: GAP * 2 }}
                 >
                     {/* Nudge */}
@@ -438,17 +509,39 @@ export default function BlockBlast() {
                     <AnimatePresence>
                         {comboMsg && (
                             <motion.div
-                                initial={{ scale: 0.3, opacity: 0 }} animate={{ scale: 1.1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }}
-                                transition={{ type: 'spring', stiffness: 360, damping: 18 }}
-                                className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none"
+                                key={comboMsg.id}
+                                initial={{ scale: 0.5, opacity: 0, y: 10 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 20 }}
+                                className="absolute inset-0 z-50 flex flex-col items-center justify-center pointer-events-none"
                             >
-                                <span
-                                    className="text-5xl font-black text-transparent bg-clip-text bg-gradient-to-tr from-yellow-300 via-orange-400 to-red-500 tracking-wider drop-shadow-[0_0_30px_rgba(255,140,0,0.85)]"
-                                    style={{ WebkitTextStroke: '2px rgba(255,255,255,0.5)' }}
-                                >{comboMsg}</span>
+                                <span className="font-display text-4xl font-black italic tracking-wide text-transparent bg-clip-text bg-gradient-to-b from-white via-yellow-200 to-amber-400"
+                                    style={{ WebkitTextStroke: '1.5px rgba(120,53,15,0.55)', filter: 'drop-shadow(0 3px 0 rgba(0,0,0,0.35))' }}>{comboMsg.text}</span>
+                                {comboMsg.streak > 1 && (
+                                    <span className="mt-1 px-3 py-0.5 rounded-full bg-gradient-to-r from-fuchsia-500 to-orange-400 text-white font-black text-lg shadow-lg">Combo ×{comboMsg.streak}</span>
+                                )}
                             </motion.div>
                         )}
                     </AnimatePresence>
+
+                    {/* Shards + score popups (above the grid) */}
+                    <div className="absolute z-40 pointer-events-none" style={{ left: GAP * 2, top: GAP * 2 }}>
+                        {bursts.map(b => (
+                            <span key={b.id} className="bb-shard absolute" style={{
+                                left: b.c * (cs + GAP) + cs * 0.25, top: b.r * (cs + GAP) + cs * 0.25,
+                                width: cs * 0.5, height: cs * 0.5, ...jewel(b.color, cs * 0.5),
+                                '--dx': `${b.dx}px`, '--dy': `${b.dy}px`, '--rot': `${b.rot}deg`,
+                            }} />
+                        ))}
+                        {popups.map(p => (
+                            <motion.span key={p.id}
+                                initial={{ opacity: 0, y: 0, scale: 0.6 }} animate={{ opacity: [0, 1, 1, 0], y: -50, scale: 1 }}
+                                transition={{ duration: 0.9, ease: 'easeOut' }}
+                                onAnimationComplete={() => setPopups(ps => ps.filter(x => x.id !== p.id))}
+                                className={`absolute font-display font-black ${p.big ? 'text-2xl text-yellow-300' : 'text-base text-white/90'}`}
+                                style={{ left: p.x * (cs + GAP) - 20, top: p.y * (cs + GAP) - 14, textShadow: '0 2px 0 rgba(0,0,0,0.45)' }}
+                            >{p.text}</motion.span>
+                        ))}
+                    </div>
 
                     {/* Grid cells */}
                     <div
@@ -468,25 +561,19 @@ export default function BlockBlast() {
                                 const isClearing = clearingCells.includes(`${ri}-${ci}`);
                                 const isPrev = previewCells.has(`${ri}-${ci}`);
 
+                                const fill = hovCol || cellColor;
                                 return (
                                     <div key={`${ri}-${ci}`} style={{
                                         width: cs, height: cs,
-                                        borderRadius: Math.max(4, cs * 0.1),
-                                        backgroundColor: isClearing ? '#fff' : hovCol ? hovCol : isPrev ? '#fef08a' : cellColor || 'rgba(25,30,44,0.9)',
-                                        opacity: hovCol ? 0.72 : 1,
-                                        boxShadow: isClearing
-                                            ? '0 0 28px 10px rgba(255,255,255,0.85)'
-                                            : isPrev
-                                                ? 'inset 0 0 12px rgba(255,255,255,0.7), 0 0 16px rgba(253,224,71,0.5)'
-                                                : cellColor
-                                                    ? `inset 0 0 ${cs * 0.2}px rgba(255,255,255,0.22), 0 2px 6px ${cellColor}77`
-                                                    : hovCol
-                                                        ? 'inset 0 0 8px rgba(255,255,255,0.35)'
-                                                        : 'inset 0 0 4px rgba(0,0,0,0.6)',
-                                        transform: isClearing ? 'scale(0.05)' : isPrev ? 'scale(1.07)' : 'scale(1)',
+                                        ...(fill ? jewel(fill, cs) : { borderRadius: Math.max(4, cs * 0.16), background: '#18214f', boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.5)' }),
+                                        opacity: isClearing ? 0 : hovCol ? 0.55 : 1,
+                                        outline: isPrev ? '2px solid rgba(255,255,255,0.85)' : 'none',
+                                        outlineOffset: -2,
+                                        filter: isPrev ? 'brightness(1.25)' : 'none',
+                                        transform: isClearing ? 'scale(0.3) rotate(25deg)' : 'scale(1)',
                                         transition: isClearing
-                                            ? 'all 0.3s cubic-bezier(0.175,0.885,0.32,1.275)'
-                                            : 'background-color 0.07s, transform 0.07s, box-shadow 0.07s',
+                                            ? 'transform 0.26s ease-in, opacity 0.26s ease-in'
+                                            : 'opacity 0.08s, filter 0.08s',
                                     }} />
                                 );
                             })
@@ -496,10 +583,13 @@ export default function BlockBlast() {
             </motion.div>
 
             {/* Tray */}
-            <div className="flex-shrink-0 flex justify-center items-center gap-5 px-6 py-4 relative z-20">
+            <div className="flex-shrink-0 flex justify-center items-center gap-2 px-2 pt-3 pb-[max(env(safe-area-inset-bottom),16px)] relative z-20">
                 {blocks.map((block, idx) => {
                     const isDraggingThis = draggingIndex === idx;
-                    if (block.isUsed) return <div key={block.id} style={{ width: 88, height: 88 }} className="opacity-0 flex-shrink-0" />;
+                    // Fit the whole piece inside its 88px slot (5-long pieces were spilling out).
+                    const longest = Math.max(block.shape.length, block.shape[0].length);
+                    const tc = Math.min(trayCellSize, Math.floor((92 - 2 * (longest - 1)) / longest));
+                    if (block.isUsed) return <div key={block.id} style={{ width: 104, height: 104 }} className="opacity-0 flex-shrink-0" />;
                     return (
                         <motion.div
                             key={block.id}
@@ -507,16 +597,14 @@ export default function BlockBlast() {
                             animate={{ scale: isDraggingThis ? 0.0 : 1, opacity: isDraggingThis ? 0 : 1, y: 0 }}
                             transition={{ type: 'spring', stiffness: 420, damping: 28 }}
                             onPointerDown={(e) => handlePointerDown(e, idx)}
-                            className="flex items-center justify-center bg-gradient-to-b from-slate-800 to-slate-900 border-2 border-slate-700/60 rounded-2xl shadow-xl cursor-pointer hover:border-slate-500 active:scale-95 transition-colors flex-shrink-0"
-                            style={{ width: 88, height: 88, touchAction: 'none' }}
+                            className="flex items-center justify-center cursor-pointer active:scale-95 transition-transform flex-shrink-0"
+                            style={{ width: 104, height: 104, touchAction: 'none' }}
                         >
-                            <div className="grid" style={{ gridTemplateColumns: `repeat(${block.shape[0].length}, ${trayCellSize}px)`, gridTemplateRows: `repeat(${block.shape.length}, ${trayCellSize}px)`, gap: '2px' }}>
+                            <div className="grid" style={{ gridTemplateColumns: `repeat(${block.shape[0].length}, ${tc}px)`, gridTemplateRows: `repeat(${block.shape.length}, ${tc}px)`, gap: '2px' }}>
                                 {block.shape.map((row, r) => row.map((cell, c) => (
                                     <div key={`${r}-${c}`} style={{
-                                        width: trayCellSize, height: trayCellSize,
-                                        borderRadius: 4,
-                                        backgroundColor: cell === 1 ? block.color : 'transparent',
-                                        boxShadow: cell === 1 ? `inset 0 0 5px rgba(255,255,255,0.35), 0 2px 4px rgba(0,0,0,0.4)` : 'none',
+                                        width: tc, height: tc,
+                                        ...(cell === 1 ? jewel(block.color, tc) : { background: 'transparent' }),
                                     }} />
                                 )))}
                             </div>
@@ -544,9 +632,7 @@ export default function BlockBlast() {
                         {draggingBlock.shape.map((row, r) => row.map((cell, c) => (
                             <div key={`${r}-${c}`} style={{
                                 width: cs, height: cs,
-                                borderRadius: Math.max(4, cs * 0.1),
-                                backgroundColor: cell === 1 ? draggingBlock.color : 'transparent',
-                                boxShadow: cell === 1 ? `inset 0 0 ${cs * 0.22}px rgba(255,255,255,0.5), 0 4px 10px rgba(0,0,0,0.5)` : 'none',
+                                ...(cell === 1 ? jewel(draggingBlock.color, cs) : { background: 'transparent' }),
                             }} />
                         )))}
                     </div>
