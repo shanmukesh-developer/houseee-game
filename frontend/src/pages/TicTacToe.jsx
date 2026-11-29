@@ -375,7 +375,8 @@ function Shell({ sub, onBack, right, onHelp, children }) {
                 {right}
                 <button onClick={onHelp} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><CircleHelp size={20} /></button>
             </header>
-            {children}
+            {/* game area centres itself vertically so the board fills the middle of the phone, not the top */}
+            <main className="flex-1 w-full flex flex-col items-center justify-center">{children}</main>
         </div>
     );
 }
@@ -569,7 +570,7 @@ function TicTacToeCpu() {
 
             {!result && <StatusLine text={status} tone={turn === ME ? 'go' : 'muted'} dots={turn === CPU} />}
 
-            <div className="flex-1 w-full max-w-xl px-4 flex flex-col items-center justify-center py-3 min-h-[120px]">
+            <div className="w-full max-w-xl px-4 flex flex-col items-center justify-center py-3 min-h-[120px]">
                 {result ? (
                     <EndCard
                         outcome={result}
@@ -722,7 +723,7 @@ function TicTacToeOnline() {
                 />
             )}
 
-            <div className="flex-1 w-full max-w-xl px-4 flex flex-col items-center justify-center gap-3 py-3 min-h-[120px]">
+            <div className="w-full max-w-xl px-4 flex flex-col items-center justify-center gap-3 py-3 min-h-[120px]">
                 {finished ? (
                     <EndCard
                         outcome={outcome}

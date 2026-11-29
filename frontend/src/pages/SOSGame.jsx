@@ -358,7 +358,8 @@ function Shell({ sub, onBack, right, onHelp, children }) {
                 {right}
                 <button onClick={onHelp} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><CircleHelp size={20} /></button>
             </header>
-            {children}
+            {/* game area centres itself vertically so the board fills the middle of the phone, not the top */}
+            <main className="flex-1 w-full flex flex-col items-center justify-center">{children}</main>
         </div>
     );
 }
@@ -571,7 +572,7 @@ function SOSCpu() {
 
             {!result && <StatusLine text={status} tone={streak ? 'hot' : turn === 'me' ? 'go' : 'muted'} dots={turn === 'cpu'} />}
 
-            <div className="flex-1 w-full max-w-xl px-4 flex flex-col items-center justify-center gap-3 py-2 min-h-[150px]">
+            <div className="w-full max-w-xl px-4 flex flex-col items-center justify-center gap-3 py-2 min-h-[150px]">
                 {result ? (
                     <EndCard
                         outcome={result}
@@ -762,7 +763,7 @@ function SOSOnline() {
                 </div>
             )}
 
-            <div className="flex-1 w-full max-w-xl px-4 flex flex-col items-center justify-center gap-2.5 py-2 min-h-[150px]">
+            <div className="w-full max-w-xl px-4 flex flex-col items-center justify-center gap-2.5 py-2 min-h-[150px]">
                 {finished ? (
                     <EndCard
                         outcome={outcome}
