@@ -36,4 +36,7 @@ export const CATEGORIES = [
 
 export const gameByKey = (key) => GAMES.find(g => g.key === key);
 
-export const AVATARS = ['🦁', '🐯', '🦊', '🐼', '🐸', '🐵', '🦄', '🐲', '🦅', '🐺', '🐙', '🦈'];
+import { AVATAR_IDS } from './components/Avatar';
+
+// Player avatars are illustrated portraits (old emoji avatars still render via Avatar's fallback).
+export const AVATARS = AVATAR_IDS;

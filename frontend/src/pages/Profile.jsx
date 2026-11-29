@@ -10,6 +10,7 @@ import { AVATARS } from '../games';
 import { fxSettings, playSound, vibrate } from '../utils/audio';
 import { CollegeCrest } from './Leaderboard';
 
+import PortraitAvatar from '../components/Avatar';
 // ── data ────────────────────────────────────────────────────────
 const COLLEGES = [
     { name: 'SRM University AP', alias: 'srm ap amaravati neerukonda' },
@@ -79,7 +80,7 @@ const postProfile = (body) => pfFetch(`${backendUrl}/api/profile`, {
 });
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
-const face = (u) => (u?.avatar && [...u.avatar].length <= 2 ? u.avatar : String(u?.name || '?').trim().charAt(0).toUpperCase() || '?');
+const face = (u) => (u?.avatar && !/^a\d+$/.test(u.avatar) && [...u.avatar].length <= 2 ? u.avatar : String(u?.name || '?').trim().charAt(0).toUpperCase() || '?');
 const cleanCollege = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
 
 // ── small pieces ────────────────────────────────────────────────
@@ -318,7 +319,7 @@ export default function Profile() {
                                 <span className="absolute inset-[8px] rounded-full grid place-items-center overflow-hidden"
                                     style={{ background: 'radial-gradient(circle at 35% 28%, #7c5cff, #2a1873 70%)' }}>
                                     <span className="absolute left-[16%] top-[9%] w-[48%] h-[26%] rounded-full bg-white/25 blur-[2px]" />
-                                    <span className="relative text-[50px] leading-none font-display font-extrabold">{face(user)}</span>
+                                    {/^a\d+$/.test(user?.avatar || '') ? <PortraitAvatar id={user.avatar} size={96} /> : <span className="relative text-[50px] leading-none font-display font-extrabold">{face(user)}</span>}
                                 </span>
                                 <span className="absolute right-0 bottom-1 w-9 h-9 rounded-full grid place-items-center bg-gradient-to-b from-amber-200 to-amber-500 text-amber-950 border-[3px] border-[#24185c] shadow-lg"><Pencil size={15} /></span>
                             </button>
@@ -427,7 +428,7 @@ export default function Profile() {
                                 ? 'bg-gradient-to-b from-violet-400/50 to-violet-700/40 border-2 border-violet-200 scale-105 shadow-[0_0_18px_-2px_rgba(167,139,250,0.8)]'
                                 : 'bg-white/[0.07] border border-white/10'}`}>
                             <span className="absolute left-2 top-1.5 w-1/2 h-1/4 rounded-full bg-white/10 blur-[2px]" />
-                            <span className="relative">{a}</span>
+                            <span className="relative"><PortraitAvatar id={a} size={62} /></span>
                             {user.avatar === a && <span className="absolute -right-1 -top-1 w-5 h-5 rounded-full grid place-items-center bg-emerald-400 text-emerald-950"><Check size={12} strokeWidth={3} /></span>}
                         </button>
                     ))}

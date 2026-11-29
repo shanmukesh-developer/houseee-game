@@ -11,6 +11,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound } from '../utils/audio';
 
+import PortraitAvatar from '../components/Avatar';
 // ── constants ───────────────────────────────────────────────────
 const TICKET_PRICE = 2;
 const MAX_TICKETS = 3;
@@ -92,7 +93,8 @@ function Ball({ n, size, dim = false }) {
 }
 
 function Avatar({ p, color, size = 34 }) {
-    const label = (p.avatar && p.avatar.length <= 2) ? p.avatar : (p.name?.[0] || '?').toUpperCase();
+    if (/^a\d+$/.test(p?.avatar || '')) return <PortraitAvatar id={p.avatar} size={size} ring={color} />;
+    const label = (p.avatar && !/^a\d+$/.test(p.avatar) && p.avatar.length <= 2) ? p.avatar : (p.name?.[0] || '?').toUpperCase();
     return (
         <span
             className="relative grid place-items-center rounded-full font-black text-white border-2 border-white/90 shrink-0"

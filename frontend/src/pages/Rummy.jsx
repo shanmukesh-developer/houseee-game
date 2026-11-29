@@ -15,7 +15,7 @@ const readPrefs = () => {
 };
 const avatarOf = (user) => {
     const a = user?.avatar;
-    if (a && [...a].length <= 2) return a;
+    if (a && (/^a\d+$/.test(a) || [...a].length <= 2)) return a;
     if (user?.name) return user.name.trim().charAt(0).toUpperCase() || '🙂';
     return '🙂';
 };

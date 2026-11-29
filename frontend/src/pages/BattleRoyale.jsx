@@ -20,7 +20,7 @@ const mix = (hex, amt) => {
     r = Math.round(r + (t - r) * p); g = Math.round(g + (t - g) * p); b = Math.round(b + (t - b) * p);
     return `rgb(${r},${g},${b})`;
 };
-const initialOf = (p) => (p?.avatar && String(p.avatar).length <= 2) ? p.avatar : (p?.name?.[0] || '?').toUpperCase();
+const initialOf = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && String(p.avatar).length <= 2) ? p.avatar : (p?.name?.[0] || '?').toUpperCase();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmtTime = (s) => { const t = Math.max(0, Math.floor(s || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const rng = (seed) => { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; };

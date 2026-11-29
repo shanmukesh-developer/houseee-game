@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Trophy, Coins, Users, GraduationCap, RefreshCw, CloudSun } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
+import PortraitAvatar from '../components/Avatar';
 // ── helpers ─────────────────────────────────────────────────────
 // The free server sleeps; the first request can take ~50s. Try once, then once more.
 async function lbFetch(url) {
@@ -26,7 +27,7 @@ async function lbFetch(url) {
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 const hashHue = (s) => { let h = 0; for (const ch of String(s || '')) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
-const face = (p) => (p?.avatar && [...p.avatar].length <= 2 ? p.avatar : String(p?.name || '?').trim().charAt(0).toUpperCase() || '?');
+const face = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && [...p.avatar].length <= 2 ? p.avatar : String(p?.name || '?').trim().charAt(0).toUpperCase() || '?');
 
 const MEDALS = [
     { hi: '#fff7cc', mid: '#f7c948', lo: '#a86b12', ink: '#6b3f00', r1: '#e11d48', r2: '#9f1239', glow: 'rgba(250,204,21,0.55)', ring: 'from-yellow-200 via-amber-400 to-yellow-700', block: 'from-amber-300/45 via-amber-500/25 to-amber-900/10', label: 'text-amber-200' },
@@ -105,6 +106,13 @@ export function CollegeCrest({ name, size = 44, place = 0 }) {
 function LbAvatar({ p, size = 44, ring = 'from-violet-400 to-sky-400' }) {
     const hue = hashHue(p?.id || p?.name);
     const f = face(p);
+    if (/^a\d+$/.test(p?.avatar || '')) {
+        return (
+            <span className={`relative shrink-0 rounded-full p-[2.5px] bg-gradient-to-br ${ring}`} style={{ width: size, height: size }}>
+                <PortraitAvatar id={p.avatar} size={size - 5} />
+            </span>
+        );
+    }
     return (
         <span className={`relative shrink-0 rounded-full p-[2.5px] bg-gradient-to-br ${ring}`} style={{ width: size, height: size }}>
             <span className="w-full h-full rounded-full grid place-items-center overflow-hidden relative"

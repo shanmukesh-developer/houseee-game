@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { motion } from 'framer-motion';
 import { PlayingCard, CardBack } from './Cards';
 
+import PortraitAvatar from '../../components/Avatar';
 // Shared pieces for both rummy tables: landscape stage, hand fan, drag, flights.
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -129,6 +130,14 @@ export function TimerRing({ secs, size, offset = 0, green }) {
 }
 
 export function Avatar({ p, size = 44, dim, level }) {
+    if (/^a\d+$/.test(p?.avatar || '')) {
+        return (
+            <div className="relative" style={{ width: size, height: size, filter: dim ? 'grayscale(0.85) brightness(0.7)' : undefined }}>
+                <PortraitAvatar id={p.avatar} size={size} ring="rgba(255,255,255,0.8)" />
+                {level != null && <span className="absolute -bottom-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-sky-500 text-[10px] font-black grid place-items-center border border-white/80">{level}</span>}
+            </div>
+        );
+    }
     return (
         <div className="relative" style={{ width: size, height: size }}>
             <div className="w-full h-full rounded-full grid place-items-center border-2 border-white/75 shadow-[0_4px_10px_rgba(0,0,0,0.45)] overflow-hidden"

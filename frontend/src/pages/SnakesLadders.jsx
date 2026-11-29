@@ -350,7 +350,7 @@ export default function SnakesLadders() {
                                 transition={{ type: 'spring', stiffness: 520, damping: 26 }}
                             >
                                 <motion.div animate={{ y: [0, -6, 0] }} transition={{ duration: 0.19 }} key={shown[p.id]}>
-                                    <Token color={colorOf(p.id)} label={(p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()} size={tokenSize} />
+                                    <Token color={colorOf(p.id)} label={(p.avatar && !/^a\d+$/.test(p.avatar) && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()} size={tokenSize} />
                                 </motion.div>
                             </motion.div>
                         );
@@ -366,7 +366,7 @@ export default function SnakesLadders() {
                     return (
                         <div key={p.id} className={`shrink-0 flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full border transition-all ${active ? 'bg-white/15 border-white/50 scale-105' : 'bg-white/5 border-white/10 opacity-80'}`}>
                             <span className="w-7 h-7 rounded-full grid place-items-center text-sm font-black text-white border-2 border-white" style={{ background: colorOf(p.id) }}>
-                                {(p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()}
+                                {(p.avatar && !/^a\d+$/.test(p.avatar) && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()}
                             </span>
                             <div className="leading-tight">
                                 <div className="text-xs font-bold max-w-[90px] truncate">{!pass && p.id === myId ? 'You' : p.name}</div>

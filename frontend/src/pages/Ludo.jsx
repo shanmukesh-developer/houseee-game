@@ -10,6 +10,7 @@ import VFXOverlay from '../components/VFXOverlay';
 import Dice3D from '../components/Dice3D';
 import { playSound } from '../utils/audio';
 
+import PortraitAvatar from '../components/Avatar';
 // Ludo 52-step peripheral track coordinates (x=col, y=row)
 // Ludo 52-step peripheral track coordinates (x=col, y=row)
 // Starting from Red's start (TopVertical column 6, row 1) and going clockwise.
@@ -388,7 +389,7 @@ const pass = query.get('mode') === 'pass';
                 <div className={`leading-tight min-w-0 ${align === 'right' ? 'text-right' : ''}`}>
                     <div className="flex items-center gap-1.5" style={{ flexDirection: align === 'right' ? 'row-reverse' : 'row' }}>
                         <span className="w-7 h-7 rounded-full grid place-items-center text-sm border-2 border-white/90" style={{ background: hex }}>
-                            {p ? ((p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()) : '+'}
+                            {p ? (/^a\d+$/.test(p.avatar || '') ? <PortraitAvatar id={p.avatar} size={26} /> : (p.avatar && p.avatar.length <= 2) ? p.avatar : p.name[0]?.toUpperCase()) : '+'}
                         </span>
                         <span className="text-sm font-bold text-white truncate max-w-[92px]">{p ? youLabel(p) : 'Waiting…'}</span>
                     </div>

@@ -21,7 +21,7 @@ const PALETTE = {
     purple: '#a78bfa', orange: '#fb923c', pink: '#f472b6', cyan: '#22d3ee', gray: '#94a3b8',
 };
 const colorOf = (c) => PALETTE[c] || PALETTE.gray;
-const initialOf = (p) => (p?.avatar && [...p.avatar].length <= 2 ? p.avatar : (p?.name || '?').trim().charAt(0).toUpperCase());
+const initialOf = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && [...p.avatar].length <= 2 ? p.avatar : (p?.name || '?').trim().charAt(0).toUpperCase());
 
 function mix(hex, amt) {
     const n = parseInt(hex.replace('#', ''), 16);

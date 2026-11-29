@@ -17,7 +17,7 @@ const PALETTE = {
     purple: '#a78bfa', orange: '#fb923c', cyan: '#22d3ee', pink: '#f472b6', gray: '#94a3b8',
 };
 const colorOf = (c) => PALETTE[c] || (typeof c === 'string' && c.startsWith('#') ? c : PALETTE.gray);
-const initialOf = (p) => (p?.avatar && [...p.avatar].length <= 2 ? p.avatar : (p?.name || '?').trim().charAt(0).toUpperCase());
+const initialOf = (p) => (p?.avatar && !/^a\d+$/.test(p.avatar) && [...p.avatar].length <= 2 ? p.avatar : (p?.name || '?').trim().charAt(0).toUpperCase());
 
 function shade(hex, amt) {
     const h = hex.replace('#', '');

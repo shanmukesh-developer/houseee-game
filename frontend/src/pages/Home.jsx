@@ -7,6 +7,7 @@ import GameArt from '../components/GameArt';
 import { gameByKey, AVATARS } from '../games';
 import { playSound } from '../utils/audio';
 
+import PortraitAvatar from '../components/Avatar';
 const newUserId = () => 'user_' + (crypto?.randomUUID?.().replace(/-/g, '').slice(0, 16) || Math.random().toString(36).slice(2, 14));
 
 // Games whose screens are routed in App.jsx (new ones are added here when they ship).
@@ -144,7 +145,7 @@ export default function Home() {
                 <div className="max-w-3xl mx-auto flex items-center gap-3">
                     <button onClick={() => (user ? navigate('/profile') : setProfileFor(() => () => {}))} className="flex items-center gap-2.5 min-w-0">
                         <span className="relative w-11 h-11 shrink-0 rounded-2xl grid place-items-center text-2xl bg-gradient-to-br from-violet-500 to-sky-500 p-[2px]">
-                            <span className="w-full h-full rounded-[14px] bg-[#0b1029] grid place-items-center">{user?.avatar || '🎮'}</span>
+                            <span className="w-full h-full rounded-[14px] bg-[#0b1029] grid place-items-center overflow-hidden">{user ? <PortraitAvatar id={user.avatar} size={38} /> : '🎮'}</span>
                         </span>
                         <span className="text-left min-w-0">
                             <span className="block font-display font-extrabold text-base leading-tight truncate max-w-[150px]">{user ? user.name : 'Guest player'}</span>
@@ -335,10 +336,10 @@ export default function Home() {
                         <motion.div initial={{ y: 60 }} animate={{ y: 0 }} className="relative w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] p-6 bg-slate-950 border border-white/10 pb-[max(env(safe-area-inset-bottom),24px)]">
                             <h3 className="text-2xl font-black">Create your player</h3>
                             <p className="text-sm text-slate-400">Friends see this in every game.</p>
-                            <div className="mt-4 grid grid-cols-6 gap-2">
+                            <div className="mt-4 grid grid-cols-4 gap-2.5 max-h-[40vh] overflow-y-auto no-scrollbar p-1">
                                 {AVATARS.map(a => (
                                     <button key={a} onClick={() => setAvatar(a)}
-                                        className={`aspect-square rounded-2xl text-2xl grid place-items-center transition-all ${avatar === a ? 'bg-violet-500/30 border-2 border-violet-400 scale-110' : 'bg-slate-800 border border-slate-700'}`}>{a}</button>
+                                        className={`aspect-square rounded-2xl grid place-items-center transition-all ${avatar === a ? 'bg-violet-500/30 border-2 border-violet-400 scale-110' : 'bg-slate-800 border border-slate-700'}`}><PortraitAvatar id={a} size={40} /></button>
                                 ))}
                             </div>
                             <input autoFocus value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={24} placeholder="Your name"

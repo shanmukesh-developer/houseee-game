@@ -60,7 +60,7 @@ function cpuMove(board, cpu, level) {
     return pick(picks);
 }
 
-const avatarOf = (p, fallback = '?') => (p?.avatar && p.avatar.length <= 2 ? p.avatar : (p?.name?.[0] || fallback).toUpperCase());
+const avatarOf = (p, fallback = '?') => (p?.avatar && !/^a\d+$/.test(p.avatar) && p.avatar.length <= 2 ? p.avatar : (p?.name?.[0] || fallback).toUpperCase());
 
 // ── art ─────────────────────────────────────────────────────────
 function SharedDefs() {
