@@ -1,0 +1,536 @@
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowLeft, Undo2, RotateCcw, Plus, Lightbulb, CircleHelp, Play, ChevronRight } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { playSound, shake } from '../utils/audio';
+import { reportGame } from '../utils/rewards';
+import { comboSound, burst, popText, praise } from '../utils/rush';
+
+// ── Color Pour: sort the coloured water so every glass holds one colour ──
+// Endless levels. Every level is generated from a seed and checked by a solver
+// before you see it, so it is always solvable. Stress-free: no timer, no fail,
+// unlimited undo, free hints and one free extra glass per level.
+
+const CAP = 4;
+const LEVEL_KEY = 'sv_pour_level';
+const SEEN_KEY = 'sv_seen_colorpour';
+
+const COLORS = [
+    { base: '#ff3b5c', light: '#ffb3c1', dark: '#a3001f', name: 'Ruby' },
+    { base: '#ff8a1f', light: '#ffd3a1', dark: '#a84a00', name: 'Tangerine' },
+    { base: '#ffd60a', light: '#fff3a8', dark: '#a68a00', name: 'Sunshine' },
+    { base: '#4ade3b', light: '#c8f9bd', dark: '#1d7a12', name: 'Lime' },
+    { base: '#14c8a8', light: '#a8f5e6', dark: '#066b5a', name: 'Lagoon' },
+    { base: '#38b6ff', light: '#b8e5ff', dark: '#0a5f99', name: 'Sky' },
+    { base: '#4f5bff', light: '#c0c4ff', dark: '#1c249e', name: 'Royal' },
+    { base: '#a855f7', light: '#e3c7ff', dark: '#5b1a9e', name: 'Grape' },
+    { base: '#ff5fc8', light: '#ffc4ec', dark: '#a3127a', name: 'Bubblegum' },
+    { base: '#8b5a3c', light: '#e0bfa6', dark: '#4a2a16', name: 'Cocoa' },
+];
+
+const readNum = (k, d) => { try { const v = +localStorage.getItem(k); return v > 0 ? v : d; } catch { return d; } };
+const writeNum = (k, v) => { try { localStorage.setItem(k, String(v)); } catch { /* ignore */ } };
+
+function seeded(seed) {
+    let s = seed >>> 0;
+    return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+// gentle ramp: 3 colours for the first levels, +1 every 3 levels, plateau at 9
+const colorsFor = (lv) => Math.min(9, 3 + Math.floor((lv - 1) / 3));
+
+const isDone = (t) => t.length === 0 || (t.length === CAP && t.every(c => c === t[0]));
+const topRun = (t) => { if (!t.length) return 0; const top = t[t.length - 1]; let n = 1; while (n < t.length && t[t.length - 1 - n] === top) n++; return n; };
+const canPour = (a, b) => a.length > 0 && b.length < CAP && !(a.length === CAP && topRun(a) === CAP) && (b.length === 0 || b[b.length - 1] === a[a.length - 1]);
+
+// depth-first solver with memo; returns the list of pours or null
+function solve(start, budget = 120000) {
+    const seen = new Set();
+    const path = [];
+    let nodes = 0;
+    const key = (t) => t.map(x => x.join('')).sort().join('|');
+    const dfs = (t) => {
+        if (t.every(isDone)) return true;
+        if (++nodes > budget) return false;
+        const k = key(t);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        for (let i = 0; i < t.length; i++) {
+            const a = t[i];
+            if (!a.length || isDone(a) && a.length === CAP) continue;
+            const run = topRun(a), top = a[a.length - 1];
+            let triedEmpty = false;
+            for (let j = 0; j < t.length; j++) {
+                if (i === j) continue;
+                const b = t[j];
+                if (b.length >= CAP || (b.length && b[b.length - 1] !== top)) continue;
+                if (!b.length) {
+                    if (run === a.length || triedEmpty) continue; // pointless or symmetric
+                    triedEmpty = true;
+                }
+                const n = Math.min(run, CAP - b.length);
+                const nt = t.slice();
+                nt[i] = a.slice(0, a.length - n);
+                nt[j] = b.concat(Array(n).fill(top));
+                path.push([i, j]);
+                if (dfs(nt)) return true;
+                path.pop();
+            }
+        }
+        return false;
+    };
+    return dfs(start.map(x => x.slice())) ? path : null;
+}
+
+const genCache = new Map();
+function makeLevel(lv) {
+    if (genCache.has(lv)) return genCache.get(lv);
+    const nColors = colorsFor(lv);
+    // each level picks its own set of colours so the palette keeps changing
+    const pr = seeded(lv * 31 + 7);
+    const palette = COLORS.map((_, i) => i).sort(() => pr() - 0.5).slice(0, nColors);
+    for (let attempt = 0; attempt < 60; attempt++) {
+        const r = seeded(lv * 1009 + attempt * 7919 + 1);
+        const units = [];
+        palette.forEach(c => { for (let k = 0; k < CAP; k++) units.push(c); });
+        for (let k = units.length - 1; k > 0; k--) { const j = Math.floor(r() * (k + 1)); [units[k], units[j]] = [units[j], units[k]]; }
+        const tubes = [];
+        for (let i = 0; i < nColors; i++) tubes.push(units.slice(i * CAP, i * CAP + CAP));
+        if (tubes.some(t => t.every(c => c === t[0]))) continue; // no pre-sorted glass
+        tubes.push([], []);
+        const sol = solve(tubes);
+        if (sol) { const L = { lv, tubes, par: sol.length, nColors }; genCache.set(lv, L); return L; }
+    }
+    // fallback (practically never): a very easy layout
+    const tubes = palette.map(c => [c, c, c, c]);
+    for (let i = 0; i + 1 < tubes.length; i += 2) { const a = tubes[i], b = tubes[i + 1]; [a[3], b[3]] = [b[3], a[3]]; }
+    tubes.push([], []);
+    const L = { lv, tubes, par: 4, nColors };
+    genCache.set(lv, L);
+    return L;
+}
+
+let uidN = 1;
+const withIds = (tubes) => tubes.map(t => t.map(c => ({ c, id: uidN++ })));
+const plain = (tubes) => tubes.map(t => t.map(u => u.c));
+
+// ── visuals ──
+const Backdrop = memo(function Backdrop() {
+    const dots = useMemo(() => Array.from({ length: 14 }, (_, i) => ({
+        x: (i * 37) % 100, y: (i * 53) % 100, s: 40 + (i * 29) % 90, c: COLORS[i % COLORS.length].base, d: 14 + (i % 5) * 4,
+    })), []);
+    return (
+        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#1d6f8f_0%,#0d2f4f_45%,#071427_100%)]" />
+            <div className="absolute inset-x-0 bottom-0 h-1/2 bg-[radial-gradient(ellipse_at_bottom,rgba(56,182,255,0.18),transparent_70%)]" />
+            {dots.map((d, i) => (
+                <span key={i} className="cp-bokeh absolute rounded-full" style={{
+                    left: `${d.x}%`, top: `${d.y}%`, width: d.s, height: d.s, animationDuration: `${d.d}s`, animationDelay: `-${i * 1.7}s`,
+                    background: `radial-gradient(circle, ${d.c}33 0%, transparent 70%)`,
+                }} />
+            ))}
+        </div>
+    );
+});
+
+function Glass({ tube, w, h, selected, done, hint, shaking, onTap, glassRef, hidden }) {
+    const segH = (h * 0.8) / CAP;
+    return (
+        <motion.button
+            ref={glassRef}
+            type="button"
+            data-fx="off"
+            onPointerDown={onTap}
+            className={`relative touch-manipulation ${shaking ? 'sm-shake' : ''}`}
+            style={{ width: w, height: h + 18, opacity: hidden ? 0 : 1 }}
+            animate={{ y: selected ? -18 : 0 }}
+            transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+            aria-label="glass"
+        >
+            <GlassBody tube={tube} w={w} h={h} segH={segH} done={done} hint={hint} />
+        </motion.button>
+    );
+}
+
+function GlassBody({ tube, w, h, segH, done, hint }) {
+    const r = w / 2;
+    const glow = done && tube.length ? COLORS[tube[0].c].base : hint ? '#fde047' : null;
+    return (
+        <div className="absolute left-0 bottom-0" style={{ width: w, height: h }}>
+            {/* soft floor shadow */}
+            <span className="absolute left-1/2 -translate-x-1/2 rounded-[50%]" style={{ bottom: -8, width: w * 1.1, height: 12, background: 'radial-gradient(ellipse, rgba(0,0,0,0.45), transparent 70%)' }} />
+            {glow && <span className="cp-glow absolute -inset-2 rounded-b-full rounded-t-xl" style={{ boxShadow: `0 0 22px 4px ${glow}aa` }} />}
+            {/* liquid */}
+            <div className="absolute overflow-hidden" style={{ left: 4, right: 4, bottom: 4, top: h * 0.14, borderRadius: `3px 3px ${r}px ${r}px` }}>
+                <AnimatePresence initial={false}>
+                    {tube.map((u, i) => {
+                        const C = COLORS[u.c];
+                        const isTop = i === tube.length - 1;
+                        return (
+                            <motion.div key={u.id} className="absolute left-0 right-0"
+                                style={{ bottom: i * segH - 0.5, height: segH + 1, transformOrigin: '50% 100%',
+                                    background: `linear-gradient(90deg, ${C.dark} 0%, ${C.base} 30%, ${C.light} 52%, ${C.base} 70%, ${C.dark} 100%)` }}
+                                initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} exit={{ scaleY: 0 }}
+                                transition={{ duration: 0.32, ease: [0.2, 0.9, 0.3, 1.15] }}>
+                                {isTop && <span className="absolute left-0 right-0 -top-[3px] h-[7px] rounded-[50%]" style={{ background: `linear-gradient(180deg, ${C.light}, ${C.base})`, opacity: 0.95 }} />}
+                            </motion.div>
+                        );
+                    })}
+                </AnimatePresence>
+                {done && tube.length > 0 && [0, 1, 2].map(b => (
+                    <span key={b} className="cp-bubble absolute rounded-full bg-white/60" style={{ left: `${25 + b * 22}%`, bottom: 6, width: 4 + b, height: 4 + b, animationDelay: `${b * 0.5}s` }} />
+                ))}
+            </div>
+            {/* glass shell */}
+            <div className="absolute inset-0 pointer-events-none" style={{ borderRadius: `6px 6px ${r}px ${r}px`, border: '2px solid rgba(220,245,255,0.7)', borderTopColor: 'transparent',
+                background: 'linear-gradient(90deg, rgba(255,255,255,0.16), rgba(255,255,255,0.03) 40%, rgba(255,255,255,0.02) 60%, rgba(255,255,255,0.12))',
+                boxShadow: 'inset 0 -6px 12px rgba(255,255,255,0.12), 0 6px 16px rgba(0,0,0,0.35)' }} />
+            <span className="absolute pointer-events-none rounded-full" style={{ left: '18%', top: '14%', width: '13%', height: '62%', background: 'linear-gradient(180deg, rgba(255,255,255,0.55), rgba(255,255,255,0.05))' }} />
+            {/* rim */}
+            <span className="absolute pointer-events-none rounded-full" style={{ left: -3, right: -3, top: -3, height: 8, background: 'linear-gradient(180deg, #f0fbff, #9fd4ea)', boxShadow: '0 2px 4px rgba(0,0,0,0.3)' }} />
+            {/* cork when sorted */}
+            <AnimatePresence>
+                {done && tube.length === CAP && (
+                    <motion.span key="cork" className="absolute left-1/2 rounded-md"
+                        style={{ top: -14, width: w * 0.62, height: 14, marginLeft: -(w * 0.31), background: 'linear-gradient(180deg,#e9b37a,#b07338 70%,#8a5426)', boxShadow: 'inset 0 2px 0 rgba(255,255,255,0.5), 0 2px 3px rgba(0,0,0,0.35)' }}
+                        initial={{ y: -40, scale: 0.4, opacity: 0 }} animate={{ y: 0, scale: 1, opacity: 1 }} exit={{ opacity: 0 }}
+                        transition={{ type: 'spring', stiffness: 420, damping: 14 }} />
+                )}
+            </AnimatePresence>
+        </div>
+    );
+}
+
+export default function ColorPour() {
+    const navigate = useNavigate();
+    const [lv, setLv] = useState(() => readNum(LEVEL_KEY, 1));
+    const level = useMemo(() => makeLevel(lv), [lv]);
+    const [tubes, setTubes] = useState(() => withIds(level.tubes));
+    const [history, setHistory] = useState([]);
+    const [sel, setSel] = useState(null);
+    const [pour, setPour] = useState(null); // { from, to, color, dx, dy, rot, stream }
+    const [shakeI, setShakeI] = useState(null);
+    const [hint, setHint] = useState(null);
+    const [extraUsed, setExtraUsed] = useState(false);
+    const [won, setWon] = useState(false);
+    const [moves, setMoves] = useState(0);
+    const [howOpen, setHowOpen] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
+    const glassRefs = useRef([]);
+    const streak = useRef(0);
+    const busy = useRef(false);
+    const timers = useRef([]);
+    const later = useCallback((fn, ms) => { timers.current.push(setTimeout(fn, ms)); }, []);
+
+    useEffect(() => {
+        const onR = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+        window.addEventListener('resize', onR);
+        const list = timers.current;
+        return () => { window.removeEventListener('resize', onR); list.forEach(clearTimeout); };
+    }, []);
+
+    const startLevel = useCallback((n) => {
+        timers.current.forEach(clearTimeout);
+        timers.current = [];
+        busy.current = false;
+        streak.current = 0;
+        setLv(n);
+        writeNum(LEVEL_KEY, n);
+        setTubes(withIds(makeLevel(n).tubes));
+        setHistory([]);
+        setSel(null);
+        setPour(null);
+        setHint(null);
+        setExtraUsed(false);
+        setWon(false);
+        setMoves(0);
+    }, []);
+
+    // layout: up to 6 glasses per row, sized from the screen
+    const count = tubes.length;
+    const perRow = count <= 5 ? count : Math.ceil(count / 2);
+    const rows = Math.ceil(count / perRow);
+    const gapX = 14;
+    const w = Math.floor(Math.min(62, (Math.min(vp.w, 520) - 32 - gapX * (perRow - 1)) / perRow, ((vp.h - 300) / rows - 40) / 3.3));
+    const h = Math.round(w * 3.3);
+
+    const centerOf = (i) => {
+        const r = glassRefs.current[i]?.getBoundingClientRect();
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top + 18, r } : { x: vp.w / 2, y: vp.h / 2, top: vp.h / 2, r: null };
+    };
+
+    const finishLevel = useCallback(() => {
+        setWon(true);
+        reportGame('win', { bonus: Math.min(40, 10 + lv) });
+        playSound('win', { shakeScreen: false });
+        comboSound(10, { base: 659.25 });
+        [0.2, 0.5, 0.8].forEach((fx, i) => later(() => burst(window.innerWidth * fx, window.innerHeight * 0.35, { count: 34, spread: 160, colors: COLORS.map(c => c.base) }), i * 170));
+        popText(lv % 5 === 0 ? 'BRILLIANT!' : 'ALL SORTED!', { size: 48, tone: 'cyan', duration: 1.3 });
+    }, [lv, later]);
+
+    const doPour = (from, to) => {
+        const a = tubes[from], b = tubes[to];
+        const pa = a.map(u => u.c), pb = b.map(u => u.c);
+        if (!canPour(pa, pb)) {
+            setShakeI(to);
+            playSound('error', { shakeScreen: false });
+            later(() => setShakeI(null), 320);
+            setSel(tubes[to].length && !isDone(pb) ? to : null);
+            return;
+        }
+        busy.current = true;
+        setSel(null);
+        setHint(null);
+        const n = Math.min(topRun(pa), CAP - pb.length);
+        const color = pa[pa.length - 1];
+        const s = centerOf(from), t = centerOf(to);
+        const dir = t.x >= s.x ? 1 : -1;
+        const rot = dir * 72;
+        // move the glass so its lip sits just above the target's mouth
+        const dx = t.x - s.x - dir * 0.48 * h;
+        const dy = (t.top - h * 0.12) - (s.top + h / 2) + 0.13 * h;
+        playSound('move', { haptic: false, shakeScreen: false });
+        setPour({ from, to, color, dx, dy, rot, stream: false, tx: t.x, ty: t.top });
+        later(() => {
+            // liquid moves while the stream is visible
+            setHistory(hh => [...hh.slice(-80), tubes.map(x => x.slice())]);
+            setMoves(m => m + 1);
+            setTubes(cur => {
+                const nt = cur.map(x => x.slice());
+                const moved = nt[from].splice(nt[from].length - n, n);
+                nt[to] = nt[to].concat(moved.map(u => ({ ...u, id: uidN++ })));
+                return nt;
+            });
+            setPour(p => p && { ...p, stream: true });
+            playSound('draw', { haptic: false, shakeScreen: false });
+        }, 280);
+        later(() => setPour(p => p && { ...p, stream: false, back: true }), 280 + 420);
+        later(() => {
+            setPour(null);
+            busy.current = false;
+            // payoff: did this pour finish a glass?
+            const after = pb.concat(Array(n).fill(color));
+            if (after.length === CAP && after.every(c => c === after[0])) {
+                streak.current += 1;
+                const k = streak.current;
+                const c = COLORS[color];
+                comboSound(2 + k);
+                burst(t.x, t.top, { count: 18 + k * 5, spread: 70 + k * 12, colors: [c.base, c.light, '#ffffff', '#fde047'] });
+                const sortedNow = tubes.map((x, i) => (i === to ? after : i === from ? pa.slice(0, pa.length - n) : x.map(u => u.c)))
+                    .filter(x => x.length === CAP && x.every(q => q === x[0])).length;
+                const all = sortedNow === level.nColors;
+                if (!all) {
+                    if (sortedNow === level.nColors - 1) popText('ONE MORE!', { y: vp.h * 0.24, size: 38, tone: 'gold' });
+                    else popText(k >= 2 ? `${praise(k)} ×${k}` : `${c.name}!`, { y: vp.h * 0.24, size: 30 + Math.min(14, k * 4), tone: 'cyan', duration: 0.9 });
+                }
+                if (k >= 4) shake('soft');
+                if (all) later(finishLevel, 450);
+            } else {
+                streak.current = 0;
+            }
+        }, 280 + 420 + 260);
+    };
+
+    const tap = (i) => {
+        if (busy.current || won || howOpen) return;
+        if (sel === null) {
+            const p = tubes[i].map(u => u.c);
+            if (!p.length || (p.length === CAP && isDone(p))) { setShakeI(i); later(() => setShakeI(null), 300); return; }
+            setSel(i);
+            playSound('pop', { haptic: true, shakeScreen: false });
+            return;
+        }
+        if (sel === i) { setSel(null); return; }
+        doPour(sel, i);
+    };
+
+    const undo = () => {
+        if (busy.current || !history.length || won) return;
+        setTubes(history[history.length - 1]);
+        setHistory(hh => hh.slice(0, -1));
+        setSel(null);
+        setHint(null);
+        streak.current = 0;
+        playSound('tap', { shakeScreen: false });
+    };
+    const addGlass = () => {
+        if (busy.current || extraUsed || won) return;
+        setExtraUsed(true);
+        setTubes(t => [...t, []]);
+        playSound('boost', { shakeScreen: false });
+        popText('+1 Glass', { y: vp.h * 0.24, size: 30, tone: 'green', duration: 0.8 });
+    };
+    const showHint = () => {
+        if (busy.current || won) return;
+        const sol = solve(plain(tubes), 60000);
+        if (sol && sol.length) {
+            setHint(sol[0]);
+            setSel(null);
+            playSound('coin', { shakeScreen: false });
+        } else {
+            popText(extraUsed ? 'Try Undo ↩' : 'Try +1 Glass!', { y: vp.h * 0.24, size: 28, tone: 'pink', duration: 1.1 });
+        }
+    };
+
+    // no legal move left? nudge (never a game over)
+    const stuck = useMemo(() => {
+        if (won) return false;
+        const p = plain(tubes);
+        for (let i = 0; i < p.length; i++) for (let j = 0; j < p.length; j++) if (i !== j && canPour(p[i], p[j]) && !(p[j].length === 0 && topRun(p[i]) === p[i].length)) return false;
+        return !p.every(isDone);
+    }, [tubes, won]);
+
+    const closeHow = () => { setHowOpen(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
+    const nextNew = colorsFor(lv + 1) > colorsFor(lv);
+
+    const rowsOf = [];
+    for (let r = 0; r < rows; r++) rowsOf.push(tubes.map((t, i) => i).slice(r * perRow, r * perRow + perRow));
+
+    return (
+        <div className="fixed inset-0 flex flex-col text-white select-none overflow-hidden">
+            <style>{`
+                @keyframes cp-bokeh { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(14px,-22px,0) scale(1.12); } }
+                .cp-bokeh { animation: cp-bokeh 18s ease-in-out infinite; will-change: transform; }
+                @keyframes cp-glow { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
+                .cp-glow { animation: cp-glow 1.6s ease-in-out infinite; }
+                @keyframes cp-bubble { 0% { transform: translateY(0); opacity: 0; } 20% { opacity: .9; } 100% { transform: translateY(-90px); opacity: 0; } }
+                .cp-bubble { animation: cp-bubble 2.2s ease-in infinite; }
+                @keyframes cp-stream { 0% { transform: scaleY(0); } 100% { transform: scaleY(1); } }
+                .cp-stream { transform-origin: 50% 0; animation: cp-stream .14s ease-out forwards; }
+            `}</style>
+            <Backdrop />
+
+            {/* header */}
+            <header className="flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)]">
+                <button onClick={() => navigate('/')} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Back"><ArrowLeft size={20} /></button>
+                <div className="flex-1 min-w-0">
+                    <div className="font-display font-extrabold text-lg leading-none bg-gradient-to-r from-cyan-200 via-white to-pink-200 bg-clip-text text-transparent">Color Pour</div>
+                    <div className="mt-1 text-xs font-semibold text-cyan-100/80">Sort the colours · relax, no timer</div>
+                </div>
+                <div className="px-3 py-1.5 rounded-2xl bg-white/10 border border-white/20 text-center leading-none">
+                    <div className="text-[9px] font-black tracking-widest text-cyan-100/80">LEVEL</div>
+                    <div className="font-display text-xl font-black">{lv}</div>
+                </div>
+                <button onClick={() => setHowOpen(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><CircleHelp size={20} /></button>
+            </header>
+
+            {/* glasses */}
+            <div className="flex-1 flex flex-col items-center justify-center gap-10 px-4">
+                {rowsOf.map((row, ri) => (
+                    <div key={ri} className="flex items-end justify-center" style={{ gap: gapX }}>
+                        {row.map(i => {
+                            const p = tubes[i].map(u => u.c);
+                            const done = p.length === CAP && isDone(p);
+                            const isHint = hint && (hint[0] === i || hint[1] === i);
+                            return (
+                                <Glass key={i} tube={tubes[i]} w={w} h={h} selected={sel === i} done={done} hint={isHint} shaking={shakeI === i}
+                                    hidden={pour && pour.from === i} onTap={() => tap(i)} glassRef={el => { glassRefs.current[i] = el; }} />
+                            );
+                        })}
+                    </div>
+                ))}
+            </div>
+
+            {/* the pouring glass flies over the others */}
+            {pour && (() => {
+                const s = glassRefs.current[pour.from]?.getBoundingClientRect();
+                if (!s) return null;
+                const tube = tubes[pour.from];
+                const C = COLORS[pour.color];
+                return (
+                    <>
+                        {pour.stream && (
+                            <span className="cp-stream fixed pointer-events-none rounded-full" style={{ zIndex: 60, left: pour.tx - 3.5, top: pour.ty - h * 0.12, width: 7, height: h * 0.12 + h * 0.75,
+                                background: `linear-gradient(90deg, ${C.dark}, ${C.light} 50%, ${C.dark})` }} />
+                        )}
+                        <motion.div className="fixed pointer-events-none" style={{ zIndex: 61, left: s.left, top: s.top + 18, width: w, height: h }}
+                            initial={{ x: 0, y: -18, rotate: 0 }}
+                            animate={pour.back ? { x: 0, y: 0, rotate: 0 } : { x: pour.dx, y: pour.dy, rotate: pour.rot }}
+                            transition={{ duration: pour.back ? 0.24 : 0.27, ease: [0.3, 0.8, 0.3, 1] }}>
+                            <div className="relative" style={{ width: w, height: h }}>
+                                <GlassBody tube={tube} w={w} h={h} segH={(h * 0.8) / CAP} done={false} hint={false} />
+                            </div>
+                        </motion.div>
+                    </>
+                );
+            })()}
+
+            {/* status + helpers */}
+            <div className="px-4 pb-[max(env(safe-area-inset-bottom),14px)]">
+                <div className="text-center text-[13px] font-bold h-6 text-cyan-100/90">
+                    {stuck ? 'No pours left — try Undo or +1 Glass 💧' : sel !== null ? 'Now tap a glass to pour into' : 'Tap a glass to pick it up'}
+                </div>
+                <div className="mt-2 flex justify-center gap-3">
+                    {[
+                        { k: 'undo', icon: <Undo2 size={22} />, label: 'Undo', on: undo, off: !history.length },
+                        { k: 'restart', icon: <RotateCcw size={22} />, label: 'Restart', on: () => startLevel(lv), off: !history.length },
+                        { k: 'glass', icon: <Plus size={22} />, label: extraUsed ? 'Used' : '+1 Glass', on: addGlass, off: extraUsed },
+                        { k: 'hint', icon: <Lightbulb size={22} />, label: 'Hint', on: showHint, off: false },
+                    ].map(b => (
+                        <button key={b.k} onClick={b.on} disabled={b.off}
+                            className="w-[72px] min-h-[64px] rounded-2xl flex flex-col items-center justify-center gap-1 font-bold text-[11px] border border-white/20 disabled:opacity-40 active:scale-95 transition-transform"
+                            style={{ background: b.k === 'hint' ? 'linear-gradient(180deg,#fde68a55,#f59e0b33)' : b.k === 'glass' ? 'linear-gradient(180deg,#86efac44,#22c55e2a)' : 'rgba(255,255,255,0.09)' }}>
+                            {b.icon}{b.label}
+                        </button>
+                    ))}
+                </div>
+                <div className="mt-2 text-center text-[11px] text-cyan-100/60">Moves {moves} · Every level can be solved</div>
+            </div>
+
+            {/* how to play */}
+            <AnimatePresence>
+                {howOpen && (
+                    <motion.div className="fixed inset-0 z-[90] grid place-items-center bg-[#04101f]/80 px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeHow}>
+                        <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }} onClick={e => e.stopPropagation()}
+                            className="w-full max-w-xs rounded-[26px] p-[2px] bg-gradient-to-b from-cyan-200 via-sky-400 to-pink-400 shadow-2xl">
+                            <div className="rounded-[24px] bg-gradient-to-b from-[#0f4c6e] to-[#081a33] px-5 py-5">
+                                <div className="text-[11px] font-black tracking-[0.35em] text-cyan-200/80 text-center">HOW TO PLAY</div>
+                                <div className="mt-1 font-display font-extrabold text-2xl text-center">Color Pour</div>
+                                {[['👆', 'Tap a glass, then tap another to pour the top colour into it.'],
+                                    ['🎨', 'You can pour onto the same colour or into an empty glass.'],
+                                    ['🍾', 'Fill every glass with one colour. Undo, hints and +1 glass are free — relax!']].map(([ic, t]) => (
+                                    <div key={t} className="mt-3 flex items-start gap-3">
+                                        <span className="shrink-0 w-8 h-8 rounded-xl grid place-items-center bg-white/10 border border-white/15">{ic}</span>
+                                        <span className="text-[13px] leading-snug text-slate-200 pt-1">{t}</span>
+                                    </div>
+                                ))}
+                                <button onClick={closeHow} className="mt-5 w-full min-h-[50px] rounded-2xl font-display text-lg font-black text-[#062033] bg-gradient-to-b from-cyan-200 to-sky-400 shadow-[0_4px_0_#0369a1] flex items-center justify-center gap-2"><Play size={18} className="fill-current" /> Play</button>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
+            {/* level complete */}
+            <AnimatePresence>
+                {won && (
+                    <motion.div className="fixed inset-0 z-[80] grid place-items-end sm:place-items-center px-4 pb-[max(env(safe-area-inset-bottom),18px)] bg-[#04101f]/55" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                        <motion.div initial={{ y: 80, scale: 0.9 }} animate={{ y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 18, delay: 0.35 }}
+                            className="w-full max-w-sm rounded-[26px] p-[2px] bg-gradient-to-b from-cyan-200 via-sky-400 to-pink-400 shadow-2xl">
+                            <div className="rounded-[24px] bg-gradient-to-b from-[#0f4c6e] to-[#081a33] px-5 pt-4 pb-5 text-center">
+                                <div className="text-[11px] font-black tracking-[0.35em] text-cyan-200/80">LEVEL {lv} COMPLETE</div>
+                                <div className="mt-1 font-display font-extrabold text-3xl bg-gradient-to-b from-white to-cyan-200 bg-clip-text text-transparent">All sorted! 🎉</div>
+                                <div className="mt-3 flex justify-center gap-1.5">
+                                    {plain(tubes).filter(t => t.length === CAP).map((t, i) => (
+                                        <motion.span key={i} className="w-3.5 h-9 rounded-b-full rounded-t-sm" style={{ background: COLORS[t[0]].base, boxShadow: 'inset 2px 0 0 rgba(255,255,255,.5)' }}
+                                            initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.5 + i * 0.06, type: 'spring', stiffness: 400, damping: 14 }} />
+                                    ))}
+                                </div>
+                                <div className="mt-3 text-[13px] font-bold text-cyan-100">{moves} pours{level.par ? ` · solver did it in ${level.par}` : ''}</div>
+                                <div className="mt-2 mx-auto max-w-[270px] rounded-xl px-3 py-1.5 bg-white/10 border border-white/15 text-[12px] font-bold text-amber-100">
+                                    🎯 {nextNew ? `Level ${lv + 1} adds a new colour!` : `Next up: level ${lv + 1}`}
+                                </div>
+                                <div className="mt-4 flex gap-2">
+                                    <button onClick={() => navigate('/')} className="flex-1 min-h-[52px] rounded-2xl font-black bg-white/10 border border-white/15">Home</button>
+                                    <button onClick={() => startLevel(lv + 1)} className="flex-[1.8] min-h-[52px] rounded-2xl font-display text-xl font-black text-[#062033] bg-gradient-to-b from-cyan-200 to-sky-400 shadow-[0_4px_0_#0369a1] flex items-center justify-center gap-1.5 active:translate-y-[2px]">
+                                        Next level <ChevronRight size={20} />
+                                    </button>
+                                </div>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+        </div>
+    );
+}

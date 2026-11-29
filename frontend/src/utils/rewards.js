@@ -49,6 +49,7 @@ const GAME_NAMES = {
     '/minesweep': 'Mine Sweep',
     '/sudoku': 'Sudoku',
     '/memoryflip': 'Memory Flip',
+    '/colorpour': 'Color Pour',
 };
 const gameName = (path) => GAME_NAMES[path] || 'Game';
 

@@ -33,6 +33,7 @@ import PixelRun from './pages/PixelRun';
 import MineSweep from './pages/MineSweep';
 import Sudoku from './pages/Sudoku';
 import MemoryFlip from './pages/MemoryFlip';
+import ColorPour from './pages/ColorPour';
 import TerritoryWar from './pages/TerritoryWar';
 import AgarGame from './pages/AgarGame';
 import BattleRoyale from './pages/BattleRoyale';
@@ -215,6 +216,7 @@ function App() {
             <Route path="/minesweep" element={<MineSweep />} />
             <Route path="/sudoku" element={<Sudoku />} />
             <Route path="/memoryflip" element={<MemoryFlip />} />
+            <Route path="/colorpour" element={<ColorPour />} />
             <Route path="/territorywar" element={<TerritoryWar />} />
             <Route path="/agargame" element={<AgarGame />} />
             <Route path="/battleroyale" element={<BattleRoyale />} />

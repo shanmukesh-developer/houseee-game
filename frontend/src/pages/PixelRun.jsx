@@ -104,20 +104,58 @@ const LEVELS = [
     { theme: 'grove', title: 'Starlit Keep', chunks: ['start', 'stairsGap', 'flyer2', 'vmover', 'thorn', 'checkpoint', 'mover', 'spikePit', 'buddySpring', 'vmover', 'checkpoint', 'walker2', 'thorn', 'flyer2', 'goal'] },
 ];
 
+// ── endless levels: after the 8 hand-made ones, levels are built from the same
+// tested chunks (each chunk is beatable on its own and they all join on flat ground).
+// Difficulty stays gentle: mostly easy chunks, at most a few hard ones, checkpoints often.
+const EASY_CHUNKS = ['flat', 'hill', 'gap2', 'walker', 'blocks', 'coinsTrail', 'walker2', 'spikes', 'flyer'];
+const MID_CHUNKS = ['gap3', 'stairsGap', 'pitPlanks', 'thorn', 'flyer2', 'mover'];
+const HARD_CHUNKS = ['spikePit', 'vmover'];
+const THEME_ORDER = ['meadow', 'canyon', 'frost', 'grove'];
+const TITLE_A = ['Breezy', 'Golden', 'Misty', 'Happy', 'Pebble', 'Lucky', 'Sunny', 'Moonlit', 'Cosy', 'Twinkle', 'Maple', 'Bubble'];
+const TITLE_B = ['Meadow', 'Ridge', 'Hollow', 'Trail', 'Hills', 'Path', 'Valley', 'Woods', 'Steps', 'Garden', 'Bridge', 'Glade'];
+const genCache = {};
+function levelDef(i) {
+    if (LEVELS[i]) return LEVELS[i];
+    if (genCache[i]) return genCache[i];
+    const r = seeded(i * 7919 + 13);
+    const pickFrom = (a) => a[Math.floor(r() * a.length)];
+    const n = 9 + Math.min(3, Math.floor((i - 8) / 6)); // 9..12 chunks
+    const hardMax = Math.min(2, Math.floor((i - 8) / 8)); // 0, then 1, then 2 hard chunks max
+    const body = [];
+    let hard = 0, last = '';
+    for (let k = 0; k < n; k++) {
+        let c;
+        do {
+            const roll = r();
+            c = roll < 0.55 ? pickFrom(EASY_CHUNKS) : (roll < 0.9 || hard >= hardMax) ? pickFrom(MID_CHUNKS) : pickFrom(HARD_CHUNKS);
+        } while (c === last);
+        if (HARD_CHUNKS.includes(c)) hard += 1;
+        body.push(c);
+        last = c;
+    }
+    // a caged Bitlet somewhere in the middle, checkpoints every ~4 chunks
+    body.splice(Math.floor(n / 2), 0, r() < 0.5 ? 'buddyHigh' : 'buddySpring');
+    for (let k = 4; k < body.length; k += 5) body.splice(k, 0, 'checkpoint');
+    const def = { theme: THEME_ORDER[Math.floor(i / 2) % THEME_ORDER.length], title: `${pickFrom(TITLE_A)} ${pickFrom(TITLE_B)}`, chunks: ['start', ...body, 'goal'] };
+    genCache[i] = def;
+    return def;
+}
+
 function loadProgress() {
     try {
         const p = JSON.parse(localStorage.getItem(PROG_KEY) || '{}');
-        return { stars: LEVELS.map((_, i) => (p.stars && p.stars[i]) || 0), best: LEVELS.map((_, i) => (p.best && p.best[i]) || 0) };
+        const n = Math.max(LEVELS.length, (p.stars || []).length, (p.best || []).length);
+        return { stars: Array.from({ length: n }, (_, i) => (p.stars && p.stars[i]) || 0), best: Array.from({ length: n }, (_, i) => (p.best && p.best[i]) || 0) };
     } catch { return { stars: LEVELS.map(() => 0), best: LEVELS.map(() => 0) }; }
 }
 function saveProgress(p) { try { localStorage.setItem(PROG_KEY, JSON.stringify(p)); } catch { /* storage blocked */ } }
-const isUnlocked = (prog, i) => i === 0 || prog.stars[i - 1] > 0;
+const isUnlocked = (prog, i) => i === 0 || (prog.stars[i - 1] || 0) > 0;
 
 // tile codes
 const EMPTY = 0, GROUND = 1, BRICK = 2, PLANK = 3, SPIKE = 4;
 
 function parseLevel(idx) {
-    const L = LEVELS[idx];
+    const L = levelDef(idx);
     const names = [...L.chunks, 'tail'];
     let cols = 0;
     for (const n of names) cols += Math.max(...CHUNKS[n].map((r) => r.length));
@@ -739,10 +777,10 @@ class PixelRunGame {
         const buddyOk = !!this.buddy;
         const stars = win ? 1 + (coinsOk ? 1 : 0) + (buddyOk ? 1 : 0) : 0;
         const score = this.coinCount * 10 + this.stompPts + (win ? this.hearts * 100 + (buddyOk ? 250 : 0) + Math.max(0, 300 - Math.floor(this.levelT) * 2) : 0);
-        const prevBest = this.prog.best[this.idx];
+        const prevBest = this.prog.best[this.idx] || 0;
         const newBest = win && score > prevBest;
         if (win) {
-            this.prog.stars[this.idx] = Math.max(this.prog.stars[this.idx], stars);
+            this.prog.stars[this.idx] = Math.max(this.prog.stars[this.idx] || 0, stars);
             this.prog.best[this.idx] = Math.max(prevBest, score);
             saveProgress(this.prog);
             if (score > loadNum(BEST_KEY)) saveNum(BEST_KEY, score);
@@ -754,7 +792,7 @@ class PixelRunGame {
         }
         this.ui({
             phase: 'over', win, score, stars, newBest, best: Math.max(prevBest, win ? score : 0), coins: this.coinCount, total: this.totalCoins,
-            buddyOk, coinsOk, hasNext: this.idx < LEVELS.length - 1, prog: { stars: [...this.prog.stars], best: [...this.prog.best] },
+            buddyOk, coinsOk, hasNext: true, prog: { stars: [...this.prog.stars], best: [...this.prog.best] },
         });
     }
 
@@ -852,7 +890,7 @@ class PixelRunGame {
             }
         }
         // enemies
-        const spdMul = 1 + this.idx * 0.05;
+        const spdMul = 1 + Math.min(7, this.idx) * 0.05; // gentle cap: endless levels never get faster than level 8
         for (const e of this.enemies) {
             if (!e.alive) { e.squash -= dt; continue; }
             if (!e.active) { if (Math.abs(e.x - (this.camX + this.viewW / 2)) < this.viewW * 0.5 + 40) e.active = true; else continue; }
@@ -1060,7 +1098,7 @@ class PixelRunGame {
             ctx.font = '800 7px Outfit, system-ui, sans-serif'; ctx.fillStyle = '#ffe680';
             ctx.fillText(`LEVEL ${this.idx + 1} · ${th.name.toUpperCase()}`, vw / 2 + slide, vh * 0.3 - 6);
             ctx.font = '900 12px Outfit, system-ui, sans-serif'; ctx.fillStyle = '#ffffff';
-            ctx.fillText(LEVELS[this.idx].title, vw / 2 - slide, vh * 0.3 + 8);
+            ctx.fillText(levelDef(this.idx).title, vw / 2 - slide, vh * 0.3 + 8);
             ctx.globalAlpha = 1;
         }
     }
@@ -1093,8 +1131,8 @@ function Stars({ n, size = 18, animate }) {
 
 function LevelGrid({ prog, onPick }) {
     return (
-        <div className="grid grid-cols-4 gap-2 mt-3">
-            {LEVELS.map((L, i) => {
+        <div className="grid grid-cols-4 gap-2 mt-3 max-h-[46vh] overflow-y-auto no-scrollbar pr-0.5">
+            {Array.from({ length: Math.ceil(Math.max(LEVELS.length, prog.stars.filter(x => x > 0).length + 4) / 4) * 4 }, (_, i) => levelDef(i)).map((L, i) => {
                 const open = isUnlocked(prog, i);
                 const th = THEMES[L.theme];
                 return (
@@ -1102,7 +1140,7 @@ function LevelGrid({ prog, onPick }) {
                         className="relative min-h-[64px] rounded-2xl border border-white/15 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform disabled:opacity-60"
                         style={{ background: open ? `linear-gradient(180deg, ${th.sky[1]}, ${th.dirt})` : 'rgba(255,255,255,0.06)' }}>
                         {open ? <span className="font-display font-black text-xl text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.45)]">{i + 1}</span> : <Lock size={18} className="text-white/60" />}
-                        <Stars n={prog.stars[i]} size={11} />
+                        <Stars n={prog.stars[i] || 0} size={11} />
                     </button>
                 );
             })}
@@ -1136,7 +1174,7 @@ function HowTo({ onGo, label }) {
 function Overlay({ ui, help, prog, onPick, onResume, onHome, onHelpDone, onMenu, onRetry, onNext }) {
     const show = help || ui.phase !== 'play';
     const key = help ? 'help' : ui.phase;
-    const totalStars = prog.stars.reduce((a, b) => a + b, 0);
+    const totalStars = prog.stars.reduce((a, b) => a + (b || 0), 0);
     return (
         <AnimatePresence>
             {show && (
@@ -1149,7 +1187,7 @@ function Overlay({ ui, help, prog, onPick, onResume, onHome, onHelpDone, onMenu,
                             <div className="text-white/70 text-sm mt-1">Run, hop, stomp — and rescue the Bitlets.</div>
                             <div className="mt-3 flex items-center justify-center gap-2 text-xs font-bold">
                                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-amber-200"><Crown size={13} className="fill-amber-300 text-amber-400" /> Best {ui.bestAll}</span>
-                                <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-amber-200"><Star size={12} className="fill-amber-300 text-amber-400" /> {totalStars}/{LEVELS.length * 3}</span>
+                                <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-amber-200"><Star size={12} className="fill-amber-300 text-amber-400" /> {totalStars}</span>
                             </div>
                             <LevelGrid prog={prog} onPick={onPick} />
                         </Card>
@@ -1332,7 +1370,7 @@ export default function PixelRun() {
     const openHelp = () => { g()?.pause(); setHelp(true); };
     const helpDone = () => { saveSeen(); setHelp(false); };
     const retry = () => { const gm = g(); if (gm) gm.startLevel(gm.idx); };
-    const next = () => { const gm = g(); if (gm) gm.startLevel(Math.min(LEVELS.length - 1, gm.idx + 1)); };
+    const next = () => { const gm = g(); if (gm) gm.startLevel(gm.idx + 1); };
     const menu = () => g()?.toMenu();
     const playing = ui.phase === 'play';
 

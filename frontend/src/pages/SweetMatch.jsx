@@ -49,24 +49,33 @@ function frostPattern(lv) {
     return f;
 }
 
+// Stress-free, endless levels: goals rise slowly and then plateau, moves stay generous,
+// and every loss on a level adds +3 moves next try (up to +9) so nobody gets stuck.
+const FAIL_KEY = 'sv_sweet_fails';
+const readFails = () => { try { return JSON.parse(localStorage.getItem(FAIL_KEY) || '{}'); } catch { return {}; } };
+const writeFails = (f) => { try { localStorage.setItem(FAIL_KEY, JSON.stringify(f)); } catch { /* ignore */ } };
 function levelSpec(lv) {
-    const colors = lv <= 3 ? 4 : lv <= 8 ? 5 : 6;
+    const colors = lv <= 4 ? 4 : lv <= 12 ? 5 : 6;
     const set = COLOR_SETS[colors];
     const kind = ['collect', 'frost', 'score'][(lv - 1) % 3];
-    const s1 = 3000 + lv * 250;
-    const spec = { lv, colors, set, kind, stars: [s1, Math.round(s1 * 2.3), Math.round(s1 * 3.8)] };
+    const step = Math.min(lv, 30); // difficulty stops growing after level 30
+    const s1 = 2500 + step * 150;
+    const spec = { lv, colors, set, kind, stars: [s1, Math.round(s1 * 2.2), Math.round(s1 * 3.4)] };
     if (kind === 'collect') {
         spec.t = set[(lv * 3) % set.length];
-        spec.count = Math.min(45, 18 + lv * 2);
-        spec.moves = Math.max(18, 26 - Math.floor(lv / 4));
+        spec.count = Math.min(32, 15 + Math.floor(step * 0.6));
+        spec.moves = Math.max(22, 26 - Math.floor(step / 8));
     } else if (kind === 'frost') {
         spec.frost = frostPattern(lv);
-        spec.moves = Math.max(18, 28 - Math.floor(lv / 3));
+        spec.moves = Math.max(22, 28 - Math.floor(step / 6));
     } else {
-        const target = 5000 + lv * 300;
-        spec.stars = [target, Math.round(target * 1.6), Math.round(target * 2.4)];
-        spec.moves = Math.max(16, 22 - Math.floor(lv / 5));
+        const target = 3500 + step * 170;
+        spec.stars = [target, Math.round(target * 1.5), Math.round(target * 2.1)];
+        spec.moves = Math.max(20, 24 - Math.floor(step / 8));
     }
+    const fails = readFails()[lv] || 0;
+    spec.bonus = Math.min(9, fails * 3);
+    spec.moves += spec.bonus;
     return spec;
 }
 const goalText = (s) => s.kind === 'collect' ? `Collect ${s.count} ${CANDY[s.t].name}` : s.kind === 'frost' ? 'Clear all the frosting' : `Score ${s.stars[0].toLocaleString('en-IN')} points`;
@@ -734,6 +743,7 @@ export default function SweetMatch() {
                 return np;
             });
             setResult({ win: true, stars: st });
+            { const f = readFails(); if (f[lv]) { delete f[lv]; writeFails(f); } }
             reportGame('win', { bonus: st * 20 });
             playSound('win');
             [0.25, 0.5, 0.75].forEach((fx, i) => setTimeout(() => burst(window.innerWidth * fx, window.innerHeight * 0.3, { count: 32, spread: 150, colors: SWEET_COLORS }), i * 160));
@@ -743,6 +753,7 @@ export default function SweetMatch() {
             const close = s.kind === 'collect' ? left <= Math.max(2, Math.ceil(s.count * 0.2))
                 : s.kind === 'frost' ? left <= 3 : left <= s.stars[0] * 0.15;
             setResult({ win: false, stars: 0, close });
+            { const f = readFails(); f[s.lv] = (f[s.lv] || 0) + 1; writeFails(f); }
             reportGame('lose');
             if (close) nearMiss(window.innerWidth / 2, window.innerHeight * 0.3);
             playSound('lose');
@@ -1008,7 +1019,7 @@ export default function SweetMatch() {
                                     <div>
                                         <div className="text-[10px] font-black uppercase tracking-widest text-pink-500">Goal</div>
                                         <div className="font-bold leading-snug">{goalText(spec)}</div>
-                                        <div className="text-xs text-pink-700/70 font-semibold">in {spec.moves} moves</div>
+                                        <div className="text-xs text-pink-700/70 font-semibold">in {spec.moves} moves{spec.bonus ? <span className="ml-1 text-emerald-600 font-black">(+{spec.bonus} bonus!)</span> : null}</div>
                                     </div>
                                 </div>
                                 <button onClick={() => startLevel(spec)} className="mt-5 w-full py-3.5 rounded-2xl font-display text-xl font-black text-white bg-gradient-to-b from-[#ff6fae] to-[#e0287a] shadow-[0_5px_0_#9c1050] active:translate-y-1 active:shadow-[0_1px_0_#9c1050] flex items-center justify-center gap-2">

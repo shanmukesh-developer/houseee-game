@@ -644,6 +644,32 @@ function Scene({ game, id }) {
                 </g>
             );
         }
+        case 'colorpour': {
+            const glass = (x, cols, k, tilt = 0, cork = false) => (
+                <g key={k} transform={`translate(${x} 34) rotate(${tilt} 12 40)`}>
+                    <ellipse cx="12" cy="86" rx="15" ry="4" fill="#000" opacity="0.3" />
+                    <clipPath id={`${id}-cp${k}`}><path d="M2 6 V70 a10 10 0 0 0 20 0 V6 Z" /></clipPath>
+                    <g clipPath={`url(#${id}-cp${k})`}>
+                        {cols.map((c, i) => <rect key={i} x="0" y={66 - i * 16} width="24" height="17" fill={c} />)}
+                        {cols.length > 0 && <ellipse cx="12" cy={66 - (cols.length - 1) * 16} rx="11" ry="2.5" fill="#fff" opacity="0.35" />}
+                    </g>
+                    <path d="M2 6 V70 a10 10 0 0 0 20 0 V6" fill="none" stroke="#e0f7ff" strokeWidth="2" opacity="0.85" />
+                    <rect x="5" y="12" width="3" height="48" rx="1.5" fill="#fff" opacity="0.45" />
+                    <rect x="0" y="2" width="24" height="5" rx="2.5" fill="#cdefff" />
+                    {cork && <rect x="5" y="-6" width="14" height="9" rx="2" fill="#b07338" />}
+                </g>
+            );
+            return (
+                <g>
+                    {glass(22, ['#ff3b5c', '#38b6ff', '#ffd60a', '#a855f7'], 'a')}
+                    {glass(62, ['#4ade3b', '#4ade3b', '#4ade3b', '#4ade3b'], 'b', 0, true)}
+                    {glass(102, ['#38b6ff', '#ff3b5c'], 'c')}
+                    <path d="M142 30 q6 -10 14 -4 q-4 16 -4 40" stroke="#ff3b5c" strokeWidth="5" fill="none" strokeLinecap="round" opacity="0.9" />
+                    {glass(138, ['#ffd60a', '#a855f7', '#ff3b5c'], 'd', -28)}
+                    <path d="M92 18 l3 -7 l3 7 l7 3 l-7 3 l-3 7 l-3 -7 l-7 -3 z" fill="#fde047" filter={`url(#${id}-glow)`} />
+                </g>
+            );
+        }
         case 'memoryflip': {
             const face = (x, y, rot, icon, k) => (
                 <g key={k} transform={`translate(${x} ${y}) rotate(${rot})`}>

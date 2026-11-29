@@ -22,6 +22,10 @@ const LEVELS = [
     { cols: 4, rows: 6, theme: 'mix' }, { cols: 4, rows: 6, theme: 'space' }, { cols: 5, rows: 6, theme: 'mix' },
     { cols: 5, rows: 6, theme: 'mix' }, { cols: 5, rows: 6, theme: 'mix' }, { cols: 5, rows: 6, theme: 'mix' },
 ];
+// endless: after the 12 hand-tuned levels, keep cycling comfy sizes (never bigger than 5×6)
+const LATE_SIZES = [[4, 5], [4, 6], [5, 6], [4, 6], [5, 6]];
+const LATE_THEMES = ['fruit', 'animal', 'space', 'mix'];
+const levelAt = (lv) => LEVELS[lv - 1] || (() => { const k = lv - LEVELS.length - 1; const [cols, rows] = LATE_SIZES[k % LATE_SIZES.length]; return { cols, rows, theme: LATE_THEMES[k % LATE_THEMES.length] }; })();
 const THEME_BG = {
     fruit: 'linear-gradient(180deg,#fff7e6,#ffe1b8)',
     animal: 'linear-gradient(180deg,#f0fff4,#c9f2d9)',
@@ -58,7 +62,7 @@ function shuffle(a) {
     return a;
 }
 function deal(lv) {
-    const spec = LEVELS[lv - 1];
+    const spec = levelAt(lv);
     const pairs = (spec.cols * spec.rows) / 2;
     let pool = shuffle(byTheme(spec.theme));
     if (pool.length < pairs) pool = [...pool, ...shuffle(KEYS.filter((k) => !pool.includes(k)))];
@@ -242,7 +246,7 @@ export default function MemoryFlip() {
     const later = useCallback((fn, ms) => { timers.current.push(setTimeout(fn, ms)); }, []);
     const getMs = useCallback(() => clockMs(clock.current), []);
 
-    const spec = LEVELS[lv - 1];
+    const spec = levelAt(lv);
     const pairs = (spec.cols * spec.rows) / 2;
     const gap = spec.cols >= 5 ? 7 : 9;
     const availW = Math.min(440, vp.w - 24);
@@ -291,7 +295,7 @@ export default function MemoryFlip() {
     const centerOf = useCallback((id) => {
         const s = st.current;
         const idx = s.cards.findIndex((c) => c.id === id);
-        const L = LEVELS[s.lv - 1];
+        const L = levelAt(s.lv);
         const col = idx % L.cols, row = Math.floor(idx / L.cols);
         return [col * (cw + gap) + cw / 2, row * (ch + gap) + ch / 2];
     }, [cw, ch, gap]);
@@ -300,7 +304,7 @@ export default function MemoryFlip() {
         const s = st.current;
         clockStop(clock.current);
         const ms = clockMs(clock.current);
-        const L = LEVELS[s.lv - 1];
+        const L = levelAt(s.lv);
         const pr = (L.cols * L.rows) / 2;
         const timeBonus = Math.max(0, Math.round((pr * 6 - ms / 1000) * 8));
         const total = s.score + timeBonus;
@@ -309,7 +313,7 @@ export default function MemoryFlip() {
         const prevBest = p.best[s.lv]?.score || 0;
         const newBest = total > prevBest;
         const np = {
-            unlocked: Math.min(LEVELS.length, Math.max(p.unlocked, s.lv + 1)),
+            unlocked: Math.max(p.unlocked, s.lv + 1),
             stars: { ...p.stars, [s.lv]: Math.max(p.stars[s.lv] || 0, stars) },
             best: newBest ? { ...p.best, [s.lv]: { score: total, moves: s.moves, ms: Math.round(ms) } } : p.best,
         };
@@ -426,7 +430,7 @@ export default function MemoryFlip() {
                 <button onClick={() => (inGame ? toMap() : navigate('/'))} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Back"><ArrowLeft size={20} /></button>
                 <div className="flex-1 text-center min-w-0">
                     <div className="font-display font-extrabold text-lg leading-tight tracking-wide">Memory Flip</div>
-                    <div className="text-[11px] font-bold tracking-[0.22em] text-emerald-200/75">{inGame ? `LEVEL ${lv} · ${spec.cols}×${spec.rows}` : `${totalStars} / ${LEVELS.length * 3} STARS`}</div>
+                    <div className="text-[11px] font-bold tracking-[0.22em] text-emerald-200/75">{inGame ? `LEVEL ${lv} · ${spec.cols}×${spec.rows}` : `${totalStars} STARS`}</div>
                 </div>
                 <button onClick={openHelp} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={20} /></button>
                 <button onClick={() => (phase === 'paused' ? resume() : pause())} disabled={phase !== 'playing' && phase !== 'paused'}
@@ -447,8 +451,8 @@ export default function MemoryFlip() {
                                 </motion.div>
                             ))}
                         </div>
-                        <div className="mt-4 grid grid-cols-3 gap-2.5">
-                            {LEVELS.map((L, k) => {
+                        <div className="mt-4 grid grid-cols-3 gap-2.5 max-h-[42vh] overflow-y-auto no-scrollbar">
+                            {Array.from({ length: Math.ceil(Math.max(LEVELS.length, prog.unlocked + 5) / 3) * 3 }, (_, k) => levelAt(k + 1)).map((L, k) => {
                                 const n = k + 1;
                                 const locked = n > prog.unlocked;
                                 const stars = prog.stars[n] || 0;
@@ -590,7 +594,7 @@ export default function MemoryFlip() {
                         <div className="mt-5 flex gap-2">
                             <button onClick={() => navigate('/')} className="w-[52px] min-h-[48px] rounded-2xl bg-white/10 border border-white/15 grid place-items-center" aria-label="Home"><House size={18} /></button>
                             <button onClick={() => startLevel(end.lv)} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><RotateCcw size={16} /> Again</button>
-                            {end.lv < LEVELS.length
+                            {end.lv > 0
                                 ? <button onClick={() => startLevel(end.lv + 1)} className={`flex-[1.4] min-h-[48px] ${CTA}`}>Next <ChevronRight size={18} /></button>
                                 : <button onClick={toMap} className={`flex-[1.4] min-h-[48px] ${CTA}`}><MapIcon size={17} /> Levels</button>}
                         </div>
