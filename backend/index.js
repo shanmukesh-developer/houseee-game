@@ -2178,7 +2178,7 @@ const PORT = process.env.PORT || 5000;
 
 // Keep-alive: Render's free plan sleeps a server after ~15 min without incoming requests, and
 // waking it takes up to a minute (friends stare at "Waking the game server…"). Ping our own
-// public URL every 10 minutes so it never sleeps. Render sets RENDER_EXTERNAL_URL; a custom
+// public URL every 14 minutes (just under the 15-min limit) so it never sleeps. Render sets RENDER_EXTERNAL_URL; a custom
 // KEEPALIVE_URL overrides it; set KEEPALIVE=off to disable.
 function startKeepAlive() {
   const base = process.env.KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL;
@@ -2200,8 +2200,8 @@ function startKeepAlive() {
       console.warn('[keepalive] ping failed:', err.message);
     }
   };
-  setInterval(ping, 10 * 60 * 1000);
-  console.log(`[keepalive] pinging ${url} every 10 min`);
+  setInterval(ping, 14 * 60 * 1000);
+  console.log(`[keepalive] pinging ${url} every 14 min`);
 }
 
 const shutdown = async () => {
