@@ -5,6 +5,7 @@ import { processLudoMove, canMoveAnyToken, LUDO_CONFIG, SAFE_SPOTS } from '../ut
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, HelpCircle } from 'lucide-react';
 import VoiceChat from '../components/VoiceChat';
+import InviteButton from '../components/InviteButton';
 import EmojiOverlay from '../components/EmojiOverlay';
 import { adaptiveSkill } from '../utils/difficulty';
 import { playSound, shake, vibrate } from '../utils/audio';
@@ -775,6 +776,7 @@ export default function Ludo() {
                     <div className="mt-1 text-xs text-violet-200/90 font-mono tracking-[0.2em]">{pass ? 'Pass & Play · offline' : cpu ? 'vs Computer · offline' : roomCode}</div>
                 </div>
                 <button onClick={() => setShowHelp(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={20} /></button>
+                {!cpu && players.length < 4 && !(gs.history || []).length && <InviteButton code={roomCode} gameTitle="Ludo" host={user?.name} compact />}
                 {!cpu && <VoiceChat />}
             </header>
 

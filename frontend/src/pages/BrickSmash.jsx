@@ -444,7 +444,9 @@ function createBrickEngine(canvas, emit) {
             for (const b of g.balls) {
                 if (b.stuck) continue;
                 moveBall(b, dt);
-                b.trail.push(b.x, b.y);
+                // sample the trail at a fixed ~60 Hz cadence so its length is the same at any refresh rate
+                b.trT = (b.trT || 0) + dt;
+                if (b.trT >= 15.5) { b.trT = Math.max(0, b.trT - 1000 / 60); b.trail.push(b.x, b.y); }
                 if (b.trail.length > (g.timers.comet > 0 ? 24 : 16)) b.trail.splice(0, b.trail.length - (g.timers.comet > 0 ? 24 : 16));
                 if (g.timers.comet > 0 && Math.random() < dt / 30) g.fx.push({ x: b.x, y: b.y, vx: (Math.random() - 0.5) * 30, vy: 20 + Math.random() * 30, life: 0, max: 300, color: Math.random() < 0.5 ? '#ffb347' : '#ff6a3d', size: 1.5 + Math.random() * 1.5 });
             }

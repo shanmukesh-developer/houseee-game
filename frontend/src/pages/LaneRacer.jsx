@@ -452,9 +452,13 @@ class LaneRacerGame {
             this.next -= this.v * dt;
             if (this.next <= 0) { this.spawnRow(); this.next = Math.max(100, 185 - this.dscore * 0.07); }
         }
-        if ((turbo || ghost) && Math.random() < 0.7) {
-            for (const sx of [-5, 5]) {
-                this.part(this.x + sx, PY + CAR_H / 2 + 1, rand(-6, 6), rand(30, 70), rand(0.15, 0.3), rand(1.2, 2.4), ghost ? '#c9a6ff' : Math.random() < 0.5 ? '#ffd166' : '#5ef2ff');
+        if (turbo || ghost) {
+            // exhaust: 70% chance per 1/60 s, scaled by frame time so the density is refresh-rate independent
+            for (let n = 0.7 * rawDt * 60; n > 0; n -= 1) {
+                if (Math.random() >= Math.min(1, n)) continue;
+                for (const sx of [-5, 5]) {
+                    this.part(this.x + sx, PY + CAR_H / 2 + 1, rand(-6, 6), rand(30, 70), rand(0.15, 0.3), rand(1.2, 2.4), ghost ? '#c9a6ff' : Math.random() < 0.5 ? '#ffd166' : '#5ef2ff');
+                }
             }
         }
 

@@ -591,7 +591,7 @@ class SpaceRaidGame {
             // auto-fire
             this.fireT -= dt;
             if (this.fireT <= 0) { this.shoot(); this.fireT = 0.15; }
-            if (Math.random() < 0.5) {
+            if (Math.random() < 0.5 * rawDt * 60) {
                 const life = 0.25;
                 this.parts.push({ x: s.x - 12, y: s.y + rand(-1.5, 1.5), vx: rand(-60, -30), vy: rand(-5, 5), life, max: life, r: rand(0.8, 1.5), c: Math.random() < 0.5 ? '#5ef2ff' : '#ffffff' });
             }

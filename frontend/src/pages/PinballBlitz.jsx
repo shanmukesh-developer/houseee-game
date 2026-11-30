@@ -640,9 +640,14 @@ function createPinballEngine(canvas, emit) {
                     if (b.still > 2.5) { b.vy = -380; b.vx = (Math.random() - 0.5) * 300; b.still = 0; }
                 }
             }
-            for (const b of g.balls) {
-                b.trail.push(b.x, b.y);
-                if (b.trail.length > 16) b.trail.splice(0, 2);
+            // trail samples at a fixed ~60 Hz cadence so its length is the same at any refresh rate
+            g.trAcc = (g.trAcc || 0) + dt;
+            if (g.trAcc >= 0.0155) {
+                g.trAcc = Math.max(0, g.trAcc - 1 / 60);
+                for (const b of g.balls) {
+                    b.trail.push(b.x, b.y);
+                    if (b.trail.length > 16) b.trail.splice(0, 2);
+                }
             }
             push();
         } else if (ph === 'drain') {

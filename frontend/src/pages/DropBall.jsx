@@ -441,8 +441,9 @@ class DropBallGame {
             bar.above = above;
         }
 
-        // trail
-        this.trailI = (this.trailI + 1) % TRAIL;
+        // trail: advance one slot per ~1/60 s so its length is the same at any refresh rate
+        this.trailAcc = (this.trailAcc || 0) + rawDt;
+        if (this.trailAcc >= 0.0155) { this.trailAcc = Math.max(0, this.trailAcc - 1 / 60); this.trailI = (this.trailI + 1) % TRAIL; }
         this.trail[this.trailI].x = b.x; this.trail[this.trailI].y = b.y;
 
         if (b.y - R < CEIL && this.invuln <= 0) { this.loseLife(); return; }

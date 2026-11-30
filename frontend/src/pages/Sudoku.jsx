@@ -309,7 +309,7 @@ function makeSparks(cv) {
             const p = parts[k];
             p.life -= dt;
             if (p.life <= 0) { parts.splice(k, 1); continue; }
-            p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 360 * dt; p.vx *= 0.97;
+            p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 360 * dt; p.vx *= Math.pow(0.97, dt * 60);
             ctx.globalAlpha = Math.min(1, (p.life / p.max) * 1.6);
             ctx.fillStyle = p.color;
             ctx.fillRect(p.x - p.s / 2, p.y - p.s / 2, p.s, p.s);

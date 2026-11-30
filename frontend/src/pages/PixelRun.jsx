@@ -828,7 +828,7 @@ class PixelRunGame {
         if (this.state === 'dying' || this.state === 'goal') {
             this.endT -= dt;
             if (this.state === 'goal') {
-                if (Math.random() < 0.4) this.part(this.flag.x + rand(-40, 40), this.flag.y - 120, rand(-10, 10), rand(20, 50), 1.2, ['#ffd23d', '#ffffff', this.lv.theme.flag][Math.floor(Math.random() * 3)], 2, 20);
+                if (Math.random() < 0.4 * dt * 60) this.part(this.flag.x + rand(-40, 40), this.flag.y - 120, rand(-10, 10), rand(20, 50), 1.2, ['#ffd23d', '#ffffff', this.lv.theme.flag][Math.floor(Math.random() * 3)], 2, 20);
             }
             if (this.endT <= 0) this.finish(this.state === 'goal');
             this.updateCamera(dt);

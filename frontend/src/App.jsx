@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { ACTIVE_ROOM_KEY } from './utils/activeRoom';
 import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import Intro from './components/Intro';
 import RewardBurst from './components/RewardBurst';
@@ -90,16 +91,39 @@ function App() {
     } catch { /* storage unavailable */ }
   }, [user]);
 
+  const roomRef = useRef(null);
   // Tell the server who we are when identity changes or the socket (re)connects.
   const identity = user ? JSON.stringify([user.id, user.name, user.avatar || '', user.clan || '', user.college || '']) : '';
   useEffect(() => {
     if (!identity) return;
     const [id, name, avatar, clan, college] = JSON.parse(identity);
     const hello = () => socket.emit('connectUser', { id, name, avatar, clan, college });
+    // After a network blip the socket comes back with a new id and is no longer in the room's
+    // broadcast channel — without this the game silently freezes. Re-join the current room.
+    const rejoin = () => {
+      const code = roomRef.current;
+      if (code) socket.emit('joinRoom', { userId: id, roomCode: code, userFallback: { id, name, avatar, clan, college } });
+    };
     if (socket.connected) hello();
-    socket.on('connect', hello);
-    return () => socket.off('connect', hello);
+    const onConnect = () => { hello(); rejoin(); };
+    socket.on('connect', onConnect);
+    return () => socket.off('connect', onConnect);
   }, [identity]);
+
+  // Remember the room you're in, so after the phone kills the app Home can offer "Rejoin".
+  const hadRoom = useRef(false);
+  useEffect(() => {
+    roomRef.current = roomCode;
+    try {
+      if (roomCode && gameType) {
+        hadRoom.current = true;
+        localStorage.setItem(ACTIVE_ROOM_KEY, JSON.stringify({ code: roomCode, type: gameType, at: Date.now() }));
+      } else if (hadRoom.current) {
+        // left on purpose (a leave button) — nothing to rejoin
+        localStorage.removeItem(ACTIVE_ROOM_KEY);
+      }
+    } catch { /* storage unavailable */ }
+  }, [roomCode, gameType]);
 
   useEffect(() => {
     socket.on('connect', () => {

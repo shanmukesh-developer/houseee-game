@@ -210,7 +210,9 @@ function step(g, dt) {
     // jet bubbles
     g.jets.forEach(j => {
         if (!j.on) return;
-        for (let k = 0; k < 2; k++) g.bubbles.push({ x: j.x + (Math.random() - 0.5) * 16, y: floorY - 6, vx: (Math.random() - 0.5) * 50, vy: -260 - Math.random() * 220, s: 1.5 + Math.random() * 3.5, life: 1 });
+        // 2 bubbles per 60 Hz frame = 120/s, independent of refresh rate
+        j.bub = (j.bub || 0) + dt * 120;
+        for (; j.bub >= 1; j.bub -= 1) g.bubbles.push({ x: j.x + (Math.random() - 0.5) * 16, y: floorY - 6, vx: (Math.random() - 0.5) * 50, vy: -260 - Math.random() * 220, s: 1.5 + Math.random() * 3.5, life: 1 });
     });
     if (g.bubbles.length > 160) g.bubbles.splice(0, g.bubbles.length - 160);
     g.bubbles = g.bubbles.filter(b => { b.x += b.vx * dt; b.y += b.vy * dt; b.vy *= 1 - 0.8 * dt; b.life -= dt * 0.7; return b.life > 0 && b.y > 0; });

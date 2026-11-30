@@ -217,11 +217,16 @@ function update(g, dt, ev) {
     for (let i = g.parts.length - 1; i >= 0; i--) {
         const q = g.parts[i];
         q.x += q.vx * dt; q.y += q.vy * dt;
-        q.vx *= 0.94; q.vy *= 0.94;
+        const damp = Math.pow(0.94, dt * 60);
+        q.vx *= damp; q.vy *= damp;
         q.life -= dt;
         if (q.life <= 0) g.parts.splice(i, 1);
     }
     if (g.msgT > 0) g.msgT -= dt;
+    // trail ticks at a fixed ~60 Hz cadence so its length is the same at any refresh rate
+    g.trAcc = (g.trAcc || 0) + dt;
+    const trTick = g.trAcc >= 0.0155;
+    if (trTick) g.trAcc = Math.max(0, g.trAcc - 1 / 60);
 
     if (g.state === 'serve') {
         const srv = g.server === 'you' ? p : c;
@@ -243,7 +248,7 @@ function update(g, dt, ev) {
     }
     if (g.state === 'point') {
         g.t -= dt;
-        if (g.trail.length) g.trail.shift();
+        if (trTick && g.trail.length) g.trail.shift();
         if (g.t <= 0) {
             if (g.winner) { g.state = 'done'; ev.push('over'); } else toServe(g, 1.0);
         }
@@ -253,6 +258,7 @@ function update(g, dt, ev) {
     const steps = Math.max(1, Math.ceil((b.speed * dt) / 2));
     const h = dt / steps;
     for (let i = 0; i < steps && g.state === 'play'; i++) stepBall(g, h, ev);
+    if (!trTick) return;
     g.trail.push({ x: b.x, y: b.y, s: Math.abs(b.spin) > 60 });
     if (g.trail.length > (g.rally >= HEAT_AT ? 14 : 8)) g.trail.shift();
     if (g.trail.length > 14) g.trail.shift();

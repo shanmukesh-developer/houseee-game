@@ -836,7 +836,7 @@ function createMazeEngine(canvas, emit) {
         const target = ANG[gh.dir];
         let d = target - gh.ang;
         d = Math.atan2(Math.sin(d), Math.cos(d));
-        gh.ang += d * 0.25;
+        gh.ang += d * (1 - Math.pow(0.75, (g.frameDt || 1 / 60) * 60));
         drawWrapped(gh.x, (px) => {
             if (gh.state === 'eaten' || gh.state === 'enter') {
                 ctx.globalAlpha = 0.5; blit(g.spr.soft, px, py, r * 2.6, r * 2.6); ctx.globalAlpha = 1;
@@ -1024,6 +1024,7 @@ function createMazeEngine(canvas, emit) {
         raf = requestAnimationFrame(frame);
         const dt = last ? Math.min(0.05, (t - last) / 1000) : 1 / 60;
         last = t;
+        g.frameDt = dt;
         if (g.phase === 'pause' && !g.dirty) return;
         g.dirty = false;
         if (g.phase === 'start' || g.phase === 'over') {

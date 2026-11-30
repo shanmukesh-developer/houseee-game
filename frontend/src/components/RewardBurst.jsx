@@ -45,7 +45,7 @@ function Confetti({ run }) {
             ctx.clearRect(0, 0, W, H);
             let alive = 0;
             ps.forEach(p => {
-                p.vy += 0.32 * k; p.vx *= 0.99; p.x += p.vx * k; p.y += p.vy * k; p.r += p.vr * k;
+                p.vy += 0.32 * k; p.vx *= Math.pow(0.99, k); p.x += p.vx * k; p.y += p.vy * k; p.r += p.vr * k;
                 if (p.y < H + 20) alive++;
                 ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
                 ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);

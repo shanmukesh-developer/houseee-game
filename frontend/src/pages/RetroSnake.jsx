@@ -369,7 +369,8 @@ function createSnakeEngine(canvas, emit) {
         }
         if (ph !== 'pause') {
             const s = dt / 1000;
-            for (const p of g.fx) { p.life += dt; p.x += p.vx * s; p.y += p.vy * s; p.vx *= 0.9; p.vy *= 0.9; }
+            const damp = Math.pow(0.9, s * 60); // 0.9 per 1/60 s, refresh-rate independent
+            for (const p of g.fx) { p.life += dt; p.x += p.vx * s; p.y += p.vy * s; p.vx *= damp; p.vy *= damp; }
             g.fx = g.fx.filter(p => p.life < p.max);
             for (const p of g.popups) p.t += dt;
             g.popups = g.popups.filter(p => p.t < 800);

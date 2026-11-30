@@ -246,7 +246,7 @@ function update(g, dt, ev) {
     for (let i = g.parts.length - 1; i >= 0; i--) {
         const q = g.parts[i];
         q.x += q.vx * dt; q.y += q.vy * dt;
-        q.vx *= 0.96; q.vy = q.vy * 0.96 + 14 * dt;
+        const d = Math.pow(0.96, dt * 60); q.vx *= d; q.vy = q.vy * d + 14 * dt;
         q.life -= dt;
         if (q.life <= 0) g.parts.splice(i, 1);
     }

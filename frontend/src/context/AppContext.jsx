@@ -27,4 +27,6 @@ export const socket = io(backendUrl, {
     reconnectionDelayMax: 5000,
     timeout: 60000 // free server can take ~50s to wake up
 });
+// dev builds only: lets tests simulate a dropped connection (never present in release builds)
+if (import.meta.env.DEV) window.__svSocket = socket;
 export const AppContext = React.createContext();

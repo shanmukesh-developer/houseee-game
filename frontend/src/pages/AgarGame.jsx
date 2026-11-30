@@ -543,7 +543,7 @@ export default function AgarGame() {
             const parts = particlesRef.current;
             for (let i = parts.length - 1; i >= 0; i--) {
                 const p = parts[i];
-                p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; p.life -= dt * 1.8;
+                p.x += p.vx * dt; p.y += p.vy * dt; const dmp = Math.pow(0.92, dt * 60); p.vx *= dmp; p.vy *= dmp; p.life -= dt * 1.8;
                 if (p.life <= 0) { parts.splice(i, 1); continue; }
                 ctx.globalAlpha = Math.max(0, p.life) * 0.9;
                 ctx.fillStyle = p.color;
@@ -555,7 +555,7 @@ export default function AgarGame() {
             const chain = chainRef.current;
             const chainLive = s.status === 'playing' && chain.n > 0 && time - chain.last < CHAIN_WINDOW;
             if (!chainLive && chain.n > 0 && time - chain.last >= CHAIN_WINDOW) { chain.n = 0; }
-            if (chainLive && chain.n >= 10 && mine && Math.random() < 0.6) {
+            if (chainLive && chain.n >= 10 && mine && Math.random() < 0.6 * dt * 60) {
                 parts.push({ x: mine.x + (Math.random() - 0.5) * mine.r, y: mine.y + (Math.random() - 0.5) * mine.r, vx: 0, vy: 0, life: 0.8, color: ['#fde68a', '#f9a8d4', '#a5f3fc'][Math.floor(Math.random() * 3)], size: 0.35 });
             }
 

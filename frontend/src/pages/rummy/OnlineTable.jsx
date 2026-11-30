@@ -11,11 +11,12 @@ import {
 import { useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, clamp } from './stage';
 import { IndianRules } from './IndianTable';
 import { useVoiceRelay } from './voice';
+import { forgetActiveRoom } from '../../utils/activeRoom';
 
 // the table you're seated at survives the app being closed: Home offers 'Rejoin'
 export const ACTIVE_TABLE_KEY = 'sv_rummy_table';
-const rememberTable = (code) => { try { localStorage.setItem(ACTIVE_TABLE_KEY, JSON.stringify({ code, at: Date.now() })); } catch { /* ignore */ } };
-const forgetTable = () => { try { localStorage.removeItem(ACTIVE_TABLE_KEY); } catch { /* ignore */ } };
+const rememberTable = () => { /* the active room is remembered app-wide (utils/activeRoom) */ };
+const forgetTable = () => { forgetActiveRoom(); try { localStorage.removeItem(ACTIVE_TABLE_KEY); } catch { /* ignore */ } };
 
 // invite a friend anywhere: native share sheet when available, otherwise WhatsApp
 function shareInvite(code, host) {

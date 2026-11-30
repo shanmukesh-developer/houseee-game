@@ -380,6 +380,7 @@ export default function BubbleShooter() {
         const frame = (now) => {
             const dt = Math.min(0.05, (now - last) / 1000);
             last = now;
+            const fs = dt * 60; // per-frame tuning was authored at 60 Hz
             const g = G.current;
             if (!g || !wrapRef.current) { raf = requestAnimationFrame(frame); return; }
             const L = layout();
@@ -445,8 +446,12 @@ export default function BubbleShooter() {
             // flying shot with a short comet trail
             if (g.shot) {
                 const s = g.shot;
-                for (let step = 0; step < 3; step++) {
-                    s.x += s.vx; s.y += s.vy;
+                // 3 velocity-steps per 60 Hz frame, time-scaled; each sub-step moves at most one
+                // velocity length so a long frame can't tunnel through bubbles
+                let move = 3 * dt * 60;
+                while (move > 1e-6) {
+                    const f = Math.min(1, move); move -= f;
+                    s.x += s.vx * f; s.y += s.vy * f;
                     if (s.x < L.R) { s.x = L.R; s.vx = -s.vx; s.bounced = true; playSound('tick', { haptic: false }); }
                     if (s.x > L.W - L.R) { s.x = L.W - L.R; s.vx = -s.vx; s.bounced = true; playSound('tick', { haptic: false }); }
                     let hit = s.y <= L.R;
@@ -483,7 +488,7 @@ export default function BubbleShooter() {
 
             // falling orphans: drop, then cash in at the bottom
             g.falling = g.falling.filter(f => {
-                f.vy += 0.45; f.x += f.vx; f.y += f.vy;
+                f.vy += 0.45 * fs; f.x += f.vx * fs; f.y += f.vy * fs;
                 if (f.x < L.R || f.x > L.W - L.R) f.vx = -f.vx;
                 drawBubble(f.x, f.y, L.R, f.color, 0.95);
                 if (f.y > L.shooterY - L.R) {
@@ -496,7 +501,7 @@ export default function BubbleShooter() {
 
             // shards
             g.particles = g.particles.filter(p => {
-                p.vy += 0.14; p.x += p.vx; p.y += p.vy; p.life -= 0.028;
+                p.vy += 0.14 * fs; p.x += p.vx * fs; p.y += p.vy * fs; p.life -= 0.028 * fs;
                 ctx.globalAlpha = Math.max(0, p.life);
                 ctx.fillStyle = p.color;
                 ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.life * 6);

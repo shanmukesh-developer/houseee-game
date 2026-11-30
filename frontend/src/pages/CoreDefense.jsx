@@ -777,7 +777,7 @@ export default function CoreDefense() {
             for (let i = fx.length - 1; i >= 0; i--) {
                 const f = fx[i];
                 if (f.kind === 'p') {
-                    f.x += f.vx * dt; f.y += f.vy * dt; f.vx *= 0.9; f.vy *= 0.9; f.life -= dt * 2.2;
+                    f.x += f.vx * dt; f.y += f.vy * dt; const fd = Math.pow(0.9, dt * 60); f.vx *= fd; f.vy *= fd; f.life -= dt * 2.2;
                     if (f.life <= 0) { fx.splice(i, 1); continue; }
                     ctx.globalAlpha = f.life; ctx.fillStyle = f.color;
                     ctx.beginPath(); ctx.arc(X(f.x), X(f.y), Math.max(1, X(f.size) * f.life), 0, Math.PI * 2); ctx.fill();
