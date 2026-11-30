@@ -110,7 +110,7 @@ function shapeLineScore(shape, board) {
 }
 
 export default function BlockBlast() {
-    const { user, setRoomCode, setGameType } = useContext(AppContext);
+    const { setRoomCode, setGameType } = useContext(AppContext);
     const navigate = useNavigate();
 
     // ── Core game state ──────────────────────────────────────
@@ -493,7 +493,6 @@ export default function BlockBlast() {
         setOver(null);
     };
     const leaveRoom = () => { setRoomCode(null); setGameType(null); navigate('/'); };
-    if (!user) return null;
 
     const cs = cellSzRef.current;
     const trayCellSize = Math.max(18, Math.floor(cs * 0.62));
