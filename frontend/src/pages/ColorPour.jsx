@@ -115,32 +115,30 @@ const withIds = (tubes) => tubes.map(t => t.map(c => ({ c, id: uidN++ })));
 const plain = (tubes) => tubes.map(t => t.map(u => u.c));
 
 // ── visuals ──
+// Bokeh lights are painted ONCE as one static background (they used to be 14 separately
+// animated layers, which cost a lot of GPU fill-rate at 120 Hz on phones).
+const BOKEH_BG = Array.from({ length: 14 }, (_, i) => {
+    const x = (i * 37) % 100, y = (i * 53) % 100, sz = 40 + (i * 29) % 90, c = COLORS[i % COLORS.length].base;
+    return `radial-gradient(${sz / 2}px ${sz / 2}px at calc(${x}% + ${sz / 2}px) calc(${y}% + ${sz / 2}px), ${c}33 0%, transparent 70%)`;
+}).join(', ');
 const Backdrop = memo(function Backdrop() {
-    const dots = useMemo(() => Array.from({ length: 14 }, (_, i) => ({
-        x: (i * 37) % 100, y: (i * 53) % 100, s: 40 + (i * 29) % 90, c: COLORS[i % COLORS.length].base, d: 14 + (i % 5) * 4,
-    })), []);
     return (
         <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#1d6f8f_0%,#0d2f4f_45%,#071427_100%)]" />
             <div className="absolute inset-x-0 bottom-0 h-1/2 bg-[radial-gradient(ellipse_at_bottom,rgba(56,182,255,0.18),transparent_70%)]" />
-            {dots.map((d, i) => (
-                <span key={i} className="cp-bokeh absolute rounded-full" style={{
-                    left: `${d.x}%`, top: `${d.y}%`, width: d.s, height: d.s, animationDuration: `${d.d}s`, animationDelay: `-${i * 1.7}s`,
-                    background: `radial-gradient(circle, ${d.c}33 0%, transparent 70%)`,
-                }} />
-            ))}
+            <div className="absolute inset-0" style={{ backgroundImage: BOKEH_BG }} />
         </div>
     );
 });
 
-function Glass({ tube, w, h, selected, done, hint, shaking, onTap, glassRef, hidden }) {
+const Glass = memo(function Glass({ i, tube, w, h, selected, done, hint, shaking, onTapIdx, setRef, hidden }) {
     const segH = (h * 0.8) / CAP;
     return (
         <motion.button
-            ref={glassRef}
+            ref={(el) => setRef(i, el)}
             type="button"
             data-fx="off"
-            onPointerDown={onTap}
+            onPointerDown={() => onTapIdx(i)}
             className={`relative touch-manipulation ${shaking ? 'sm-shake' : ''}`}
             style={{ width: w, height: h + 18, opacity: hidden ? 0 : 1 }}
             animate={{ y: selected ? -18 : 0 }}
@@ -150,7 +148,7 @@ function Glass({ tube, w, h, selected, done, hint, shaking, onTap, glassRef, hid
             <GlassBody tube={tube} w={w} h={h} segH={segH} done={done} hint={hint} />
         </motion.button>
     );
-}
+});
 
 function GlassBody({ tube, w, h, segH, done, hint }) {
     const r = w / 2;
@@ -159,7 +157,7 @@ function GlassBody({ tube, w, h, segH, done, hint }) {
         <div className="absolute left-0 bottom-0" style={{ width: w, height: h }}>
             {/* soft floor shadow */}
             <span className="absolute left-1/2 -translate-x-1/2 rounded-[50%]" style={{ bottom: -8, width: w * 1.1, height: 12, background: 'radial-gradient(ellipse, rgba(0,0,0,0.45), transparent 70%)' }} />
-            {glow && <span className="cp-glow absolute -inset-2 rounded-b-full rounded-t-xl" style={{ boxShadow: `0 0 22px 4px ${glow}aa` }} />}
+            {glow && <span className={`${hint ? 'cp-glow ' : ''}absolute -inset-2 rounded-b-full rounded-t-xl`} style={{ boxShadow: `0 0 22px 4px ${glow}aa`, opacity: hint ? undefined : 0.75 }} />}
             {/* liquid */}
             <div className="absolute overflow-hidden" style={{ left: 4, right: 4, bottom: 4, top: h * 0.14, borderRadius: `3px 3px ${r}px ${r}px` }}>
                 <AnimatePresence initial={false}>
@@ -293,12 +291,14 @@ export default function ColorPour() {
         setPour({ from, to, color, dx, dy, rot, stream: false, tx: t.x, ty: t.top });
         later(() => {
             // liquid moves while the stream is visible
-            setHistory(hh => [...hh.slice(-80), tubes.map(x => x.slice())]);
+            setHistory(hh => [...hh.slice(-80), tubes]);
             setMoves(m => m + 1);
             setTubes(cur => {
-                const nt = cur.map(x => x.slice());
-                const moved = nt[from].splice(nt[from].length - n, n);
-                nt[to] = nt[to].concat(moved.map(u => ({ ...u, id: uidN++ })));
+                const nt = cur.slice();
+                const src = cur[from].slice();
+                const moved = src.splice(src.length - n, n);
+                nt[from] = src;
+                nt[to] = cur[to].concat(moved.map(u => ({ ...u, id: uidN++ })));
                 return nt;
             });
             setPour(p => p && { ...p, stream: true });
@@ -343,6 +343,12 @@ export default function ColorPour() {
         if (sel === i) { setSel(null); return; }
         doPour(sel, i);
     };
+
+    // stable across renders so memoised glasses don't all re-render on every pour
+    const tapRef = useRef(null);
+    useEffect(() => { tapRef.current = tap; });
+    const onTapIdx = useCallback((i) => tapRef.current?.(i), []);
+    const setGlassRef = useCallback((i, el) => { glassRefs.current[i] = el; }, []);
 
     const undo = () => {
         if (busy.current || !history.length || won) return;
@@ -389,8 +395,6 @@ export default function ColorPour() {
     return (
         <div className="fixed inset-0 flex flex-col text-white select-none overflow-hidden">
             <style>{`
-                @keyframes cp-bokeh { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(14px,-22px,0) scale(1.12); } }
-                .cp-bokeh { animation: cp-bokeh 18s ease-in-out infinite; will-change: transform; }
                 @keyframes cp-glow { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
                 .cp-glow { animation: cp-glow 1.6s ease-in-out infinite; }
                 @keyframes cp-bubble { 0% { transform: translateY(0); opacity: 0; } 20% { opacity: .9; } 100% { transform: translateY(-90px); opacity: 0; } }
@@ -423,8 +427,8 @@ export default function ColorPour() {
                             const done = p.length === CAP && isDone(p);
                             const isHint = hint && (hint[0] === i || hint[1] === i);
                             return (
-                                <Glass key={i} tube={tubes[i]} w={w} h={h} selected={sel === i} done={done} hint={isHint} shaking={shakeI === i}
-                                    hidden={pour && pour.from === i} onTap={() => tap(i)} glassRef={el => { glassRefs.current[i] = el; }} />
+                                <Glass key={i} i={i} tube={tubes[i]} w={w} h={h} selected={sel === i} done={done} hint={!!isHint} shaking={shakeI === i}
+                                    hidden={!!(pour && pour.from === i)} onTapIdx={onTapIdx} setRef={setGlassRef} />
                             );
                         })}
                     </div>
