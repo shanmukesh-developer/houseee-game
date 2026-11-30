@@ -10,6 +10,10 @@ const supabase = url && key ? createClient(url, key, { auth: { persistSession: f
 
 const enabled = () => Boolean(supabase);
 
+// Accounts made by automated tests (ids like test_a_..., user_test...). They never belong on
+// a leaderboard, and the server removes them from the database when it starts.
+const isTestId = (id) => /^(test_[a-z]_\d|user_testbal)/.test(String(id || ''));
+
 // The `college` column is added by college_migration.sql. Until that has been
 // run, upserts that include it fail; we then save without it and only try the
 // column again every 10 minutes (so running the SQL later needs no restart).
@@ -147,9 +151,30 @@ async function getLeaderboard(limit = 50) {
     .neq('role', 'admin')
     .order('games_won', { ascending: false })
     .order('wallet_balance', { ascending: false })
-    .limit(limit);
+    .limit(limit + 60);
   if (error) throw error;
-  return data.map(fromRow);
+  return data.filter((r) => !isTestId(r.id)).slice(0, limit).map(fromRow);
+}
+
+// Deletes test accounts and their wallet history. Returns how many players were removed.
+async function purgeTestPlayers() {
+  if (!supabase) return 0;
+  const ids = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from('players').select('id').range(from, from + 999);
+    if (error) throw error;
+    data.forEach((r) => { if (isTestId(r.id)) ids.push(r.id); });
+    if (data.length < 1000) break;
+  }
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const tx = await supabase.from('transactions').delete().in('user_id', chunk);
+    if (tx.error) throw tx.error;
+    const pl = await supabase.from('players').delete().in('id', chunk);
+    if (pl.error) throw pl.error;
+  }
+  ids.forEach((id) => lastSaved.delete(id));
+  return ids.length;
 }
 
 // Every non-admin player that picked a college: [{ college, gamesWon, name, avatar }].
@@ -162,7 +187,7 @@ async function getCollegePlayers() {
   for (let from = 0; from < 20000; from += 1000) {
     const { data, error } = await supabase
       .from('players')
-      .select('college,games_won,name,avatar')
+      .select('id,college,games_won,name,avatar')
       .not('college', 'is', null)
       .neq('role', 'admin')
       .range(from, from + 999);
@@ -170,10 +195,10 @@ async function getCollegePlayers() {
       if (isMissingCollegeColumn(error)) { markCollegeMissing(); return null; }
       throw error;
     }
-    data.forEach((r) => out.push({ college: r.college, gamesWon: r.games_won || 0, name: r.name, avatar: r.avatar }));
+    data.filter((r) => !isTestId(r.id)).forEach((r) => out.push({ college: r.college, gamesWon: r.games_won || 0, name: r.name, avatar: r.avatar }));
     if (data.length < 1000) break;
   }
   return out;
 }
 
-module.exports = { enabled, loadPlayers, savePlayer, flushPlayers, saveTransaction, getLedger, getLeaderboard, getCollegePlayers };
+module.exports = { enabled, isTestId, purgeTestPlayers, loadPlayers, savePlayer, flushPlayers, saveTransaction, getLedger, getLeaderboard, getCollegePlayers };

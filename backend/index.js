@@ -202,7 +202,7 @@ const boardEntry = (u) => {
     walletBalance: Number(u.walletBalance) || 0,
   };
 };
-const rankedPlayers = () => Object.values(DB.users).filter(u => u.role !== 'admin').sort(byWinsThenCoins);
+const rankedPlayers = () => Object.values(DB.users).filter(u => u.role !== 'admin' && !store.isTestId(u.id)).sort(byWinsThenCoins);
 
 app.get('/api/leaderboard', async (req, res) => {
   try {
@@ -224,7 +224,7 @@ app.get('/api/leaderboard/colleges', async (req, res) => {
   }
   if (!rows) {
     rows = Object.values(DB.users)
-      .filter(u => u.role !== 'admin' && u.college)
+      .filter(u => u.role !== 'admin' && u.college && !store.isTestId(u.id))
       .map(u => ({ college: u.college, gamesWon: u.gamesWon || 0, name: u.name, avatar: u.avatar }));
   }
   const groups = new Map();
@@ -2158,7 +2158,13 @@ const PORT = process.env.PORT || 5000;
 (async () => {
   if (store.enabled()) {
     try {
-      const players = await store.loadPlayers();
+      const removed = await store.purgeTestPlayers();
+      if (removed) console.log(`[db] removed ${removed} test accounts`);
+    } catch (err) {
+      console.error('[db] Could not remove test accounts:', err.message);
+    }
+    try {
+      const players = (await store.loadPlayers()).filter(p => !store.isTestId(p.id));
       players.forEach(p => { DB.users[p.id] = { ...p, socketId: null }; });
       console.log(`[db] Supabase connected, loaded ${players.length} players`);
       indexAllNames();
