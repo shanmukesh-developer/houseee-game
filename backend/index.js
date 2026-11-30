@@ -140,6 +140,11 @@ app.get('/', (req, res) => {
 
 app.get('/healthz', (req, res) => res.send('ok'));
 
+// Google Play: public privacy policy + account deletion page
+const legal = require('./utils/legalPages');
+app.get('/privacy', (req, res) => res.type('html').send(legal.privacyPolicy()));
+app.get('/delete-account', (req, res) => res.type('html').send(legal.deletePage()));
+
 const requireAdmin = (req, res, next) => {
   if (!ADMIN_KEY || req.get('x-admin-key') !== ADMIN_KEY) return res.status(401).json({ error: 'Admin key required' });
   next();
@@ -286,6 +291,25 @@ app.post('/api/profile', (req, res) => {
   const profile = publicUser(u);
   if (u.socketId) io.to(u.socketId).emit('profileUpdate', profile);
   res.json({ success: true, user: profile });
+});
+
+// Account deletion (in-app button and the /delete-account page). The player ID is the
+// account's only credential, exactly as for every other player API.
+app.post('/api/account/delete', (req, res) => {
+  const { userId } = req.body || {};
+  if (typeof userId !== 'string' || !/^[\w-]{3,64}$/.test(userId)) return res.status(400).json({ error: 'Invalid Player ID' });
+  const u = DB.users[userId];
+  if (!u) return res.status(404).json({ error: 'No account with that Player ID' });
+  const inRoom = Object.values(DB.rooms).some(r => (r.players || []).some(p => p.id === userId))
+    || Object.values(rummy.TABLES || {}).some(t => (t.seats || []).some(s => s.id === userId && !s.bot));
+  if (inRoom) return res.status(409).json({ error: 'Leave your game room first, then delete the account.' });
+  if (u.name && nameOwner.get(nameKey(u.name)) === userId) nameOwner.delete(nameKey(u.name));
+  if (u.socketId) io.to(u.socketId).emit('accountDeleted');
+  delete DB.users[userId];
+  for (let i = Transactions.length - 1; i >= 0; i--) if (Transactions[i].userId === userId) Transactions.splice(i, 1);
+  store.deletePlayer(userId)
+    .then(() => res.json({ success: true }))
+    .catch((err) => { console.error('[account/delete]', err.message); res.status(500).json({ error: 'Could not delete right now - please try again.' }); });
 });
 
 app.get('/api/ledger/:userId', async (req, res) => {

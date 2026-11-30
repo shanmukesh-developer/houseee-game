@@ -1,23 +1,45 @@
 apply plugin: 'com.android.application'
 
+// Release signing: the upload key lives OUTSIDE git. Create android/keystore.properties with
+//   storeFile=<path to upload-keystore.jks>
+//   storePassword=...
+//   keyAlias=upload
+//   keyPassword=...
+// (see PLAY_STORE.md). Without it, release builds are simply left unsigned.
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
+
 android {
-    namespace "com.shanmukesh.gamezone"
-    compileSdk rootProject.ext.compileSdkVersion
+    namespace = "com.shanmukesh.gamezone"
+    compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.shanmukesh.gamezone"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // bump BOTH for every Play upload (versionCode must always go up)
         versionCode 1
-        versionName "1.0"
+        versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (keystoreProps['storeFile']) {
+                storeFile = file(keystoreProps['storeFile'])
+                storePassword = keystoreProps['storePassword']
+                keyAlias = keystoreProps['keyAlias']
+                keyPassword = keystoreProps['keyPassword']
+            }
         }
     }
     buildTypes {
         release {
+            if (keystoreProps['storeFile']) signingConfig = signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

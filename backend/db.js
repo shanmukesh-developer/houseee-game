@@ -156,6 +156,18 @@ async function getLeaderboard(limit = 50) {
   return data.filter((r) => !isTestId(r.id)).slice(0, limit).map(fromRow);
 }
 
+// Permanently removes one player and their coin history (account deletion).
+function deletePlayer(id) {
+  lastSaved.delete(id);
+  if (!supabase) return Promise.resolve();
+  return enqueue(async () => {
+    const tx = await supabase.from('transactions').delete().eq('user_id', id);
+    if (tx.error) throw tx.error;
+    const pl = await supabase.from('players').delete().eq('id', id);
+    if (pl.error) throw pl.error;
+  });
+}
+
 // Deletes test accounts and their wallet history. Returns how many players were removed.
 async function purgeTestPlayers() {
   if (!supabase) return 0;
@@ -201,4 +213,4 @@ async function getCollegePlayers() {
   return out;
 }
 
-module.exports = { enabled, isTestId, purgeTestPlayers, loadPlayers, savePlayer, flushPlayers, saveTransaction, getLedger, getLeaderboard, getCollegePlayers };
+module.exports = { enabled, isTestId, purgeTestPlayers, deletePlayer, loadPlayers, savePlayer, flushPlayers, saveTransaction, getLedger, getLeaderboard, getCollegePlayers };

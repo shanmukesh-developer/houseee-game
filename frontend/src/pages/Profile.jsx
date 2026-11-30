@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     ArrowLeft, Pencil, Check, X, Trophy, Gamepad2, Coins, Target, GraduationCap, Search, ChevronRight,
-    Volume2, VolumeX, Vibrate, VibrateOff, LogOut, Users, CloudSun, Crown, Shield,
+    Volume2, VolumeX, Vibrate, VibrateOff, LogOut, Users, CloudSun, Crown, Shield, FileText, Trash2, Copy,
 } from 'lucide-react';
 import { AVATARS } from '../games';
 import { fxSettings, playSound, vibrate, shake } from '../utils/audio';
@@ -78,6 +78,11 @@ async function pfFetch(url, init) {
 const postProfile = (body) => pfFetch(`${backendUrl}/api/profile`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
+
+const deleteAccount = (userId) => pfFetch(`${backendUrl}/api/account/delete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId }),
+});
+const openExternal = (url) => { try { window.open(url, '_blank', 'noopener'); } catch { location.href = url; } };
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 const face = (u) => (u?.avatar && !/^a\d+$/.test(u.avatar) && [...u.avatar].length <= 2 ? u.avatar : String(u?.name || '?').trim().charAt(0).toUpperCase() || '?');
@@ -164,7 +169,9 @@ export default function Profile() {
 
     const [editingName, setEditingName] = useState(false);
     const [nameDraft, setNameDraft] = useState(user?.name || '');
-    const [sheet, setSheet] = useState(null); // 'avatar' | 'college' | 'logout'
+    const [sheet, setSheet] = useState(null); // 'avatar' | 'college' | 'logout' | 'delete'
+    const [deleting, setDeleting] = useState(false);
+    const [idCopied, setIdCopied] = useState(false);
     const [query, setQuery] = useState('');
     const [otherMode, setOtherMode] = useState(false);
     const [otherDraft, setOtherDraft] = useState('');
@@ -273,6 +280,25 @@ export default function Profile() {
         if (value && key === 'sound') playSound('coin', { haptic: false, shakeScreen: false });
         if (value && key === 'vibration') vibrate('medium');
         if (value && key === 'shake') shake('medium');
+    };
+
+    const confirmDelete = async () => {
+        if (deleting) return;
+        setDeleting(true);
+        try {
+            await deleteAccount(user.id);
+            try { localStorage.removeItem('houseee_user'); } catch { /* ignore */ }
+            setSheet(null);
+            setUser(null);
+            navigate('/', { replace: true });
+        } catch (e) {
+            setDeleting(false);
+            playSound('error', { shakeScreen: false });
+            say(e?.message || 'Could not delete right now - try again', 'bad');
+        }
+    };
+    const copyId = async () => {
+        try { await navigator.clipboard.writeText(user.id); setIdCopied(true); setTimeout(() => setIdCopied(false), 1800); } catch { /* ignore */ }
     };
 
     const logout = () => {
@@ -416,6 +442,27 @@ export default function Profile() {
                     </div>
                 </section>
 
+                {/* Privacy & data (Google Play: policy link + in-app account deletion) */}
+                <section className="rounded-3xl bg-white/[0.06] border border-white/10 overflow-hidden divide-y divide-white/5">
+                    <div className="px-4 pt-3.5 pb-1 text-[11px] font-black uppercase tracking-[0.18em] text-white/45 border-0">Privacy &amp; data</div>
+                    <button onClick={() => openExternal(`${backendUrl}/privacy`)} className="w-full flex items-center gap-3 px-4 py-3 text-left">
+                        <span className="w-10 h-10 rounded-xl grid place-items-center bg-sky-400/15 text-sky-200"><FileText size={20} /></span>
+                        <span className="flex-1 min-w-0">
+                            <span className="block font-bold text-[15px]">Privacy policy</span>
+                            <span className="block text-[12px] text-white/50">What the app stores and why</span>
+                        </span>
+                        <ChevronRight size={18} className="text-white/35" />
+                    </button>
+                    <button onClick={() => setSheet('delete')} className="w-full flex items-center gap-3 px-4 py-3 text-left">
+                        <span className="w-10 h-10 rounded-xl grid place-items-center bg-rose-500/15 text-rose-200"><Trash2 size={20} /></span>
+                        <span className="flex-1 min-w-0">
+                            <span className="block font-bold text-[15px] text-rose-100">Delete account</span>
+                            <span className="block text-[12px] text-white/50">Remove your player and all game data</span>
+                        </span>
+                        <ChevronRight size={18} className="text-white/35" />
+                    </button>
+                </section>
+
                 <button onClick={() => setSheet('logout')} className="w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl font-bold text-rose-200 bg-rose-500/10 border border-rose-400/25">
                     <LogOut size={18} /> Log out
                 </button>
@@ -497,6 +544,29 @@ export default function Profile() {
                         </div>
                     </>
                 )}
+            </PfSheet>
+
+            {/* Delete account confirm */}
+            <PfSheet open={sheet === 'delete'} onClose={() => !deleting && setSheet(null)} title="Delete account?">
+                <div className="px-5 pb-3">
+                    <div className="flex items-start gap-3 rounded-2xl p-3.5 bg-rose-500/10 border border-rose-400/20">
+                        <span className="w-10 h-10 shrink-0 rounded-xl grid place-items-center bg-rose-500/20 text-rose-200"><Trash2 size={20} /></span>
+                        <p className="text-[13px] leading-relaxed text-white/75">
+                            This permanently deletes <span className="font-bold text-white">{user.name}</span> from our server: name, picture, college, wins, coins ({fmt(coins)}) and coin history. It can't be undone.
+                        </p>
+                    </div>
+                    <button onClick={copyId} className="mt-3 w-full flex items-center gap-2 rounded-xl px-3 py-2.5 bg-black/25 border border-white/10 text-left">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-white/45 shrink-0">Player ID</span>
+                        <span className="flex-1 min-w-0 font-mono text-[12px] text-white/80 truncate">{user.id}</span>
+                        {idCopied ? <Check size={15} className="text-emerald-300" /> : <Copy size={15} className="text-white/50" />}
+                    </button>
+                    <div className="flex gap-2 mt-4">
+                        <button onClick={() => setSheet(null)} disabled={deleting} className="flex-1 py-3 rounded-xl font-bold bg-white/10">Keep it</button>
+                        <button onClick={confirmDelete} disabled={deleting} className="flex-1 py-3 rounded-xl font-bold bg-gradient-to-b from-rose-400 to-rose-600 shadow-[0_6px_16px_-4px_rgba(244,63,94,0.6)] disabled:opacity-60">
+                            {deleting ? 'Deleting…' : 'Delete forever'}
+                        </button>
+                    </div>
+                </div>
             </PfSheet>
 
             {/* Logout confirm */}
