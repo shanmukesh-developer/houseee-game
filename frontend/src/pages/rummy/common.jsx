@@ -449,7 +449,7 @@ export function RoundEndCard({ open, won, winner, title, subtitle, delta, xp, tr
                                         <RotateCcw size={16} /> {nextLabel}
                                     </button>
                                 </div>
-                                <div className="mt-1 text-center text-[10px] text-emerald-100/45">Practice game — play chips only, no real money</div>
+                                <div className="mt-1 text-center text-[10px] text-emerald-100/45">Coins only · no real money</div>
                             </div>
                         </div>
                     </motion.div>

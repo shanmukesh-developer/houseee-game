@@ -19,7 +19,7 @@ const fmtTime = (ms) => {
     return `${Math.floor(m / 60)}h ${m % 60}m`;
 };
 
-export default function Lobby({ me, chips, setChips, profile, mode, setMode, players, setPlayers, onPlay, onBack, onCreateRoom, onJoinRoom, friendsBusy }) {
+export default function Lobby({ me, chips, setChips, canRefill, profile, mode, setMode, players, setPlayers, onPlay, onBack, onCreateRoom, onJoinRoom, friendsBusy }) {
     const [sheet, setSheet] = useState(null);
     const [code, setCode] = useState('');
     const [missions, setMissions] = useState(loadMissions);
@@ -76,7 +76,7 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
                     <div className="text-center -mt-1">
                         <div className="font-display font-black text-[28px] tracking-tight leading-none">SV Rummy</div>
                         <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-300/15 border border-amber-200/30 text-amber-100 text-[11px] font-bold">
-                            <Info size={12} /> Practice game — play chips only, no real money
+                            <Info size={12} /> Coins from your SV wallet · no real money
                         </div>
                     </div>
 
@@ -209,7 +209,7 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
                     <button onClick={() => setSheet('rules')} className="mt-3 w-full flex items-center justify-center gap-2 py-3 rounded-2xl bg-black/25 border border-white/10 font-bold text-[13px]">
                         <BookOpen size={15} /> How to play {mode === 'meld' ? 'Meld Rummy' : '13-Card Rummy'}
                     </button>
-                    {chips < TIERS[0].entry && (
+                    {canRefill && chips < TIERS[0].entry && (
                         <button onClick={() => { setChips(START_CHIPS); playSound('coin', { shakeScreen: false }); }} className="mt-2 w-full py-2.5 rounded-2xl bg-white/10 border border-white/15 font-bold text-[13px] flex items-center justify-center gap-1.5">
                             <Gift size={15} /> Refill {START_CHIPS.toLocaleString('en-IN')} practice chips
                         </button>
@@ -223,10 +223,10 @@ export default function Lobby({ me, chips, setChips, profile, mode, setMode, pla
                 {sheet && (
                     <motion.div key={sheet} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                         className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" onClick={(e) => { if (e.target === e.currentTarget) setSheet(null); }}>
-                        {sheet === 'spin' && <SpinSheet spinOk={spinOk} onClose={() => setSheet(null)} onWin={(v) => { setChips((c) => c + v); markSpun(); setSpinOk(false); }} />}
+                        {sheet === 'spin' && <SpinSheet spinOk={spinOk} onClose={() => setSheet(null)} onWin={(v) => { setChips((c) => c + v, 'spin'); markSpun(); setSpinOk(false); }} />}
                         {sheet === 'missions' && (
                             <MissionsSheet missions={missions} onClose={() => setSheet(null)}
-                                onClaim={(m) => { setMissions(claimMission(m.id)); setChips((c) => c + m.reward); playSound('coin', { shakeScreen: false }); }} />
+                                onClaim={(m) => { setMissions(claimMission(m.id)); setChips((c) => c + m.reward, 'mission'); playSound('coin', { shakeScreen: false }); }} />
                         )}
                         {sheet === 'rules' && (mode === 'meld' ? <MeldRules onClose={() => setSheet(null)} /> : <IndianRules onClose={() => setSheet(null)} />)}
                     </motion.div>
@@ -274,7 +274,7 @@ function SpinSheet({ spinOk, onClose, onWin }) {
         <motion.div initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="relative w-full max-w-sm rounded-3xl p-5 text-center bg-gradient-to-b from-[#2e1065] to-[#120526] border border-fuchsia-200/25 shadow-2xl">
             <button onClick={onClose} className="absolute right-3 top-3 w-8 h-8 rounded-full grid place-items-center bg-white/10" aria-label="Close"><X size={16} /></button>
             <div className="font-display font-extrabold text-xl">Daily free spin</div>
-            <div className="text-[12px] text-white/60">One spin every day · practice chips</div>
+            <div className="text-[12px] text-white/60">One spin every day · coins go to your wallet</div>
             <div className="relative mx-auto mt-4" style={{ width: 240, height: 240 }}>
                 <div className="absolute left-1/2 -top-1 -translate-x-1/2 z-10 w-0 h-0 border-l-[12px] border-r-[12px] border-t-[22px] border-l-transparent border-r-transparent border-t-amber-300 drop-shadow" />
                 <motion.svg width="240" height="240" viewBox="-50 -50 100 100" animate={{ rotate: rot }} transition={{ duration: 3.6, ease: [0.15, 0.85, 0.25, 1] }}>
@@ -306,7 +306,7 @@ function MissionsSheet({ missions, onClose, onClaim }) {
         <motion.div initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="relative w-full max-w-sm max-h-full overflow-y-auto no-scrollbar rounded-3xl p-5 bg-gradient-to-b from-[#3a1d0c] to-[#1a0c05] border border-amber-200/25 shadow-2xl">
             <button onClick={onClose} className="absolute right-3 top-3 w-8 h-8 rounded-full grid place-items-center bg-white/10" aria-label="Close"><X size={16} /></button>
             <div className="font-display font-extrabold text-xl">Daily missions</div>
-            <div className="text-[12px] text-white/60">New missions every day · rewards in practice chips</div>
+            <div className="text-[12px] text-white/60">New missions every day · rewards go to your wallet</div>
             <div className="mt-3 space-y-2">
                 {MISSIONS.map((m) => {
                     const prog = Math.min(m.goal, missions.progress[m.event] || 0);

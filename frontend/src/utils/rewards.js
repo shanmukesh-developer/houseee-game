@@ -2,6 +2,7 @@
 // Every finished game reports here (directly, or through the win/lose sound).
 // Rewards: base XP, hot-streak flame multiplier, first-game-of-the-day spark, random lucky drop.
 import { recordOutcome } from './difficulty';
+import { settleGame, paysPlayFee, PLAY_FEE, WIN_PAY } from './wallet';
 
 const KEY = 'sv_pulse';
 
@@ -35,7 +36,7 @@ export function loadPulse() {
 }
 const savePulse = (p) => { try { localStorage.setItem(KEY, JSON.stringify(p)); } catch { /* ignore */ } };
 
-const GAME_NAMES = {
+export const GAME_NAMES = {
     '/room': 'Tambola', '/ludo': 'Ludo', '/snakesladders': 'Snakes & Ladders', '/tictactoe': 'Tic Tac Toe', '/sos': 'SOS',
     '/blockblast': 'Block Burst', '/bubbleshooter': 'Bubble Shooter', '/sweetmatch': 'Sweet Match', '/rummy': 'Rummy',
     '/snake': 'Snake', '/bricksmash': 'Brick Smash', '/blockdrop': 'Block Drop', '/paddleduel': 'Paddle Duel',
@@ -55,6 +56,7 @@ const GAME_NAMES = {
 const gameName = (path) => GAME_NAMES[path] || 'Game';
 
 let lastReport = { path: '', at: 0 };
+const hasPlayer = () => { try { return !!JSON.parse(localStorage.getItem('houseee_user') || 'null')?.id; } catch { return false; } };
 
 /** result: 'win' | 'lose' | 'draw' | 'best' (new personal best in a solo game) */
 export function reportGame(result = 'lose', { path = window.location.pathname, bonus = 0 } = {}) {
@@ -100,6 +102,11 @@ export function reportGame(result = 'lose', { path = window.location.pathname, b
     savePulse(p);
     const after = levelInfo(p.xp);
     const detail = { game: gameName(path), result, gain, parts, before, after, levelUp: after.level > before.level, streak: p.streak, flame, lucky, dayStreak: p.dayStreak };
+    // single coin wallet: every finished round costs 10, a win / finished level pays +50 (server decides)
+    if (hasPlayer() && paysPlayFee(path)) {
+        detail.coins = (won ? WIN_PAY : 0) - PLAY_FEE;
+        settleGame(path, detail.game, result);
+    }
     window.dispatchEvent(new CustomEvent('sv:reward', { detail }));
     return detail;
 }

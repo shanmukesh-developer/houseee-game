@@ -73,6 +73,15 @@ function CountUp({ to, ms = 900 }) {
 const partIcon = (label) => label.startsWith('Hot') ? <Flame size={12} className="text-orange-300" /> : label.startsWith('Daily') ? <Sparkles size={12} className="text-sky-300" />
     : label.startsWith('Lucky') ? <Clover size={12} className="text-emerald-300" /> : <Zap size={12} className="text-yellow-300" />;
 
+// small drawn coin (gold disc with a rim), matches the wallet chip on Home
+const CoinDot = () => (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
+        <circle cx="6" cy="6" r="5.5" fill="#b45309" />
+        <circle cx="6" cy="5.6" r="4.6" fill="#fbbf24" />
+        <circle cx="6" cy="5.6" r="2.6" fill="none" stroke="#b45309" strokeWidth="1" opacity="0.7" />
+    </svg>
+);
+
 export default function RewardBurst() {
     const [queue, setQueue] = useState([]);
     const cur = queue[0];
@@ -114,6 +123,11 @@ export default function RewardBurst() {
                                 <div className="flex items-baseline gap-2">
                                     <span className="font-display text-2xl font-black text-white">+<CountUp to={cur.gain} /></span>
                                     <span className="text-xs font-black text-yellow-300 tracking-wider">XP</span>
+                                    {cur.coins != null && (
+                                        <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-black ${cur.coins > 0 ? 'bg-amber-400/20 text-amber-200' : 'bg-white/10 text-slate-300'}`}>
+                                            <CoinDot />{cur.coins > 0 ? '+' : ''}{cur.coins}
+                                        </span>
+                                    )}
                                     <span className="ml-auto text-[11px] font-semibold text-slate-400 truncate">{cur.game}</span>
                                 </div>
                                 <div className="mt-1.5 h-2 rounded-full bg-white/10 overflow-hidden">

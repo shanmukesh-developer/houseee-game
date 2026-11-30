@@ -369,17 +369,21 @@ const drawNumberAutomatically = (code) => {
 
 // Online rummy tables (hands stay server-side, each player gets a personal view)
 const rummy = createRummy({ io, DB, recordWin });
+const wallet = require('./utils/wallet')({ DB, io, store, addTransaction });
 
 io.on('connection', (socket) => {
   console.log(`User connected: ${socket.id}`);
   rummy.attach(socket);
+  wallet.attach(socket);
 
   // General auth connect
   socket.on('connectUser', (userData) => {
     const user = registerUser(userData, socket.id);
     if (!user) return;
+    socket.data.userId = user.id;           // wallet moves only ever touch this player
     socket.emit('walletUpdate', user.walletBalance);
     socket.emit('profileUpdate', publicUser(user));
+    wallet.claimDaily(user).then((amount) => { if (amount) socket.emit('dailyBonus', { amount, balance: user.walletBalance }); });
     if (user.nameRejected) {
       socket.emit('nameTaken', { wanted: user.nameRejected, kept: user.name, suggestions: suggestNames(user.nameRejected, user.id) });
       delete user.nameRejected;

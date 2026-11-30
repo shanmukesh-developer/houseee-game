@@ -785,7 +785,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             <div className="relative z-10 flex-1 min-h-0 flex items-center justify-center gap-8 px-3">
                 <div className="absolute left-5 top-1/2 -translate-y-1/2 text-left pointer-events-none">
                     <div className="font-display font-black tracking-[0.3em] text-[12px] text-[#f3d9a4]/30">13-CARD · {tier.name.toUpperCase()}</div>
-                    <div className="text-[10px] text-emerald-100/45 font-semibold mt-0.5">{stake} chip{stake > 1 ? 's' : ''}/pt · practice, no real money</div>
+                    <div className="text-[10px] text-emerald-100/45 font-semibold mt-0.5">{stake} chip{stake > 1 ? 's' : ''}/pt · coins, no real money</div>
                 </div>
                 <div className="flex flex-col items-center">
                     <div className="relative" style={{ width: pw * 1.55, height: pw * 1.4 }}>
@@ -944,7 +944,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                                     <>
                                         <div className="font-display font-extrabold text-xl">Leave the table?</div>
                                         <div className="mt-2 text-[13px] text-emerald-100/85">
-                                            Leaving now counts as a drop for this round ({(meP.status === 'active' ? (meP.turns === 0 ? 20 : 40) : meP.penalty) * stake} practice chips).
+                                            Leaving now counts as a drop for this round ({(meP.status === 'active' ? (meP.turns === 0 ? 20 : 40) : meP.penalty) * stake} coins).
                                         </div>
                                         <div className="mt-4 flex gap-2">
                                             <button onClick={() => setModal(null)} className="flex-1 py-2.5 rounded-2xl bg-white/10 border border-white/15 font-bold">Stay</button>
@@ -1024,7 +1024,7 @@ export function IndianRules({ onClose }) {
                     </div>
                 ))}
             </div>
-            <div className="mt-2 text-center text-[10px] text-white/45">Practice game — no real money</div>
+            <div className="mt-2 text-center text-[10px] text-white/45">Coins only · no real money</div>
         </motion.div>
     );
 }

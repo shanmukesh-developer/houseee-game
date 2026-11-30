@@ -366,7 +366,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (stale(rid)) return;
         // entry fee only once the round really starts (never twice on a remount)
         g.paid = true;
-        setChips((c) => c - tier.entry);
+        setChips((c) => c - tier.entry, 'entry');
         rsfx('draw', { shakeScreen: false });
         let last = Promise.resolve();
         for (let k = 0; k < 13; k++) {
@@ -936,7 +936,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
                         {modal.type === 'leave' && (
                             <motion.div initial={{ scale: 0.92 }} animate={{ scale: 1 }} className="w-full max-w-sm rounded-3xl p-5 bg-gradient-to-b from-[#16452f] to-[#0a2618] border border-[#f3d9a4]/25 shadow-2xl">
                                 <div className="font-display font-extrabold text-xl">Leave the table?</div>
-                                <div className="mt-2 text-[13px] text-emerald-100/85">You'll lose this round's entry ({tier.entry} practice chips).</div>
+                                <div className="mt-2 text-[13px] text-emerald-100/85">You'll lose this round's entry ({tier.entry} coins).</div>
                                 <div className="mt-4 flex gap-2">
                                     <button onClick={() => setModal(null)} className="flex-1 py-3 rounded-2xl bg-white/10 border border-white/15 font-bold">Stay</button>
                                     <button onClick={() => { roundRef.current++; onExit(); }} className="flex-1 py-3 rounded-2xl font-extrabold bg-gradient-to-b from-rose-400 to-rose-600 shadow-lg">Leave</button>
@@ -1020,7 +1020,7 @@ export function MeldRules({ onClose }) {
                     </div>
                 ))}
             </div>
-            <div className="mt-2 text-center text-[10px] text-white/45">Practice game — play chips only, no real money</div>
+            <div className="mt-2 text-center text-[10px] text-white/45">Coins only · no real money</div>
         </motion.div>
     );
 }

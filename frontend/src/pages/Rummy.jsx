@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppContext } from '../context/AppContext';
 import { CardDefs } from './rummy/Cards';
@@ -7,8 +7,10 @@ import MeldTable from './rummy/MeldTable';
 import IndianTable from './rummy/IndianTable';
 import OnlineTable from './rummy/OnlineTable';
 import { readChips, writeChips, loadProfile, saveProfile, addXp, trackMission } from './rummy/profile';
+import { rummyMove } from '../utils/wallet';
 
-// ── Rummy hub: offline vs computer players, practice chips only (no real money) ──
+// ── Rummy hub: offline vs computer players. Chips are the player's SV wallet coins (no real money);
+//    a guest without a player profile plays with local practice chips. ──
 // Modes: "Meld Rummy" (lay-down, default) and "13-Card Rummy" (Indian points rummy).
 const PREFS_KEY = 'sv_rummy_prefs';
 const readPrefs = () => {
@@ -25,13 +27,23 @@ export default function Rummy() {
     const navigate = useNavigate();
     const ctx = useContext(AppContext) || {};
     const user = ctx.user || null;
-    const [chips, setChipsState] = useState(readChips);
-    const setChips = useCallback((v) => {
-        setChipsState((prev) => {
-            const next = Math.max(0, Math.round(typeof v === 'function' ? v(prev) : v));
-            writeChips(next);
-            return next;
-        });
+    // Players use the one SV wallet (server-side); guests keep local practice chips.
+    const wallet = user ? Math.max(0, Math.round(Number(user.walletBalance) || 0)) : null;
+    const [localChips, setLocalChips] = useState(readChips);
+    const [optimistic, setOptimistic] = useState(null);   // { base: wallet when changed, value: shown now }
+    const chips = wallet == null ? localChips : (optimistic && optimistic.base === wallet ? optimistic.value : wallet);
+    const live = useRef({ chips, wallet });
+    useEffect(() => { live.current = { chips, wallet }; }, [chips, wallet]);
+    // setChips(next | prev => next, kind?) — kind: entry | loss | win | bonus | spin | mission
+    const setChips = useCallback((v, kind) => {
+        const { chips: cur, wallet: base } = live.current;
+        const next = Math.max(0, Math.round(typeof v === 'function' ? v(cur) : v));
+        const delta = next - cur;
+        if (!delta) return;
+        live.current = { chips: next, wallet: base };
+        if (base == null) { setLocalChips(next); writeChips(next); return; }
+        setOptimistic({ base, value: next });               // show it at once; the server's walletUpdate confirms
+        rummyMove(delta, kind || (delta > 0 ? 'win' : 'loss')).then((res) => { if (!res?.ok) setOptimistic(null); });
     }, []);
     const [profile, setProfile] = useState(loadProfile);
     const [prefs, setPrefs] = useState(readPrefs);
@@ -102,7 +114,7 @@ export default function Rummy() {
     return (
         <>
             <CardDefs />
-            <Lobby me={me} chips={chips} setChips={setChips} profile={profile}
+            <Lobby me={me} chips={chips} setChips={setChips} canRefill={!user} profile={profile}
                 mode={prefs.mode} setMode={(m) => updatePrefs({ mode: m })}
                 players={prefs.players} setPlayers={(k) => updatePrefs({ players: k })}
                 onPlay={(tier) => setTable({ mode: prefs.mode, players: prefs.players, tier, key: Date.now() })}

@@ -125,6 +125,21 @@ function saveTransaction(user, tx) {
   });
 }
 
+// Has this player got a ledger entry with this description since `sinceISO`? (daily bonus)
+async function hasTxSince(userId, description, sinceISO) {
+  if (!supabase) return false;
+  await queue;
+  const { data, error } = await supabase
+    .from('transactions')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('description', description)
+    .gte('created_at', sinceISO)
+    .limit(1);
+  if (error) throw error;
+  return data.length > 0;
+}
+
 async function getLedger(userId) {
   if (!supabase) return null;
   await queue;
@@ -213,4 +228,4 @@ async function getCollegePlayers() {
   return out;
 }
 
-module.exports = { enabled, isTestId, purgeTestPlayers, deletePlayer, loadPlayers, savePlayer, flushPlayers, saveTransaction, getLedger, getLeaderboard, getCollegePlayers };
+module.exports = { enabled, isTestId, purgeTestPlayers, deletePlayer, hasTxSince, loadPlayers, savePlayer, flushPlayers, saveTransaction, getLedger, getLeaderboard, getCollegePlayers };

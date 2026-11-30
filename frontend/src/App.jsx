@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ACTIVE_ROOM_KEY } from './utils/activeRoom';
-import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import Intro from './components/Intro';
 import RewardBurst from './components/RewardBurst';
 import { motion, AnimatePresence } from 'framer-motion';
+import { AlertTriangle, Trophy, Coins, House } from 'lucide-react';
+import { GAME_NAMES } from './utils/rewards';
+import { paysPlayFee, PLAY_FEE, DAILY_COINS } from './utils/wallet';
 import Home from './pages/Home';
 import GameRoom from './pages/GameRoom';
 import AdminPanel from './pages/AdminPanel';
@@ -47,6 +50,28 @@ import { playSound } from './utils/audio';
 
 // Smooth screen changes: a soft fade-in wash (pure CSS opacity → runs on the GPU
 // compositor, so it stays smooth even while the new screen is still building).
+// Out of coins: games need 10 to play. Gentle stop with the time the free coins come back.
+function CoinGate({ user }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const broke = !!user && !!GAME_NAMES[pathname] && paysPlayFee(pathname) && Number(user.walletBalance || 0) < PLAY_FEE;
+  return (
+    <AnimatePresence>
+      {broke && (
+        <motion.div className="fixed inset-0 z-[350] grid place-items-center bg-[#050816]/85 px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div initial={{ scale: 0.85, y: 20 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 22 }}
+            className="w-full max-w-xs rounded-3xl p-5 text-center text-white bg-gradient-to-b from-[#2a1d6e] to-[#0d1338] border border-white/15">
+            <div className="mx-auto w-14 h-14 rounded-2xl grid place-items-center bg-amber-400/15 text-amber-300"><Coins size={30} /></div>
+            <div className="mt-3 font-display font-extrabold text-xl">Out of coins</div>
+            <p className="mt-1 text-sm text-slate-300">Every game needs {PLAY_FEE} coins. Your free {DAILY_COINS.toLocaleString('en-IN')} daily coins arrive tomorrow. Wins pay +50!</p>
+            <button onClick={() => navigate('/')} className="mt-4 w-full h-12 rounded-2xl font-bold flex items-center justify-center gap-2 bg-gradient-to-b from-amber-300 to-amber-500 text-amber-950"><House size={18} /> Home</button>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
 function RouteCurtain() {
   const { pathname } = useLocation();
   const [first, setFirst] = useState(true);
@@ -143,6 +168,11 @@ function App() {
       setMyTickets(Array.isArray(tickets) ? tickets : [tickets]);
     });
 
+    socket.on('dailyBonus', ({ amount }) => {
+      playSound('coin');
+      pushToast({ kind: 'coins', title: 'Daily bonus', text: `+${Number(amount).toLocaleString('en-IN')} coins. Come back tomorrow for more!` });
+    });
+
     socket.on('walletUpdate', (newBalance) => {
       setUser(prev => prev ? { ...prev, walletBalance: newBalance } : prev);
     });
@@ -190,6 +220,7 @@ function App() {
       socket.off('gameStateUpdate');
       socket.off('ticketUpdate');
       socket.off('walletUpdate');
+      socket.off('dailyBonus');
       socket.off('profileUpdate');
       socket.off('errorMsg');
       socket.off('nameTaken');
@@ -212,7 +243,7 @@ function App() {
               transition={{ type: 'spring', stiffness: 420, damping: 30 }}
               className={`pointer-events-auto w-full max-w-sm flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-[0_14px_30px_-12px_rgba(0,0,0,0.8)] ${t.kind === 'error' ? 'bg-rose-950/90 border-rose-400/30' : 'bg-gradient-to-r from-amber-500/95 to-orange-500/95 border-amber-200/50 text-amber-950'}`}
               onClick={() => setToasts(list => list.filter(x => x.id !== t.id))}>
-              <span className="text-2xl">{t.kind === 'error' ? '⚠️' : '🏆'}</span>
+              <span className="shrink-0 w-9 h-9 rounded-xl grid place-items-center bg-black/15">{t.kind === 'error' ? <AlertTriangle size={20} className="text-rose-300" /> : t.kind === 'coins' ? <Coins size={20} /> : <Trophy size={20} />}</span>
               <span className="min-w-0">
                 <span className="block font-black text-sm leading-tight">{t.title}</span>
                 <span className={`block text-sm leading-snug ${t.kind === 'error' ? 'text-rose-100' : ''}`}>{t.text}</span>
@@ -226,6 +257,7 @@ function App() {
           {/* soft top glow (gradient, not a blur filter — blur filters are very slow on Android) */}
           <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-96 bg-[radial-gradient(ellipse_at_center,rgba(59,130,246,0.18),transparent_70%)] pointer-events-none -z-10"></div>
           <RouteCurtain />
+          <CoinGate user={user} />
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/room" element={<GameRoom />} />
