@@ -358,17 +358,6 @@ export default function BlockBlast() {
         return { left: px - bw / 2, top: py - bh - 30 };
     };
 
-    const computeSnapPos = (px, py, shape) => {
-        if (!boardRef.current) return null;
-        const rect = boardRef.current.getBoundingClientRect();
-        const cs = cellSzRef.current;
-        const bw = shape[0].length * cs + (shape[0].length - 1) * GAP;
-        const bh = shape.length * cs + (shape.length - 1) * GAP;
-        const relX = (px - bw / 2) - rect.left;
-        const relY = (py - bh - 30) - rect.top;
-        return { row: Math.round(relY / (cs + GAP)), col: Math.round(relX / (cs + GAP)) };
-    };
-
     // ── Pointer down — start drag ─────────────────────────────
     const handlePointerDown = (e, idx) => {
         if (blocks[idx]?.isUsed) return;
@@ -446,7 +435,7 @@ export default function BlockBlast() {
             }
         };
 
-        const onUp = (e) => {
+        const onUp = () => {
             // prevHoverRef always has the latest snap position (updated in onMove via ref, not state)
             const snap = prevHoverRef.current;
             if (snap) {

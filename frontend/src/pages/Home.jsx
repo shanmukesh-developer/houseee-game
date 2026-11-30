@@ -91,9 +91,9 @@ export default function Home() {
     const navigate = useNavigate();
     const timer = useRef(null);
 
+    if (pending && roomCode && gameType) setPending(false);
     useEffect(() => {
         if (roomCode && gameType) {
-            setPending(false);
             const g = gameByKey(gameType);
             navigate(g ? g.route : '/room');
         }

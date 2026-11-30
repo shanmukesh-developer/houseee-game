@@ -163,9 +163,13 @@ const lbCache = {};
 function useLbData(url) {
     const [state, setState] = useState(() => ({ data: lbCache[url] || null, loading: true, slow: false, error: false }));
     const [nonce, setNonce] = useState(0);
+    const [reqKey, setReqKey] = useState(`${url}|${nonce}`);
+    if (reqKey !== `${url}|${nonce}`) {
+        setReqKey(`${url}|${nonce}`);
+        setState(s => ({ ...s, loading: true, slow: false, error: false }));
+    }
     useEffect(() => {
         let alive = true;
-        setState(s => ({ ...s, loading: true, slow: false, error: false }));
         const slowTimer = setTimeout(() => alive && setState(s => ({ ...s, slow: true })), 3500);
         lbFetch(url)
             .then(data => {
