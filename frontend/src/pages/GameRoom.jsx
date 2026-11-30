@@ -128,7 +128,7 @@ function Avatar({ p, color, size = 34 }) {
 // ── background (static gradients + two slow drifting glows, transform only) ──
 const Backdrop = memo(function Backdrop() {
     return (
-        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
+        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden style={{ transform: 'translateZ(0)', contain: 'strict' }}>
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#8a1f5a_0%,#3f0f3b_45%,#14061b_100%)]" />
             <div className="tmb-drift absolute -top-24 -left-24 w-[420px] h-[420px] rounded-full" style={{ background: 'radial-gradient(circle, rgba(244,114,182,0.22), transparent 65%)' }} />
             <div className="tmb-drift absolute top-[45%] -right-40 w-[480px] h-[480px] rounded-full" style={{ background: 'radial-gradient(circle, rgba(251,191,36,0.12), transparent 65%)', animationDelay: '-9s', animationDuration: '26s' }} />

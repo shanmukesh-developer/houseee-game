@@ -334,7 +334,7 @@ const CLOUDS = [
 ];
 const Backdrop = memo(function Backdrop() {
     return (
-        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
+        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden style={{ transform: 'translateZ(0)', contain: 'strict' }}>
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#2347a8_0%,#0b1029_55%,#070b18_100%)]" />
             <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[140%] h-72 bg-[radial-gradient(ellipse_at_center,rgba(251,191,36,0.16),transparent_65%)]" />
             <div className="absolute bottom-0 inset-x-0 h-64 bg-[radial-gradient(ellipse_at_bottom,rgba(34,197,94,0.14),transparent_70%)]" />
@@ -748,7 +748,7 @@ export default function SnakesLadders() {
                             <motion.div
                                 key={p.id}
                                 className={`absolute pointer-events-none ${active ? 'z-30' : 'z-20'}`}
-                                style={{ left: 0, top: 0 }}
+                                style={{ left: 0, top: 0, willChange: 'transform' }}
                                 initial={false}
                                 animate={gl ? { x: gl.pts.map(q => tx(q.x)), y: gl.pts.map(q => ty(q.y)) } : { x: tx(x), y: ty(y) }}
                                 transition={gl ? { duration: gl.dur, ease: 'easeInOut' } : { type: 'spring', stiffness: 520, damping: 28 }}

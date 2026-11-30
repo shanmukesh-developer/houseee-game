@@ -149,6 +149,7 @@ const LetterTile = memo(function LetterTile({ letter, size, fresh, dim, style })
             transition={{ type: 'spring', stiffness: 520, damping: 20 }}
             className="relative w-full h-full grid place-items-center font-display font-black text-white select-none"
             style={{
+                willChange: 'transform',
                 borderRadius: Math.max(3, size * 0.22),
                 fontSize: Math.max(10, size * 0.6),
                 lineHeight: 1,
@@ -317,7 +318,7 @@ const FLOATERS = [
 ];
 const Backdrop = memo(function Backdrop() {
     return (
-        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
+        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden style={{ transform: 'translateZ(0)', contain: 'strict' }}>
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#6a2154_0%,#2a0c2c_52%,#0f0512_100%)]" />
             <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[140%] h-72 bg-[radial-gradient(ellipse_at_center,rgba(255,77,109,0.16),transparent_65%)]" />
             <div className="absolute bottom-0 inset-x-0 h-64 bg-[radial-gradient(ellipse_at_bottom,rgba(251,191,36,0.12),transparent_70%)]" />

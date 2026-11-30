@@ -150,6 +150,8 @@ const STYLE = `
 .ludo-ring{position:absolute;border-radius:50%;pointer-events:none;border:3px solid #fff;animation:ludo-ring .45s ease-out forwards}
 @keyframes ludo-bulb{0%,100%{opacity:.35}50%{opacity:1}}
 .ludo-bulb{background:#fde68a;box-shadow:0 0 6px #fbbf24;animation:ludo-bulb 2.4s ease-in-out infinite}
+.ludo-bulb-dot{background:#fde68a;box-shadow:0 0 6px #fbbf24}
+.ludo-bulbs{animation:ludo-bulb 2.4s ease-in-out infinite;will-change:opacity}
 @keyframes ludo-rays{to{transform:rotate(360deg)}}
 .ludo-rays{animation:ludo-rays 18s linear infinite}
 @keyframes ludo-lane{0%,100%{opacity:.15}50%{opacity:.75}}
@@ -157,13 +159,15 @@ const STYLE = `
 @keyframes ludo-mark{0%,100%{transform:translate(-50%,-50%) scale(.82);opacity:.75}50%{transform:translate(-50%,-50%) scale(1.04);opacity:1}}
 .ludo-mark{position:absolute;border-radius:50%;pointer-events:none;animation:ludo-mark .9s ease-in-out infinite}
 @keyframes ludo-twinkle{0%,100%{opacity:.75;transform:scale(1)}50%{opacity:1;transform:scale(1.12)}}
-.ludo-star{transform-box:fill-box;transform-origin:center;animation:ludo-twinkle 2.2s ease-in-out infinite}
+.ludo-star{transform-box:fill-box;transform-origin:center}
 @keyframes ludo-bubble{0%{transform:scale(.4);opacity:0}12%{transform:scale(1.08);opacity:1}20%{transform:scale(1)}85%{opacity:1}100%{opacity:0;transform:translateY(-4px)}}
 .ludo-bubble{animation:ludo-bubble 2.4s ease-out forwards}
 @keyframes ludo-nudge{0%,100%{transform:translateX(0)}50%{transform:translateX(calc(var(--dir,1) * 5px))}}
 .ludo-nudge{animation:ludo-nudge .8s ease-in-out infinite}
 @keyframes ludo-breath{0%,100%{box-shadow:0 0 0 0 var(--glow)}50%{box-shadow:0 0 18px 4px var(--glow)}}
-.ludo-turn{animation:ludo-breath 1.4s ease-in-out infinite}
+.ludo-turn{position:relative}
+.ludo-turn::before{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:0 0 18px 4px var(--glow);pointer-events:none;opacity:0;animation:ludo-breath-o 1.4s ease-in-out infinite;will-change:opacity}
+@keyframes ludo-breath-o{0%,100%{opacity:0}50%{opacity:1}}
 @keyframes ludo-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-14%)}}
 .ludo-movable{animation:ludo-bob .7s ease-in-out infinite}
 @keyframes ludo-goal{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
@@ -790,8 +794,12 @@ export default function Ludo() {
             <div className="relative rounded-[22px] p-2 shadow-[0_22px_50px_-12px_rgba(0,0,0,0.9)]"
                 style={{ background: 'linear-gradient(145deg,#fde68a,#f59e0b 40%,#b45309 75%,#fbbf24)' }}>
                 {/* frame bulbs */}
-                {[...Array(9)].map((_, i) => <span key={`bt${i}`} className="ludo-bulb absolute w-1.5 h-1.5 rounded-full" style={{ top: 2.5, left: `${6 + i * 11}%`, animationDelay: `${i * 0.27}s` }} />)}
-                {[...Array(9)].map((_, i) => <span key={`bb${i}`} className="ludo-bulb absolute w-1.5 h-1.5 rounded-full" style={{ bottom: 2.5, left: `${6 + i * 11}%`, animationDelay: `${i * 0.27 + 1.2}s` }} />)}
+                {[0, 1].map((grp) => (
+                    <div key={`bulbs${grp}`} className="ludo-bulbs absolute inset-0 pointer-events-none" style={{ animationDelay: `${grp * 1.2}s` }}>
+                        {[...Array(9)].map((_, i) => (i % 2 === grp) && <span key={`bt${i}`} className="ludo-bulb-dot absolute w-1.5 h-1.5 rounded-full" style={{ top: 2.5, left: `${6 + i * 11}%` }} />)}
+                        {[...Array(9)].map((_, i) => (i % 2 !== grp) && <span key={`bb${i}`} className="ludo-bulb-dot absolute w-1.5 h-1.5 rounded-full" style={{ bottom: 2.5, left: `${6 + i * 11}%` }} />)}
+                    </div>
+                ))}
                 <div ref={boardRef} className="relative" style={{ width: boardPx, height: boardPx }}>
                     <div className="absolute inset-0 rounded-2xl overflow-hidden" style={{ background: '#fff8ef' }}>
                     <svg viewBox="0 0 15 15" className="absolute inset-0 w-full h-full">
@@ -883,7 +891,8 @@ export default function Ludo() {
                                 style={{ width: W, height: H }} data-fx="off" aria-label={`${t.c} token ${t.tIdx + 1}`}>
                                 <div className={t.mv ? 'ludo-movable' : ''} style={{ position: 'absolute', left: (W - tw) / 2, bottom: 0, width: tw, height: th }}>
                                     <div key={flying ? `f${flying}` : `h${hop?.n || 0}`} className={flying ? 'ludo-fly' : hop ? (hop.big ? 'ludo-hop-big' : 'ludo-hop') : ''} style={{ width: '100%', height: '100%' }}>
-                                        <svg viewBox="0 0 20 25" className="w-full h-full overflow-visible" style={t.mv ? { filter: `drop-shadow(0 0 3px #fff) drop-shadow(0 0 4px ${hex})` } : undefined}>
+                                        {t.mv && <span className="absolute pointer-events-none rounded-full" style={{ left: '-30%', right: '-30%', top: '-10%', bottom: '-10%', background: `radial-gradient(circle at 50% 45%, #ffffffcc 0%, ${hex}88 35%, transparent 68%)` }} />}
+                                        <svg viewBox="0 0 20 25" className="relative w-full h-full overflow-visible">
                                             <ellipse cx="10" cy="23.3" rx="6.5" ry="1.8" fill="#000" opacity="0.3" />
                                             <path d="M10 24 C4 17 2.5 13 2.5 9.5 A7.5 7.5 0 0 1 17.5 9.5 C17.5 13 16 17 10 24 Z" fill={hex} stroke="#fff" strokeWidth="1.4" />
                                             <path d="M10 24 C5.5 18.5 4 15 3.6 12.5 Q10 16 16.4 12.5 C16 15 14.5 18.5 10 24 Z" fill="#000" opacity="0.18" />

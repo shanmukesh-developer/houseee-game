@@ -173,7 +173,7 @@ export default function Home() {
 
     return (
         <div className="min-h-screen pb-32 text-white">
-            <div className="pointer-events-none fixed inset-0 -z-10 hub-backdrop" />
+            <div className="pointer-events-none fixed inset-0 -z-10 hub-backdrop" style={{ transform: 'translateZ(0)', contain: 'strict' }} />
 
             {/* Top bar: player identity like a game profile */}
             <header className="sticky top-0 z-30 px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 bg-[#070b18]/[0.97]">

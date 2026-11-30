@@ -61,7 +61,7 @@ const FELT_NOISE = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="ht
 const ROOM_PATTERN = 'repeating-linear-gradient(45deg, rgba(255,255,255,0.018) 0 2px, transparent 2px 14px), repeating-linear-gradient(-45deg, rgba(255,255,255,0.018) 0 2px, transparent 2px 14px)';
 export function TableFelt() {
     return (
-        <div className="absolute inset-0 pointer-events-none">
+        <div className="absolute inset-0 pointer-events-none" style={{ transform: 'translateZ(0)', contain: 'strict' }}>
             {/* lounge around the table */}
             <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 80% 90% at 50% 45%, #10241a 0%, #07130d 55%, #020604 100%)' }} />
             <div className="absolute inset-0" style={{ backgroundImage: ROOM_PATTERN }} />
@@ -183,7 +183,7 @@ export function TimerRing({ secs, size, offset = 0, left }) {
         <svg className="absolute inset-0 -rotate-90 pointer-events-none" width={size} height={size}>
             <circle cx={size / 2} cy={size / 2} r={r} stroke="rgba(0,0,0,0.4)" strokeWidth="5" fill="none" />
             <circle cx={size / 2} cy={size / 2} r={r} stroke={col} strokeWidth="5" fill="none" pathLength="100" strokeDasharray="100" strokeLinecap="round"
-                style={{ transition: 'stroke 0.6s ease', animation: `rummy-ringdash ${secs}s linear forwards`, animationDelay: `-${offset}s` }} />
+                style={{ transition: 'stroke 0.6s ease', animation: `rummy-ringdash ${secs}s steps(${Math.max(8, Math.round(secs * 8))}, end) forwards`, animationDelay: `-${offset}s` }} />
         </svg>
     );
 }

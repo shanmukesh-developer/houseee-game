@@ -139,7 +139,7 @@ const Tile = memo(function Tile({ t, cell, gap, armed, onSmash }) {
     return (
         <motion.div
             className="absolute left-0 top-0"
-            style={{ width: cell, height: cell, zIndex: t.gone ? 1 : 2, cursor: armed ? 'pointer' : undefined }}
+            style={{ width: cell, height: cell, zIndex: t.gone ? 1 : 2, cursor: armed ? 'pointer' : undefined, willChange: 'transform' }}
             initial={t.born ? { x, y, scale: 0, opacity: 0 } : false}
             animate={{ x, y, scale: 1, opacity: 1 }}
             transition={{
@@ -550,7 +550,8 @@ export default function Tile2048() {
     const playing = phase === 'playing';
 
     return (
-        <div className="fixed inset-0 flex flex-col text-white select-none overflow-hidden bg-[radial-gradient(ellipse_at_top,#5c301a_0%,#2a140c_55%,#110705_100%)]">
+        <div className="fixed inset-0 flex flex-col text-white select-none overflow-hidden bg-[#110705]">
+            <div className="absolute inset-0 -z-10 pointer-events-none bg-[radial-gradient(ellipse_at_top,#5c301a_0%,#2a140c_55%,#110705_100%)]" style={{ transform: 'translateZ(0)', contain: 'strict' }} />
             <style>{`
                 .t48-scan{background:repeating-linear-gradient(0deg,rgba(0,0,0,.16) 0px,rgba(0,0,0,.16) 1px,transparent 1px,transparent 3px);}
                 .t48-glow{text-shadow:0 0 12px rgba(255,179,71,.65),0 2px 0 rgba(0,0,0,.45);}

@@ -190,7 +190,7 @@ function Burst({ x, y, color, count = 12, spread = 70, delay = 0 }) {
         <div className="absolute pointer-events-none" style={{ left: x, top: y }}>
             {parts.map((p, k) => (
                 <motion.span key={k} className="absolute block"
-                    style={{ width: p.s, height: p.s, marginLeft: -p.s / 2, marginTop: -p.s / 2, borderRadius: p.round ? '50%' : 2, background: k % 4 === 0 ? '#fff' : color, boxShadow: `0 0 6px ${color}` }}
+                    style={{ width: p.s, height: p.s, marginLeft: -p.s / 2, marginTop: -p.s / 2, borderRadius: p.round ? '50%' : 2, background: k % 4 === 0 ? '#fff' : color, boxShadow: `0 0 6px ${color}`, willChange: 'transform, opacity' }}
                     initial={{ x: 0, y: 0, scale: 0.4, opacity: 1, rotate: 0 }}
                     animate={{ x: p.dx, y: p.dy, scale: [0.4, 1.2, 0], opacity: [1, 1, 0], rotate: 140 }}
                     transition={{ duration: 0.75, delay, ease: [0.15, 0.8, 0.3, 1] }} />
@@ -202,7 +202,7 @@ function Burst({ x, y, color, count = 12, spread = 70, delay = 0 }) {
 function Pop({ x, y, text, color, delay = 0 }) {
     return (
         <motion.div className="absolute pointer-events-none font-display font-black text-xl whitespace-nowrap"
-            style={{ left: x, top: y, color, textShadow: `0 2px 0 rgba(0,0,0,0.5), 0 0 14px ${color}` }}
+            style={{ left: x, top: y, color, textShadow: `0 2px 0 rgba(0,0,0,0.5), 0 0 14px ${color}`, willChange: 'transform, opacity' }}
             initial={{ x: '-50%', y: 0, scale: 0.4, opacity: 0 }}
             animate={{ y: -46, scale: [0.4, 1.25, 1], opacity: [0, 1, 1, 0] }}
             transition={{ duration: 1.3, delay, times: [0, 0.2, 0.75, 1], ease: 'easeOut' }}>
@@ -216,6 +216,7 @@ const Cell = memo(function Cell({ i, v, open, isWin, dim, star, onCell }) {
         <motion.button
             type="button"
             data-fx="off"
+            style={{ willChange: 'transform' }}
             onPointerDown={open ? () => onCell(i) : undefined}
             onClick={e => { if (open && e.detail === 0) onCell(i); }}
             disabled={!open}
@@ -229,10 +230,11 @@ const Cell = memo(function Cell({ i, v, open, isWin, dim, star, onCell }) {
             {star && v && <span className="absolute top-1.5 right-1.5 opacity-90"><StarGem size={14} /></span>}
             {v && (
                 <>
-                    <motion.span className="pointer-events-none absolute inset-2 rounded-[14px] border-2" style={{ borderColor: COLORS[v] }}
+                    <motion.span className="pointer-events-none absolute inset-2 rounded-[14px] border-2" style={{ borderColor: COLORS[v], willChange: 'transform, opacity' }}
                         initial={{ scale: 0.55, opacity: 0.9 }} animate={{ scale: 1.15, opacity: 0 }} transition={{ duration: 0.5, ease: 'easeOut' }} />
                     <motion.div
                         className="w-[74%] h-[74%]"
+                        style={{ willChange: 'transform' }}
                         initial={{ scale: 0.5 }}
                         animate={isWin ? { scale: [1, 1.12, 1] } : { scale: 1, opacity: dim ? 0.3 : 1 }}
                         transition={isWin ? { duration: 1.4, repeat: Infinity, ease: 'easeInOut', delay: 0.8 } : SPRING}
@@ -328,7 +330,7 @@ const FLOATERS = [
 ];
 const Backdrop = memo(function Backdrop() {
     return (
-        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
+        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden style={{ transform: 'translateZ(0)', contain: 'strict' }}>
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#2a3a8f_0%,#0e1440_52%,#060818_100%)]" />
             <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[140%] h-72 bg-[radial-gradient(ellipse_at_center,rgba(34,211,238,0.16),transparent_65%)]" />
             <div className="absolute bottom-0 inset-x-0 h-64 bg-[radial-gradient(ellipse_at_bottom,rgba(217,70,239,0.14),transparent_70%)]" />
@@ -352,7 +354,7 @@ function Shell({ sub, onBack, right, onHelp, children }) {
                 @keyframes ttt-breathe { 0%,100% { opacity: .35; transform: scale(1); } 50% { opacity: 1; transform: scale(1.02); } }
                 .ttt-breathe { animation: ttt-breathe 1.8s ease-in-out infinite; }
                 @keyframes ttt-ready { 0%,100% { opacity: .15; } 50% { opacity: .7; } }
-                .ttt-ready { animation: ttt-ready 2.2s ease-in-out infinite; }
+                .ttt-ready { animation: ttt-ready 2.2s ease-in-out infinite; will-change: opacity; }
                 @keyframes ttt-dot { 0%,80%,100% { opacity: .2; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
                 .ttt-dot { display:inline-block; animation: ttt-dot 1.1s ease-in-out infinite; }
                 @keyframes ttt-float { 0%,100% { transform: translate3d(0,0,0) rotate(var(--r)); } 50% { transform: translate3d(10px,-22px,0) rotate(calc(var(--r) + 14deg)); } }

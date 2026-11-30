@@ -123,7 +123,7 @@ const BOKEH_BG = Array.from({ length: 14 }, (_, i) => {
 }).join(', ');
 const Backdrop = memo(function Backdrop() {
     return (
-        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden>
+        <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none" aria-hidden style={{ transform: 'translateZ(0)', contain: 'strict' }}>
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,#1d6f8f_0%,#0d2f4f_45%,#071427_100%)]" />
             <div className="absolute inset-x-0 bottom-0 h-1/2 bg-[radial-gradient(ellipse_at_bottom,rgba(56,182,255,0.18),transparent_70%)]" />
             <div className="absolute inset-0" style={{ backgroundImage: BOKEH_BG }} />
@@ -140,7 +140,8 @@ const Glass = memo(function Glass({ i, tube, w, h, selected, done, hint, shaking
             data-fx="off"
             onPointerDown={() => onTapIdx(i)}
             className={`relative touch-manipulation ${shaking ? 'sm-shake' : ''}`}
-            style={{ width: w, height: h + 18, opacity: hidden ? 0 : 1 }}
+            // own GPU layer: lifting / liquid animations repaint only this glass, never the screen
+            style={{ width: w, height: h + 18, opacity: hidden ? 0 : 1, willChange: 'transform', contain: 'layout paint' }}
             animate={{ y: selected ? -18 : 0 }}
             transition={{ type: 'spring', stiffness: 520, damping: 26 }}
             aria-label="glass"
@@ -444,10 +445,10 @@ export default function ColorPour() {
                 return (
                     <>
                         {pour.stream && (
-                            <span className="cp-stream fixed pointer-events-none rounded-full" style={{ zIndex: 60, left: pour.tx - 3.5, top: pour.ty - h * 0.12, width: 7, height: h * 0.12 + h * 0.75,
+                            <span className="cp-stream fixed pointer-events-none rounded-full" style={{ willChange: 'transform', zIndex: 60, left: pour.tx - 3.5, top: pour.ty - h * 0.12, width: 7, height: h * 0.12 + h * 0.75,
                                 background: `linear-gradient(90deg, ${C.dark}, ${C.light} 50%, ${C.dark})` }} />
                         )}
-                        <motion.div className="fixed pointer-events-none" style={{ zIndex: 61, left: s.left, top: s.top + 18, width: w, height: h }}
+                        <motion.div className="fixed pointer-events-none" style={{ zIndex: 61, left: s.left, top: s.top + 18, width: w, height: h, willChange: 'transform' }}
                             initial={{ x: 0, y: -18, rotate: 0 }}
                             animate={pour.back ? { x: 0, y: 0, rotate: 0 } : { x: pour.dx, y: pour.dy, rotate: pour.rot }}
                             transition={{ duration: pour.back ? 0.24 : 0.27, ease: [0.3, 0.8, 0.3, 1] }}>
