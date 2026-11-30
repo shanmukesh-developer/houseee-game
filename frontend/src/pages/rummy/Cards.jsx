@@ -67,47 +67,78 @@ export function CardDefs() {
     );
 }
 
-function FaceEmblem({ r, s, col }) {
-    const cx = 57, cy = 70;
-    const red = isRed(s);
-    let art;
-    if (r === 13) {
-        art = (
-            <g>
-                <polygon points={`${cx - 14},${cy + 6} ${cx - 15},${cy - 9} ${cx - 7},${cy - 1} ${cx},${cy - 14} ${cx + 7},${cy - 1} ${cx + 15},${cy - 9} ${cx + 14},${cy + 6}`}
-                    fill="url(#rmy-gold)" stroke={col} strokeWidth="1.4" strokeLinejoin="round" />
-                <rect x={cx - 14.5} y={cy + 5} width="29" height="7" rx="2" fill={col} />
-                {[[cx - 15, cy - 9], [cx, cy - 14], [cx + 15, cy - 9]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="2.4" fill={col} />)}
-                <circle cx={cx} cy={cy + 8.5} r="1.8" fill="#f0c23a" />
-            </g>
-        );
-    } else if (r === 12) {
-        art = (
-            <g>
-                {[0, 1, 2, 3, 4].map((i) => {
-                    const a = (i * 72 - 90) * (Math.PI / 180);
-                    return <circle key={i} cx={cx + Math.cos(a) * 7.5} cy={cy - 2 + Math.sin(a) * 7.5} r="6.6" fill={col} opacity="0.9" />;
-                })}
-                <circle cx={cx} cy={cy - 2} r="5.2" fill="url(#rmy-gold)" stroke={col} strokeWidth="0.8" />
-                <path d={`M${cx} ${cy + 8} Q${cx - 2} ${cy + 14} ${cx} ${cy + 17}`} stroke={col} strokeWidth="1.6" fill="none" />
-                <path d={`M${cx} ${cy + 13} q-6 -1 -8 -5 q6 0 8 5z`} fill={col} opacity="0.8" />
-            </g>
-        );
-    } else {
-        art = (
-            <g>
-                <path d={`M${cx - 12} ${cy - 14} H${cx + 12} V${cy} Q${cx + 12} ${cy + 10} ${cx} ${cy + 15} Q${cx - 12} ${cy + 10} ${cx - 12} ${cy} Z`}
-                    fill="url(#rmy-gold)" stroke={col} strokeWidth="1.5" />
-                <path d={`M${cx - 12} ${cy - 6} L${cx + 4} ${cy - 14} H${cx + 12} L${cx - 12} ${cy + 2} Z`} fill={col} opacity="0.85" />
-                <SuitShape s={s} x={cx - 4} y={cy - 2} size={11} fill={col} />
-            </g>
-        );
-    }
+// Court cards: an original double-ended figure in a gold-lined frame (like real playing
+// cards) instead of a single icon. King = crown + beard, Queen = tiara + long hair,
+// Jack = feathered cap. Robes take the suit colour; the top half is mirrored below.
+const ROBES = {
+    red: { main: '#c8213f', dark: '#8e1028', trim: '#f2c14e', accent: '#1f3f8f' },
+    black: { main: '#24345a', dark: '#141e36', trim: '#f2c14e', accent: '#b4232f' },
+};
+function CourtHalf({ r, s, red }) {
+    const R = red ? ROBES.red : ROBES.black;
+    const skin = '#f3cfaa', skinShade = '#e0b18a', hair = r === 12 ? '#6b3b1f' : '#3b2414';
     return (
         <g>
-            <circle cx={cx} cy={cy} r="23" fill={red ? 'url(#rmy-medal-r)' : 'url(#rmy-medal-b)'} stroke={col} strokeWidth="1.8" />
-            <circle cx={cx} cy={cy} r="19.5" fill="none" stroke="#c99a1e" strokeWidth="1" strokeDasharray="2 2.2" />
-            {art}
+            {/* robe + shoulders */}
+            <path d="M3 58 C5 46 12 40 20 38 L42 38 C50 40 57 46 59 58 Z" fill={R.main} />
+            <path d="M3 58 C5 50 9 46 14 44 L18 58 Z" fill={R.dark} opacity="0.55" />
+            <path d="M59 58 C57 50 53 46 48 44 L44 58 Z" fill={R.dark} opacity="0.55" />
+            {/* gold collar + centre band */}
+            <path d="M20 38 Q31 47 42 38 L39 44 Q31 51 23 44 Z" fill={R.trim} stroke={R.dark} strokeWidth="0.6" />
+            <rect x="28.6" y="46" width="4.8" height="12" fill={R.trim} />
+            <SuitShape s={s} x={25} y={47} size={12} fill={red ? '#fff3f3' : '#f4f6ff'} />
+            {r === 13 && <path d="M8 58 L12 47 L15 58" fill={R.accent} opacity="0.85" />}
+            {/* neck + head */}
+            <rect x="27.5" y="31" width="7" height="8" rx="2" fill={skinShade} />
+            {r === 12 && <path d="M18 24 C17 34 19 42 23 46 L26 40 C22 36 21 30 22 24 Z M44 24 C45 34 43 42 39 46 L36 40 C40 36 41 30 40 24 Z" fill={hair} />}
+            <ellipse cx="31" cy="23.5" rx="8.6" ry="9.6" fill={skin} />
+            <path d="M22.6 21 C23 13 39 13 39.4 21 C36 17.5 26 17.5 22.6 21 Z" fill={hair} />
+            {/* eyes, nose, mouth */}
+            <ellipse cx="27.7" cy="23.2" rx="1.15" ry="1.35" fill="#2a1a10" />
+            <ellipse cx="34.3" cy="23.2" rx="1.15" ry="1.35" fill="#2a1a10" />
+            <path d="M31 24.5 L30 28 L31.6 28" stroke={skinShade} strokeWidth="0.9" fill="none" strokeLinecap="round" />
+            {r === 13 ? (
+                // king: full beard + moustache
+                <path d="M23.4 26 C23.6 33 27 36.5 31 36.5 C35 36.5 38.4 33 38.6 26 C36.5 29.5 34 30.5 31 30.3 C28 30.5 25.5 29.5 23.4 26 Z" fill={hair} />
+            ) : (
+                <path d="M28.6 30.2 Q31 31.8 33.4 30.2" stroke="#b5533c" strokeWidth="1.1" fill="none" strokeLinecap="round" />
+            )}
+            {/* headwear */}
+            {r === 13 && (
+                <g>
+                    <path d="M21.5 15 L23 5 L27 10.5 L31 2.5 L35 10.5 L39 5 L40.5 15 Z" fill="url(#rmy-gold)" stroke="#8a5a12" strokeWidth="0.8" strokeLinejoin="round" />
+                    <rect x="21.5" y="13.4" width="19" height="3.2" rx="1" fill={R.accent} />
+                    {[[23, 5], [31, 2.5], [39, 5]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="1.5" fill="#fff6d6" stroke="#8a5a12" strokeWidth="0.5" />)}
+                </g>
+            )}
+            {r === 12 && (
+                <g>
+                    <path d="M22 15.5 Q31 6.5 40 15.5 Q31 12 22 15.5 Z" fill="url(#rmy-gold)" stroke="#8a5a12" strokeWidth="0.7" />
+                    {[24.5, 31, 37.5].map((x, i) => <circle key={i} cx={x} cy={i === 1 ? 9.6 : 12.3} r={i === 1 ? 2 : 1.4} fill={i === 1 ? R.accent : '#fff6d6'} stroke="#8a5a12" strokeWidth="0.4" />)}
+                </g>
+            )}
+            {r === 11 && (
+                <g>
+                    <path d="M20.5 17 C21 9.5 41 9.5 41.5 17 Z" fill={R.main} stroke={R.dark} strokeWidth="0.7" />
+                    <rect x="20.5" y="15" width="21" height="3" rx="1.2" fill={R.trim} />
+                    <path d="M38 11 C43 4 50 3 53 5 C48 6 44 9 40.5 13 Z" fill={R.accent} />
+                </g>
+            )}
+        </g>
+    );
+}
+function FaceEmblem({ r, s }) {
+    const red = isRed(s);
+    // frame centred between the two corner indexes, like a real card: x 22..78, y 12..128
+    return (
+        <g>
+            <rect x="22" y="12" width="56" height="116" rx="5" fill={red ? '#fff2ee' : '#f2f4fb'} stroke="#c9a04a" strokeWidth="1.3" />
+            <rect x="24.5" y="14.5" width="51" height="111" rx="3.5" fill="none" stroke="#c9a04a" strokeWidth="0.5" opacity="0.7" />
+            <svg x="22" y="12" width="56" height="116" viewBox="3 0 56 116" overflow="hidden">
+                <CourtHalf r={r} s={s} red={red} />
+                <g transform="rotate(180 31 58)"><CourtHalf r={r} s={s} red={red} /></g>
+                <line x1="2" y1="58" x2="60" y2="58" stroke="#c9a04a" strokeWidth="0.8" />
+            </svg>
         </g>
     );
 }
@@ -181,7 +212,7 @@ export const PlayingCard = React.memo(function PlayingCard({ card, wr, w = 50, b
         </g>
     );
     let center;
-    if (card.r >= 11) center = <FaceEmblem r={card.r} s={card.s} col={col} />;
+    if (card.r >= 11) center = <FaceEmblem r={card.r} s={card.s} />;
     else if (card.r === 1) center = (
         <g>
             <circle cx="57" cy="70" r="25" fill="none" stroke={col} strokeOpacity="0.22" strokeWidth="1.5" />

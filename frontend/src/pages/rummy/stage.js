@@ -123,14 +123,24 @@ export function useFx() {
 }
 
 // ── hand layout ─────────────────────────────────────────────────
+export const FRAME = 7; // px of frame around a meld
 export function handLayout(groups, W, cw) {
     const n = groups.reduce((t, g) => t + g.length, 0);
     const ch = Math.round(cw * 1.4);
     const ng = groups.length;
-    let gap = Math.round(cw * 0.2);
-    let step = n > 1 ? (W - cw - gap * (ng - 1)) / (n - 1) : 0;
-    if (n > 1 && step < cw * 0.3) { gap = 5; step = (W - cw - gap * (ng - 1)) / (n - 1); }
-    step = Math.min(step, cw * 0.66);
+    let gap, step;
+    // framed layout: groups sit apart so a border can wrap each whole meld
+    // (gap = what the last card sticks out past the step + room for two frame edges)
+    if (n > ng && ng > 1) {
+        const fs = Math.min((W - cw - (cw + FRAME * 2) * (ng - 1)) / (n - ng), cw * 0.66);
+        if (fs >= cw * 0.3) { step = fs; gap = cw - fs + FRAME * 2; }
+    }
+    if (step === undefined) {
+        gap = Math.round(cw * 0.2);
+        step = n > 1 ? (W - cw - gap * (ng - 1)) / (n - 1) : 0;
+        if (n > 1 && step < cw * 0.3) { gap = 5; step = (W - cw - gap * (ng - 1)) / (n - 1); }
+        step = Math.min(step, cw * 0.66);
+    }
     const total = cw + step * Math.max(0, n - 1) + gap * Math.max(0, ng - 1);
     let x = (W - total) / 2;
     const items = {};
@@ -140,7 +150,7 @@ export function handLayout(groups, W, cw) {
         const x0 = x;
         gr.forEach((id, k) => { items[id] = { x, gi, k, order: order++ }; x += step; });
         const lastX = x - step;
-        spans.push({ x0, x1: gi === ng - 1 ? lastX + cw : lastX + step + gap * 0.5, lastX });
+        spans.push({ x0, x1: gi === ng - 1 ? lastX + cw : lastX + step + gap * 0.5, lastX, right: lastX + cw });
         x += gap;
     });
     return { items, spans, cw, ch, step, gap };
@@ -249,3 +259,11 @@ export function usePauseOnHide(onResume) {
         return () => document.removeEventListener('visibilitychange', f);
     }, []);
 }
+
+// meld frame colours (pure sequence · sequence · set · one card away)
+const FRAME_STYLE = {
+    pure: { color: '#34d399' }, seq: { color: '#38bdf8' }, set: { color: '#fbbf24' },
+    almostSeq: { color: '#7dd3fc', dashed: true }, almostSet: { color: '#fcd34d', dashed: true },
+};
+export const meldFrame = (kind) => FRAME_STYLE[kind] || null;
+

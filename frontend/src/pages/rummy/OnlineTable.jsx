@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, X, Copy, Check, Bot, Play, UserPlus, WifiOff, Crown, Wand2, BookOpen, Mic, MicOff, Share2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { playSound } from '../../utils/audio';
+
 import { reportGame } from '../../utils/rewards';
+import { rsfx } from './sfx';
 import { isJoker, checkDeclaration, groupsDeadwood, orderGroup, sortGroups, rankLabel, autoArrange, groupKind, declareProgress } from './engine';
 import { PlayingCard, CardBack } from './Cards';
 import {
     LandscapeStage, FlightLayer, FxLayer, TimerRing, TurnClock, Avatar, HandFan, MiniGroups, BountyPill, RoundEndCard, CoachBar,
 } from './common';
-import { useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, clamp } from './stage';
+import { useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, clamp, meldFrame } from './stage';
 import { IndianRules } from './IndianTable';
 import { useVoiceRelay } from './voice';
 import { forgetActiveRoom } from '../../utils/activeRoom';
@@ -28,7 +29,7 @@ function shareInvite(code, host) {
 
 // ── 13-card rummy with friends (server-authoritative; this only renders + sends intents) ──
 const quiet = { haptic: false, shakeScreen: false };
-const tickSound = () => playSound('tick', quiet);
+const tickSound = () => rsfx('tick', quiet);
 const LABEL = {
     pure: { long: 'Pure sequence ✓', short: 'Pure seq ✓', cls: 'bg-emerald-400/90 text-emerald-950' },
     seq: { long: 'Sequence', short: 'Sequence', cls: 'bg-sky-400/90 text-sky-950' },
@@ -106,7 +107,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     const exitRef = useRef({ onLeaveHome, onLeaveLobby });
     useEffect(() => { exitRef.current = { onLeaveHome, onLeaveLobby }; });
 
-    const cw = Math.round(clamp(H * 0.19, 46, 90));
+    const cw = Math.round(clamp(H * 0.215, 48, 96)); // bigger cards
     const LIFT = 14;
     const pw = Math.round(clamp(H * 0.15, 40, 70));
     const AW = Math.round(clamp(H * 0.2, 66, 104));
@@ -132,7 +133,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         if (ev.type === 'deal') {
             setDealing(true);
             clearFlights();
-            playSound('draw', { shakeScreen: false });
+            rsfx('deal', { haptic: false });
             const order = vv.seats.filter((s) => s.status === 'active');
             const ps = [];
             for (let k = 0; k < 13; k++) {
@@ -143,13 +144,13 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             }
             await Promise.all(ps);
             setDealing(false);
-            playSound('mark', quiet);
+            rsfx('mark', quiet);
             showBanner(`Wild joker: ${vv.cut?.joker ? 'A (joker cut)' : rankLabel(vv.wr)}`);
             return;
         }
         if (ev.type === 'draw') {
             const from = center(ev.src === 'open' ? pileRef.current : deckRef.current);
-            playSound('pop', quiet);
+            rsfx('pop', quiet);
             if (ev.seat === myId) {
                 const drawn = vv.hand.find((c) => !groupsRef.current.flat().includes(c.id)) || null;
                 if (!drawn) return;
@@ -169,22 +170,22 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         if (ev.type === 'discard' || ev.type === 'declare') {
             if (ev.card && ev.seat !== myId) {
                 hide(ev.card.id, true);
-                playSound('place', quiet);
+                rsfx('place', quiet);
                 await fly(center(seatEl(ev.seat)), center(pileRef.current), ev.card, true, 0.38, pw);
                 hide(ev.card.id, false);
             } else if (ev.card && ev.seat === myId && ev.auto) {
                 showToast('Time up — auto play');
             }
             if (ev.type === 'declare') {
-                if (ev.valid) { playSound('combo'); burst(center(seatEl(ev.seat)), { n: 24, spread: 100 }); showBanner(ev.seat === myId ? 'Valid declaration!' : `${nameOf(vv, ev.seat)} declared!`); }
-                else { playSound('error'); showBanner(ev.seat === myId ? 'Invalid declaration · 80 pts' : `${nameOf(vv, ev.seat)}: wrong show (80)`, 'red'); if (ev.seat === myId && ev.reason) showToast(ev.reason); }
+                if (ev.valid) { rsfx('combo'); burst(center(seatEl(ev.seat)), { n: 24, spread: 100 }); showBanner(ev.seat === myId ? 'Valid declaration!' : `${nameOf(vv, ev.seat)} declared!`); }
+                else { rsfx('error'); showBanner(ev.seat === myId ? 'Invalid declaration · 80 pts' : `${nameOf(vv, ev.seat)}: wrong show (80)`, 'red'); if (ev.seat === myId && ev.reason) showToast(ev.reason); }
             }
             return;
         }
         if (ev.type === 'drop') {
             const who = ev.seat === myId ? 'You' : nameOf(vv, ev.seat);
             showBanner(ev.why === 'left' ? `${who} left the table` : ev.why === 'offline' ? `${who} dropped (offline)` : `${who} dropped`, 'plain');
-            playSound('tap', quiet);
+            rsfx('tap', quiet);
         }
     };
 
@@ -214,14 +215,14 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         if (isNew) animate(vv, ev);
         setG(g);
         setV(vv);
-        if (prev && prev.turn !== vv.turn && vv.turn === myId && vv.phase === 'play') playSound('turn', { shakeScreen: false });
+        if (prev && prev.turn !== vv.turn && vv.turn === myId && vv.phase === 'play') rsfx('turn', { shakeScreen: false });
         if (vv.phase === 'over' && vv.results && reported.current !== vv.results.round) {
             reported.current = vv.results.round;
             const won = vv.results.winnerId === myId;
             const inRound = vv.results.rows.some((r) => r.id === myId);
             if (inRound) {
                 reportGame(won ? 'win' : 'lose');
-                playSound(won ? 'win' : 'lose');
+                rsfx(won ? 'win' : 'lose');
             }
         }
     };
@@ -232,7 +233,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     useEffect(() => {
         if (!socket || !roomCode || !myId) return undefined;
         const st = (vv) => onStateRef.current(vv);
-        const er = (m) => { playSound('error', quiet); showToast(String(m)); };
+        const er = (m) => { rsfx('error', quiet); showToast(String(m)); };
         const gone = () => { forgetTable(); exitRef.current.onLeaveLobby(); };
         const hello = () => { rememberTable(roomCode); socket.emit('rummyHello', { roomCode, userId: myId }); };
         socket.on('rummyState', st);
@@ -270,12 +271,12 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         if (!card) return;
         const from = center(document.querySelector(`[data-rcard="${id}"]`));
         hide(id, true);
-        playSound('place', { shakeScreen: false });
+        rsfx('place', { shakeScreen: false });
         fly(from, center(pileRef.current), card, true, 0.36, pw).then(() => hide(id, false));
     };
     const userDiscard = (id) => {
         if (!canDiscard || !id) return;
-        if (id === v.drawnOpenId) { showToast("You can't discard the card you just picked from the open pile"); playSound('error', quiet); return; }
+        if (id === v.drawnOpenId) { showToast("You can't discard the card you just picked from the open pile"); rsfx('error', quiet); return; }
         setSelected([]);
         flyOut(id);
         send('rummyDiscard', { cardId: id });
@@ -316,7 +317,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     };
 
     // ── arranging ───────────────────────────────────────────────
-    const toggleSelect = (id) => { setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id])); playSound('tap', quiet); };
+    const toggleSelect = (id) => { setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id])); rsfx('tap', quiet); };
     const sortHand = () => {
         if (!v || !v.hand.length) return;
         if (autoRef.current && smartNext) {
@@ -330,7 +331,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         }
         setSmartNext((x) => !x);
         setSelected([]);
-        playSound('mark', { shakeScreen: false });
+        rsfx('mark', { shakeScreen: false });
     };
     const pauseAuto = () => { if (autoRef.current) { autoRef.current = false; showToast('Auto-arrange paused · tap ✨ to turn it back on'); } };
     const groupSelected = () => {
@@ -345,7 +346,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         pauseAuto();
         setG(rest.filter((gr) => gr.length));
         setSelected([]);
-        playSound('mark', { shakeScreen: false });
+        rsfx('mark', { shakeScreen: false });
     };
     const moveSel = (dir) => {
         if (selected.length !== 1) { showToast('Tap one card to move it'); return; }
@@ -361,7 +362,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
         else if (gi < gs.length - 1) { gs[gi].splice(k, 1); gs[gi + 1].unshift(id); } else return;
         pauseAuto();
         setG(gs.filter((gr) => gr.length));
-        playSound('move', quiet);
+        rsfx('move', quiet);
     };
     const { drag, onCardDown } = useCardDrag({
         enabled: (id) => !!vRef.current && vRef.current.phase === 'play' && !dealing && !hidden.has(id),
@@ -377,7 +378,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
             const next = reorderDrop(groupsRef.current, id, p.x - hr.left, L);
             if (JSON.stringify(next) !== JSON.stringify(groupsRef.current)) pauseAuto();
             setG(next);
-            playSound('move', quiet);
+            rsfx('move', quiet);
         },
     });
 
@@ -618,6 +619,7 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                     <HandFan
                         handRef={setHandEl} groups={shownGroups} cmap={cmap} wr={wr} L={L} width="100%" height={L.ch + LIFT + 22}
                         lift={LIFT} selected={selected} hidden={hidden} glowId={null} drag={drag} onCardDown={onCardDown} isBounty={isBounty}
+                        frameOf={(gr) => meldFrame(groupKind(gr.map((id) => cmap[id]).filter(Boolean), wr))}
                         footer={(gr, gi, sp) => {
                             if (gr.length < 2) return null;
                             const k = groupKind(gr.map((id) => cmap[id]).filter(Boolean), wr);
@@ -630,7 +632,8 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                         }}
                     />
                 </div>
-                <div className="shrink-0 flex flex-col gap-2 w-[164px]">
+                {/* actions float above the hand on the right, so the hand gets the full table width */}
+                <div className="absolute right-3 bottom-full mb-1 z-20 flex flex-col gap-2 w-[164px]">
                     <div className="flex justify-between">
                         <Tool icon={smartNext ? Wand2 : ArrowDownUp} label={smartNext ? 'Auto-group' : 'Sort by suit'} onClick={sortHand} disabled={dealing || !hand.length} />
                         <Tool icon={Layers} label="Group" onClick={groupSelected} disabled={selected.length < 2} />

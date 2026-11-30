@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronUp, RotateCcw, Layers, ArrowDownUp, BookOpen, X, HelpCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { playSound } from '../../utils/audio';
+
 import { reportGame } from '../../utils/rewards';
+import { rsfx } from './sfx';
 import { shuffle } from './engine';
 import {
     buildMeldDeck, handValue, analyzeMeld, makeMeld, meldWith, swapTarget, meldAfterSwap,
@@ -23,16 +24,16 @@ const TURN_SECS = 50;
 const MAX_TURNS = 500;
 const SEEN_KEY = 'sv_seen_rummy';
 const BOT_POOL = [
-    { name: 'Arjun', avatar: '🦁', color: '#f59e0b' },
-    { name: 'Meera', avatar: '🦚', color: '#22d3ee' },
-    { name: 'Kabir', avatar: '🐯', color: '#f472b6' },
-    { name: 'Isha', avatar: '🦋', color: '#a78bfa' },
-    { name: 'Rohan', avatar: '🐺', color: '#60a5fa' },
-    { name: 'Zara', avatar: '🦊', color: '#fb923c' },
+    { name: 'Arjun', avatar: 'a4', color: '#f59e0b' },
+    { name: 'Meera', avatar: 'a9', color: '#22d3ee' },
+    { name: 'Kabir', avatar: 'a6', color: '#f472b6' },
+    { name: 'Isha', avatar: 'a11', color: '#a78bfa' },
+    { name: 'Rohan', avatar: 'a5', color: '#60a5fa' },
+    { name: 'Zara', avatar: 'a12', color: '#fb923c' },
 ];
 const SUITS4 = ['S', 'H', 'C', 'D'];
 const quiet = { haptic: false, shakeScreen: false };
-const tickSound = () => playSound('tick', quiet);
+const tickSound = () => rsfx('tick', quiet);
 
 // biggest table-card width that lets all melds fit the meld area
 function meldCardWidth(melds, aw, ah) {
@@ -137,7 +138,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (pi === 0) {
             showBanner(`Bounty claimed! +${BONUS}`, 'gold', 1500);
             burst(at, { n: 22, spread: 90 });
-            playSound('coin', quiet);
+            rsfx('coin', quiet);
         } else {
             showBanner(`${g.players[pi].name} grabbed the bounty`, 'plain', 1300);
         }
@@ -211,7 +212,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         setModal(null);
         const bountyWon = g.bounty.by === 0 ? BONUS : 0;
         setSummary({ rows, wi, how, pot, xp, levelsGained, trophies: won ? tier.trophies : 0, bountyWon, delta: (won ? pot - tier.entry : -tier.entry) + bountyWon });
-        playSound(won ? 'win' : 'lose');
+        rsfx(won ? 'win' : 'lose');
         rerender();
     };
 
@@ -225,7 +226,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         g.mustUse = new Set();
         rerender();
         if (g.players[g.turn].isBot) botTurn(rid);
-        else playSound('turn', { shakeScreen: false });
+        else rsfx('turn', { shakeScreen: false });
     };
     const advance = (rid) => {
         const g = G.current;
@@ -252,7 +253,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (!card) { endRound(rid, null, 'limit'); return; }
         g.hidden.add(card.id);
         rerender();
-        playSound('pop', quiet);
+        rsfx('pop', quiet);
         await fly(from, geom.center(oppRefs.current[pi]), card, src === 'open', 0.4, Math.round(pw * 0.8));
         if (stale(rid)) return;
         g.hidden.delete(card.id);
@@ -277,7 +278,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
                 await Promise.all(cards.map((c, i) => sleep(i * 55).then(() => fly(av(), to, c, true, 0.36, 40))));
                 if (stale(rid)) return;
                 g.hiddenMelds.delete(m.id);
-                playSound('mark', quiet);
+                rsfx('mark', quiet);
                 burst(to, { n: 8, spread: 40, colors: ['#ffffff', '#d1fae5', '#a7f3d0'] });
                 checkBounty(g, pi, cards, to);
                 rerender();
@@ -292,7 +293,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
                 if (stale(rid)) return;
                 removeFromHand(g, pi, a.ids);
                 g.melds[mi] = nm;
-                playSound('place', quiet);
+                rsfx('place', quiet);
                 checkBounty(g, pi, cards, to);
                 rerender();
             } else if (a.type === 'swap') {
@@ -310,7 +311,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
                 p.hand.push(j);
                 rerender();
                 showBanner(`${p.name} swapped a joker!`, 'gold', 1100);
-                playSound('move', quiet);
+                rsfx('move', quiet);
                 checkBounty(g, pi, [c], geom.center(meldNode(a.meldId)));
                 await fly(geom.center(meldNode(a.meldId)), av(), j, true, 0.34, 40);
                 if (stale(rid)) return;
@@ -325,7 +326,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         g.hidden.add(dc.id);
         g.phase = 'passing';
         rerender();
-        playSound('place', quiet);
+        rsfx('place', quiet);
         await fly(from2, geom.center(pileRef.current), dc, true, 0.38, pw);
         if (stale(rid)) return;
         g.hidden.delete(dc.id);
@@ -359,13 +360,14 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
             bounty: { r: 1 + Math.floor(Math.random() * 13), s: SUITS4[Math.floor(Math.random() * 4)], by: null, paid: false },
         };
         G.current = g;
+        rsfx('deal', { haptic: false });
         rerender();
         await sleep(450);
         if (stale(rid)) return;
         // entry fee only once the round really starts (never twice on a remount)
         g.paid = true;
         setChips((c) => c - tier.entry);
-        playSound('draw', { shakeScreen: false });
+        rsfx('draw', { shakeScreen: false });
         let last = Promise.resolve();
         for (let k = 0; k < 13; k++) {
             for (let j = 1; j <= n; j++) {
@@ -387,7 +389,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         await sleep(250);
         if (stale(rid)) return;
         g.myGroups = smartGroups(g.players[0].hand);
-        playSound('mark', quiet);
+        rsfx('mark', quiet);
         rerender();
         const top = g.deck.pop();
         await fly(geom.center(deckRef.current), geom.center(pileRef.current), top, true, 0.38, pw);
@@ -395,7 +397,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         g.open.push(top);
         g.turn = (g.turn + 1) % n;
         showBanner(g.turn === 0 ? 'You start!' : `${g.players[g.turn].name} starts`, 'green', 1500);
-        playSound('turn', { shakeScreen: false });
+        rsfx('turn', { shakeScreen: false });
         await sleep(1100);
         if (stale(rid)) return;
         beginTurn(rid);
@@ -433,7 +435,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (!card) { endRound(rid, null, 'limit'); return; }
         g.hidden.add(card.id);
         rerender();
-        playSound('pop', { shakeScreen: false });
+        rsfx('pop', { shakeScreen: false });
         const L = handLayout(g.myGroups, handSize.w || 400, cw);
         const hr = geom.rect(handElRef.current);
         const it = L.items[card.id];
@@ -451,7 +453,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (!canPlayNow()) return;
         const cards = groupCards(g)[gi];
         if (!cards || !analyzeMeld(cards)) { showToast('That group is not a valid set or sequence'); return; }
-        if (g.players[0].hand.length - cards.length < 1) { showToast('Keep one card to discard at the end of your turn'); playSound('error', { shakeScreen: false }); return; }
+        if (g.players[0].hand.length - cards.length < 1) { showToast('Keep one card to discard at the end of your turn'); rsfx('error', { shakeScreen: false }); return; }
         const rid = roundRef.current;
         const froms = cards.map((c) => geom.center(cardNode(c.id)));
         const m = makeMeld(cards, 0);
@@ -471,7 +473,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (stale(rid)) return;
         g.hiddenMelds.delete(m.id);
         g.busy = false;
-        playSound('combo', { shakeScreen: false });
+        rsfx('combo', { shakeScreen: false });
         burst(to, { n: 14, spread: 60 });
         pop(geom.center(ptsRef.current), `−${handValue(cards)}`, '#86efac');
         checkBounty(g, 0, cards, to);
@@ -484,7 +486,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         if (!canPlayNow()) { if (g && g.turn === 0 && g.phase === 'draw' && !g.busy) showToast('Draw a card first'); return; }
         if (!ids.length) { showToast('Select a card in your hand, then tap a meld'); return; }
         const p = g.players[0];
-        if (!p.hasLaid) { showToast('Lay a meld of your own first, then you can add to table melds'); playSound('error', { shakeScreen: false }); return; }
+        if (!p.hasLaid) { showToast('Lay a meld of your own first, then you can add to table melds'); rsfx('error', { shakeScreen: false }); return; }
         const mi = g.melds.findIndex((m) => m.id === meldId);
         if (mi < 0) return;
         const cards = ids.map((id) => p.hand.find((c) => c.id === id)).filter(Boolean);
@@ -519,7 +521,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
             if (stale(rid)) return;
             g.hidden.delete(j.id);
             g.busy = false;
-            playSound('move', { shakeScreen: false });
+            rsfx('move', { shakeScreen: false });
             burst(jt, { n: 10, spread: 46, colors: ['#c084fc', '#f472b6', '#fde68a'] });
             showToast('Joker is yours — use it in a meld this turn');
             trackMission('swap');
@@ -527,7 +529,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
             return;
         }
         const nm = meldWith(g.melds[mi], cards);
-        if (!nm) { showToast("Those cards don't fit that meld"); playSound('error', { shakeScreen: false }); return; }
+        if (!nm) { showToast("Those cards don't fit that meld"); rsfx('error', { shakeScreen: false }); return; }
         if (p.hand.length - cards.length < 1) { showToast('Keep one card to discard at the end of your turn'); return; }
         g.busy = true;
         const froms = cards.map((c) => geom.center(cardNode(c.id)));
@@ -541,7 +543,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         cards.forEach((c) => { g.hidden.delete(c.id); g.mustUse.delete(c.id); });
         g.turnActions++;
         g.busy = false;
-        playSound('place', { shakeScreen: false });
+        rsfx('place', { shakeScreen: false });
         burst(to, { n: 8, spread: 40 });
         pop(geom.center(ptsRef.current), `−${handValue(cards)}`, '#86efac');
         checkBounty(g, 0, cards, to);
@@ -563,7 +565,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         g.turnActions = 0;
         g.mustUse = new Set();
         setSelected([]);
-        playSound('move', { shakeScreen: false });
+        rsfx('move', { shakeScreen: false });
         showToast('Moves this turn undone');
         rerender();
     };
@@ -575,8 +577,8 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         const card = p.hand.find((c) => c.id === id);
         if (!card) return;
         const pending = p.hand.filter((c) => g.mustUse.has(c.id));
-        if (pending.length) { showToast('Use the swapped joker in a meld this turn (or tap Undo)'); playSound('error', { shakeScreen: false }); return; }
-        if (id === g.drawnOpenId && p.hand.length > 1) { showToast("You can't discard the card you just picked from the pile"); playSound('error', { shakeScreen: false }); return; }
+        if (pending.length) { showToast('Use the swapped joker in a meld this turn (or tap Undo)'); rsfx('error', { shakeScreen: false }); return; }
+        if (id === g.drawnOpenId && p.hand.length > 1) { showToast("You can't discard the card you just picked from the pile"); rsfx('error', { shakeScreen: false }); return; }
         const rid = roundRef.current;
         g.busy = true;
         const from = geom.center(cardNode(id));
@@ -587,7 +589,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         g.phase = 'passing';
         setSelected([]);
         rerender();
-        playSound('place', { shakeScreen: false });
+        rsfx('place', { shakeScreen: false });
         payBounty(g);
         await fly(from, geom.center(pileRef.current), card, true, 0.38, pw);
         if (stale(rid)) return;
@@ -644,14 +646,14 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
     // ── arranging ───────────────────────────────────────────────
     const toggleSelect = (id) => {
         setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
-        playSound('tap', quiet);
+        rsfx('tap', quiet);
     };
     const sortHand = () => {
         const g = G.current;
         if (!g || g.phase === 'deal') return;
         g.myGroups = smartGroups(g.players[0].hand);
         setSelected([]);
-        playSound('mark', { shakeScreen: false });
+        rsfx('mark', { shakeScreen: false });
         rerender();
     };
     const groupSelected = () => {
@@ -667,7 +669,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
         rest.splice(Math.max(0, firstGi), 0, ordered);
         g.myGroups = rest.filter((gr) => gr.length);
         setSelected([]);
-        playSound('mark', { shakeScreen: false });
+        rsfx('mark', { shakeScreen: false });
         rerender();
     };
 
@@ -691,7 +693,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
             if (!hr) return;
             const L = handLayout(g.myGroups, handSize.w || 400, cw);
             g.myGroups = reorderDrop(g.myGroups, id, p.x - hr.left, L);
-            playSound('move', quiet);
+            rsfx('move', quiet);
             rerender();
         },
     });
@@ -703,7 +705,7 @@ function MeldTableInner({ config, chips, setChips, me, onRoundEnd, onLeave, onEx
     };
     const nextRound = () => {
         if (chips < tier.entry) { onLeave(); return; }
-        playSound('coin', { shakeScreen: false });
+        rsfx('coin', { shakeScreen: false });
         startRound();
     };
 

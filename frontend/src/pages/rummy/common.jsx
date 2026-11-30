@@ -258,9 +258,22 @@ const HandCard = React.memo(function HandCard({ id, c, wr, cw, x, y, z, hide, se
     );
 });
 
-export function HandFan({ groups, cmap, wr, L, width, height, lift = 14, selected, hidden, glowId, drag, onCardDown, handRef, footer, strip, isBounty }) {
+export function HandFan({ groups, cmap, wr, L, width, height, lift = 14, selected, hidden, glowId, drag, onCardDown, handRef, footer, strip, isBounty, frameOf }) {
     return (
         <div ref={handRef} className="relative" style={{ width, height }}>
+            {frameOf && groups.map((gr, gi) => {
+                const sp = L.spans[gi];
+                const fr = sp && gr.length > 1 ? frameOf(gr) : null;
+                if (!fr) return null;
+                return (
+                    <div key={`fr${gi}`} className="absolute pointer-events-none" style={{
+                        left: sp.x0 - 6, top: lift - 6, width: sp.right - sp.x0 + 12, height: L.ch + 12, zIndex: 0,
+                        borderRadius: Math.round(L.cw * 0.16), border: `2px ${fr.dashed ? 'dashed' : 'solid'} ${fr.color}`,
+                        background: fr.dashed ? 'transparent' : `linear-gradient(180deg, ${fr.color}26, ${fr.color}0d)`,
+                        boxShadow: fr.dashed ? 'none' : `0 0 14px -2px ${fr.color}99, inset 0 1px 0 rgba(255,255,255,0.25)`,
+                    }} />
+                );
+            })}
             {groups.flat().map((id) => {
                 const c = cmap[id];
                 const it = L.items[id];

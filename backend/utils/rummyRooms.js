@@ -10,7 +10,7 @@ const OFFLINE_DROP_AFTER = 2; // ...and they are dropped after this many auto tu
 const MAX_SEATS = 6;
 const MAX_TURNS = 400;
 const BOT_NAMES = [
-  ['Arjun', '🦁'], ['Meera', '🦚'], ['Kabir', '🐯'], ['Isha', '🦋'], ['Rohan', '🐺'], ['Zara', '🦊'], ['Dev', '🦅'], ['Tara', '🐬'],
+  ['Arjun', 'a4'], ['Meera', 'a9'], ['Kabir', 'a6'], ['Isha', 'a11'], ['Rohan', 'a5'], ['Zara', 'a12'], ['Dev', 'a7'], ['Tara', 'a14'],
 ];
 const SEAT_COLORS = ['#facc15', '#22d3ee', '#f472b6', '#a78bfa', '#60a5fa', '#fb923c'];
 

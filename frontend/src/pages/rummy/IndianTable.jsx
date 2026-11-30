@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, FastForward, BookOpen, X, HelpCircle, Wand2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { playSound } from '../../utils/audio';
+
 import { reportGame } from '../../utils/rewards';
+import { rsfx } from './sfx';
 import {
     buildDeck, shuffle, isJoker, checkDeclaration, groupsDeadwood, orderGroup, sortGroups,
     deadwoodInfo, discardOptions, botDrawChoice, botAfterDraw, rankLabel, meldedIds, SUITS, autoArrange, groupKind, declareProgress,
@@ -15,21 +16,22 @@ import {
 } from './common';
 import {
     useStage, useGeom, inRect, useFlights, useFx, handLayout, reorderDrop, useCardDrag, sleep, useElSize, readSeen, markSeen, usePauseOnHide,
+    meldFrame,
 } from './stage';
 
 // ── 13-Card (Indian points) Rummy table, landscape ──────────────
 const TURN_SECS = 60;
 const SEEN_KEY = 'sv_seen_rummy13';
 const quiet = { haptic: false, shakeScreen: false };
-const tickSound = () => playSound('tick', quiet);
+const tickSound = () => rsfx('tick', quiet);
 const MAX_TURNS = 400;
 const BOT_POOL = [
-    { name: 'Arjun', avatar: '🦁', color: '#f59e0b' },
-    { name: 'Meera', avatar: '🦚', color: '#22d3ee' },
-    { name: 'Kabir', avatar: '🐯', color: '#f472b6' },
-    { name: 'Isha', avatar: '🦋', color: '#a78bfa' },
-    { name: 'Rohan', avatar: '🐺', color: '#60a5fa' },
-    { name: 'Zara', avatar: '🦊', color: '#fb923c' },
+    { name: 'Arjun', avatar: 'a4', color: '#f59e0b' },
+    { name: 'Meera', avatar: 'a9', color: '#22d3ee' },
+    { name: 'Kabir', avatar: 'a6', color: '#f472b6' },
+    { name: 'Isha', avatar: 'a11', color: '#a78bfa' },
+    { name: 'Rohan', avatar: 'a5', color: '#60a5fa' },
+    { name: 'Zara', avatar: 'a12', color: '#fb923c' },
 ];
 const LABEL = {
     pure: { long: 'Pure sequence ✓', short: 'Pure seq ✓', cls: 'bg-emerald-400/90 text-emerald-950' },
@@ -75,7 +77,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     const [smartNext, setSmartNext] = useState(true);
     const meRef = useRef(null);
     const BONUS = 30 * stake;
-    const cw = Math.round(Math.max(46, Math.min(90, H * 0.19)));
+    const cw = Math.round(Math.max(48, Math.min(96, H * 0.215))); // bigger cards
     const LIFT = 14;
     const deckRef = useRef(null);
     const pileRef = useRef(null);
@@ -222,7 +224,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         setSelected([]);
         setModal(null);
         setSummary({ rows, wi, how, wr, cut: g.cut, pot, levelsGained, xp: wi === 0 ? 60 : 20, trophies: wi === 0 ? tier.trophies : 0, bountyWon, delta: rows[0].chips + bountyWon });
-        playSound(wi === 0 ? 'win' : 'lose');
+        rsfx(wi === 0 ? 'win' : 'lose');
         rerender();
     };
 
@@ -237,7 +239,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         g.busy = false;
         rerender();
         if (g.players[g.turn].isBot) botTurn(rid);
-        else playSound('turn', { shakeScreen: false });
+        else rsfx('turn', { shakeScreen: false });
     };
     const advance = (rid) => {
         const g = G.current;
@@ -261,14 +263,14 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         g.hidden.add(card.id);
         setSelected([]);
         rerender();
-        playSound('place', { shakeScreen: false, haptic: pi === 0 });
+        rsfx('place', { shakeScreen: false, haptic: pi === 0 });
         await fly(from, center(pileRef.current), card, true, 0.34, 46);
         if (stale(rid)) return;
         g.hidden.delete(card.id);
         const chk = checkDeclaration(groups, g.wr);
         p.declared = groups;
         if (chk.valid) {
-            playSound('combo');
+            rsfx('combo');
             burst(center(pi === 0 ? meRef.current : oppRefs.current[pi]), { n: pi === 0 ? 26 : 12, spread: pi === 0 ? 110 : 60 });
             showBanner(pi === 0 ? 'Valid declaration!' : `${p.name} declared!`, 'gold');
             rerender();
@@ -279,7 +281,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             p.status = 'wrong';
             p.penalty = 80;
             p.wrongReason = chk.reason;
-            playSound('error');
+            rsfx('error');
             showBanner(pi === 0 ? 'Invalid declaration · 80 pts' : `${p.name}: wrong show (80)`, 'red');
             if (pi === 0) showToast(chk.reason);
             rerender();
@@ -304,7 +306,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (choice === 'drop') {
             applyDrop(g, pi);
             showBanner(`${p.name} dropped`, 'plain');
-            playSound('tap', { haptic: false, shakeScreen: false });
+            rsfx('tap', { haptic: false, shakeScreen: false });
             rerender();
             await sleep(700 * speed());
             if (stale(rid)) return;
@@ -316,7 +318,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (!card) { endRound(rid, null, 'limit'); return; }
         g.hidden.add(card.id);
         rerender();
-        playSound('pop', { haptic: false, shakeScreen: false });
+        rsfx('pop', { haptic: false, shakeScreen: false });
         await fly(from, center(oppRefs.current[pi]), card, choice === 'open', 0.36 * Math.max(speed(), 0.6), 38);
         if (stale(rid)) return;
         g.hidden.delete(card.id);
@@ -331,7 +333,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const dc = applyDiscard(g, pi, act.discard);
         g.hidden.add(dc.id);
         rerender();
-        playSound('place', { haptic: false, shakeScreen: false });
+        rsfx('place', { haptic: false, shakeScreen: false });
         await fly(from2, center(pileRef.current), dc, true, 0.34 * Math.max(speed(), 0.6), 40);
         if (stale(rid)) return;
         g.hidden.delete(dc.id);
@@ -397,10 +399,11 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
             myGroups: [], turnId: 0, turnStart: 0, drawnOpenId: null, lastDrawnId: null, totalTurns: 0, settled: false,
         };
         G.current = g;
+        rsfx('deal', { haptic: false });
         rerender();
         await sleep(450);
         if (stale(rid)) return;
-        playSound('draw', { shakeScreen: false });
+        rsfx('draw', { shakeScreen: false });
         let last = Promise.resolve();
         for (let k = 0; k < 13; k++) {
             for (let j = 1; j <= n; j++) {
@@ -424,7 +427,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (stale(rid)) return;
         g.autoOn = true;
         g.myGroups = autoArrange(g.players[0].hand, wr);
-        playSound('mark', { haptic: false, shakeScreen: false });
+        rsfx('mark', { haptic: false, shakeScreen: false });
         rerender();
         const top = g.deck.pop();
         await fly(center(deckRef.current), center(pileRef.current), top, true, 0.35, 46);
@@ -467,7 +470,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (src === 'open') {
             const top = g.open[g.open.length - 1];
             if (!top) return;
-            if (isJoker(top, g.wr)) { showToast("Jokers can't be picked from the open pile"); playSound('error', { shakeScreen: false }); return; }
+            if (isJoker(top, g.wr)) { showToast("Jokers can't be picked from the open pile"); rsfx('error', { shakeScreen: false }); return; }
         }
         const rid = roundRef.current;
         g.busy = true;
@@ -476,7 +479,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         if (!card) { endRound(rid, null, 'limit'); return; }
         g.hidden.add(card.id);
         rerender();
-        playSound('pop', { shakeScreen: false });
+        rsfx('pop', { shakeScreen: false });
         const L = handLayout(g.myGroups, handSize.w || 400, cw);
         const hr = geom.rect(handElRef.current);
         const it = L.items[card.id];
@@ -491,7 +494,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     const userDiscard = async (id) => {
         const g = G.current;
         if (!canDiscardNow() || !id) return;
-        if (id === g.drawnOpenId) { showToast("You can't discard the card you just picked from the open pile"); playSound('error', { shakeScreen: false }); return; }
+        if (id === g.drawnOpenId) { showToast("You can't discard the card you just picked from the open pile"); rsfx('error', { shakeScreen: false }); return; }
         const rid = roundRef.current;
         g.busy = true;
         const from = center(document.querySelector(`[data-rcard="${id}"]`));
@@ -500,7 +503,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         g.hidden.add(id);
         setSelected([]);
         rerender();
-        playSound('place', { shakeScreen: false });
+        rsfx('place', { shakeScreen: false });
         await fly(from, center(pileRef.current), card, true, 0.34, 46);
         if (stale(rid)) return;
         g.hidden.delete(id);
@@ -516,7 +519,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         applyDrop(g, 0);
         setSelected([]);
         showBanner(`You dropped · ${g.players[0].penalty} pts`, 'plain');
-        playSound('tap', { shakeScreen: false });
+        rsfx('tap', { shakeScreen: false });
         rerender();
         setTimeout(() => advance(rid), 500);
     };
@@ -564,7 +567,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     // ── arranging cards ─────────────────────────────────────────
     const toggleSelect = (id) => {
         setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
-        playSound('tap', { haptic: false, shakeScreen: false });
+        rsfx('tap', { haptic: false, shakeScreen: false });
     };
     const sortHand = () => {
         const g = G.current;
@@ -581,7 +584,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         }
         setSmartNext((v) => !v);
         setSelected([]);
-        playSound('mark', { shakeScreen: false });
+        rsfx('mark', { shakeScreen: false });
         rerender();
     };
     const pauseAuto = (g) => { if (g.autoOn !== false) { g.autoOn = false; showToast('Auto-arrange paused · tap ✨ to turn it back on'); } };
@@ -598,7 +601,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         pauseAuto(g);
         g.myGroups = rest.filter((gr) => gr.length);
         setSelected([]);
-        playSound('mark', { shakeScreen: false });
+        rsfx('mark', { shakeScreen: false });
         rerender();
     };
     const moveSel = (dir) => {
@@ -618,7 +621,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         }
         pauseAuto(g);
         g.myGroups = groups.filter((gr) => gr.length);
-        playSound('move', { haptic: false, shakeScreen: false });
+        rsfx('move', { haptic: false, shakeScreen: false });
         rerender();
     };
 
@@ -634,7 +637,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
         const next = reorderDrop(g.myGroups, id, p.x - hr.left, L);
         if (JSON.stringify(next) !== JSON.stringify(g.myGroups)) pauseAuto(g);
         g.myGroups = next;
-        playSound('move', { haptic: false, shakeScreen: false });
+        rsfx('move', { haptic: false, shakeScreen: false });
         rerender();
     };
     const { drag, onCardDown } = useCardDrag({
@@ -670,7 +673,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
     };
     const nextRound = () => {
         if (chips < 80 * stake) { onLeave(); return; }
-        playSound('coin', { shakeScreen: false });
+        rsfx('coin', { shakeScreen: false });
         startRound();
     };
 
@@ -858,6 +861,7 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                     <HandFan
                         handRef={setHandEl} groups={g.myGroups} cmap={cmap} wr={wr} L={L} width="100%" height={L.ch + LIFT + 22}
                         lift={LIFT} selected={selected} hidden={g.hidden} glowId={g.lastDrawnId} drag={drag} onCardDown={onCardDown} isBounty={isBounty}
+                        frameOf={(gr) => meldFrame(groupKind(gr.map((id) => cmap[id]).filter(Boolean), wr))}
                         footer={(gr, gi, sp) => {
                             if (g.phase === 'deal' || gr.length < 2) return null;
                             const k = groupKind(gr.map((id) => cmap[id]).filter(Boolean), wr);
@@ -870,7 +874,8 @@ function IndianTableInner({ config, chips, setChips, onLeave, onExit, me, onRoun
                         }}
                     />
                 </div>
-                <div className="shrink-0 flex flex-col gap-2 pb-1 w-[160px]">
+                {/* actions float above the hand on the right, so the hand gets the full table width */}
+                <div className="absolute right-3 bottom-full mb-1 z-20 flex flex-col gap-2 w-[160px]">
                     <div className="flex justify-between">
                         {tool(smartNext ? Wand2 : ArrowDownUp, smartNext ? 'Auto-group' : 'Sort by suit', sortHand, g.phase === 'deal')}
                         {tool(Layers, 'Group', groupSelected, selected.length < 2)}
