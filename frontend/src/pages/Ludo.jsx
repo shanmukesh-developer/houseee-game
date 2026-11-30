@@ -61,7 +61,7 @@ const COLOR_MAP = { red: '#f43f5e', green: '#10b981', yellow: '#f5b70a', blue: '
 
 // ── offline engine (same rules as the server) ───────────────────
 const clone = (o) => JSON.parse(JSON.stringify(o));
-const PASS_AVATARS = ['🦁', '🐼', '🦊', '🐯'];
+const PASS_AVATARS = ['a1', 'a8', 'a13', 'a15']; // illustrated portraits
 function newLocalLudo(me, bots, humans = 0) {
     const count = humans || bots + 1;
     const colorsFor = count === 2 ? ['red', 'green'] : ['red', 'blue', 'green', 'yellow'];
@@ -589,7 +589,7 @@ export default function Ludo() {
             }
             const loserBot = players.find(p => p.bot && p.id !== winnerId);
             const winBot = botOf(winnerId);
-            setEndCard({ winnerId, won, rec, quote: winBot ? `${winBot.avatar} “${pick(winBot.lines.win)}”` : loserBot ? `${BOT_CAST[loserBot.cast ?? 0].avatar} “${pick(BOT_CAST[loserBot.cast ?? 0].lines.lose)}”` : null });
+            setEndCard({ winnerId, won, rec, quote: winBot ? `${winBot.name}: “${pick(winBot.lines.win)}”` : loserBot ? `${BOT_CAST[loserBot.cast ?? 0].name}: “${pick(BOT_CAST[loserBot.cast ?? 0].lines.lose)}”` : null });
         }, wait);
         return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps

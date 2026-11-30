@@ -25,30 +25,61 @@ function tone(freq, { type = 'triangle', dur = 0.09, vol = 0.09, delay = 0, slid
     o.connect(g); g.connect(c.destination);
     o.start(t); o.stop(t + dur + 0.02);
 }
-// marimba-like hop: each hop of one move climbs a step of the major scale
+// shared noise for the physical sounds (dice on wood, token taps, whoosh)
+let noiseBuf = null;
+function noise(c, { at = 0, dur = 0.03, f = 2500, q = 1.2, vol = 0.2, type = 'bandpass', f1 = f }) {
+    if (!noiseBuf) {
+        noiseBuf = c.createBuffer(1, c.sampleRate, c.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const t = c.currentTime + at;
+    const src = c.createBufferSource(); src.buffer = noiseBuf;
+    const flt = c.createBiquadFilter(); flt.type = type; flt.Q.value = q;
+    flt.frequency.setValueAtTime(f, t); if (f1 !== f) flt.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(flt); flt.connect(g); g.connect(c.destination);
+    src.start(t, Math.random() * 0.8); src.stop(t + dur + 0.02);
+}
+// token hop: a pitched wooden "tok" on the board; each hop of a move climbs the scale
 const SCALE = [0, 2, 4, 5, 7, 9, 11, 12, 14];
 export const hopTick = (i, last) => {
+    const c = audio(); if (!c) return;
     const f = 392 * Math.pow(2, SCALE[Math.min(SCALE.length - 1, i)] / 12);
-    tone(f, { dur: last ? 0.16 : 0.08, vol: last ? 0.12 : 0.07 });
-    if (last) tone(f / 2, { type: 'sine', dur: 0.14, vol: 0.08 });
+    noise(c, { dur: last ? 0.09 : 0.05, f: f * 2, q: 14, vol: last ? 0.5 : 0.32 });   // woody resonance at the note
+    noise(c, { dur: 0.012, f: 3500, q: 1, vol: last ? 0.16 : 0.1 });                 // contact click
+    if (last) tone(f / 2, { type: 'sine', dur: 0.12, vol: 0.06 });
 };
-// dice rattle while tumbling (soft wooden clicks), then a thunk when it lands
+// dice: clicks of a cube tumbling across wood that spread out as it slows, then a solid land
 export const diceRattle = (ms = 700) => {
-    // clicks spread out towards the end so the dice audibly slows down
-    const n = Math.max(4, Math.round(ms / 75));
+    const c = audio(); if (!c) return;
+    const n = Math.max(5, Math.round(ms / 70));
     for (let i = 0; i < n; i++) {
-        const k = i / n;
-        tone(800 + Math.random() * 800, { type: 'square', dur: 0.022, vol: 0.022, delay: (ms / 1000) * k * k });
+        const k = i / n, at = (ms / 1000) * k * k;
+        noise(c, { at, dur: 0.018, f: 2200 + Math.random() * 1600, q: 2.5, vol: 0.18 + Math.random() * 0.1 });
+        noise(c, { at, dur: 0.035, f: 820 + Math.random() * 160, q: 9, vol: 0.12 });
     }
 };
 export const diceLand = (six) => {
-    tone(150, { type: 'sine', dur: 0.12, vol: 0.18, slide: 0.6 });
-    if (six) [0, 4, 7, 12].forEach((s, i) => tone(523 * Math.pow(2, s / 12), { dur: 0.22, vol: 0.09, delay: 0.07 + i * 0.06 }));
+    const c = audio(); if (!c) return;
+    noise(c, { dur: 0.05, f: 900, q: 6, vol: 0.4 });
+    noise(c, { dur: 0.015, f: 3000, q: 1, vol: 0.2 });
+    noise(c, { at: 0.07, dur: 0.02, f: 1800, q: 3, vol: 0.12 });   // tiny settle bounce
+    tone(150, { type: 'sine', dur: 0.1, vol: 0.12, slide: 0.6 });
+    if (six) [0, 4, 7, 12].forEach((s2, i) => tone(523 * Math.pow(2, s2 / 12), { dur: 0.22, vol: 0.08, delay: 0.09 + i * 0.06 }));
 };
-export const whoosh = () => tone(700, { type: 'sawtooth', dur: 0.35, vol: 0.035, slide: 0.25 });
-export const thud = () => { tone(110, { type: 'sine', dur: 0.22, vol: 0.25, slide: 0.5 }); tone(70, { type: 'square', dur: 0.08, vol: 0.06 }); };
-export const sadTrombone = () => [0, -1, -2, -4].forEach((s, i) => tone(330 * Math.pow(2, s / 12), { type: 'sawtooth', dur: i === 3 ? 0.4 : 0.18, vol: 0.035, delay: i * 0.17 }));
-export const sparkleTone = () => [0, 7, 12].forEach((s, i) => tone(1046 * Math.pow(2, s / 12), { type: 'sine', dur: 0.12, vol: 0.05, delay: i * 0.05 }));
+// leaving base: an airy rising swish (filtered noise, not a buzzy saw)
+export const whoosh = () => { const c = audio(); if (c) noise(c, { dur: 0.32, f: 500, f1: 3200, q: 0.8, vol: 0.22 }); };
+// capture: a token knocked off the board — hard wooden knock with body
+export const thud = () => {
+    const c = audio(); if (!c) return;
+    noise(c, { dur: 0.08, f: 420, q: 4, vol: 0.55 });
+    noise(c, { dur: 0.02, f: 2600, q: 1, vol: 0.25 });
+    tone(110, { type: 'sine', dur: 0.2, vol: 0.22, slide: 0.5 });
+};
+export const sadTrombone = () => [0, -1, -2, -4].forEach((s2, i) => tone(330 * Math.pow(2, s2 / 12), { type: 'triangle', dur: i === 3 ? 0.42 : 0.18, vol: 0.07, delay: i * 0.17, slide: i === 3 ? 0.94 : 1 }));
+export const sparkleTone = () => [0, 7, 12].forEach((s2, i) => tone(1046 * Math.pow(2, s2 / 12), { type: 'sine', dur: 0.14, vol: 0.05, delay: i * 0.05 }));
 
 // ── board geometry ──
 export const NEXT = (color, p) => {
@@ -91,41 +122,42 @@ export function legalMoves(g, id, dice) {
 }
 
 // ── bot personalities (our own characters) ──
+
 export const BOT_CAST = [
     {
-        name: 'Tikku', avatar: '🦊', tone: '#fb923c',
+        name: 'Tikku', avatar: 'a3', tone: '#fb923c', // cheeky
         lines: {
-            six: ['Sixer! Watch this 😏', 'Fox luck, baby!', 'Again? Hehe'],
-            capture: ['Snip! Back home you go 🏠', 'Oops… did I do that? 😈', 'Too slow!'],
-            captured: ['Hey! Not fair 😤', 'I’ll remember that…', 'Grr, my poor token'],
-            home: ['One fox is home 🏁', 'Easy peasy'],
+            six: ['Sixer! Watch this', 'Told you I’m lucky', 'Again? Hehe'],
+            capture: ['Snip! Back home you go', 'Oops… did I do that?', 'Too slow!'],
+            captured: ['Hey! Not fair', 'I’ll remember that…', 'My poor token!'],
+            home: ['One home already', 'Easy peasy'],
             nomove: ['Bah. Stuck.', 'Nothing to do…'],
-            win: ['Fox wins! Again? 🦊👑'], lose: ['Fine… you got lucky 😒'],
-            missed: ['Argh! ONE short 😤', 'So close… next time 😼'],
+            win: ['Tikku wins! Again?'], lose: ['Fine… you got lucky'],
+            missed: ['Argh! ONE short', 'So close… next time'],
         },
     },
     {
-        name: 'Bhalu', avatar: '🐻', tone: '#a16207',
+        name: 'Bhalu', avatar: 'a4', tone: '#a16207', // grumpy uncle
         lines: {
-            six: ['SIX! Bear power 💪', 'Hmm, a six. Good.'],
-            capture: ['BEAR HUG! 🐻', 'Sorry, friend. Not sorry.'],
-            captured: ['Ouch… my paw', 'Hmph. Rude.'],
-            home: ['Honey… I mean home 🍯'],
-            nomove: ['Zzz… no moves'],
-            win: ['Big bear, big win 🐻🏆'], lose: ['Good game, small one 🤝'],
+            six: ['A six. As expected.', 'Hmm. Good.'],
+            capture: ['Back you go, beta.', 'Sorry. Not sorry.'],
+            captured: ['Arre! Who taught you that?', 'Hmph. Rude.'],
+            home: ['Slow and steady — home.'],
+            nomove: ['Hmph… no moves'],
+            win: ['Experience wins, beta.'], lose: ['Good game. Don’t get used to it.'],
             missed: ['Hmph. One step short.'],
         },
     },
     {
-        name: 'Mithu', avatar: '🦜', tone: '#22c55e',
+        name: 'Mithu', avatar: 'a12', tone: '#22c55e', // chatty
         lines: {
-            six: ['Six six six! Squawk!', 'Lucky feathers 🪶'],
-            capture: ['Peck peck! Gone! 🦜', 'Squawk! Gotcha!'],
-            captured: ['Squaaawk?! 😱', 'My feathers!'],
-            home: ['Flew home! 🏁'],
-            nomove: ['Squawk… pass'],
-            win: ['Mithu wins! Mithu wins! 🎉'], lose: ['Mithu sad… rematch?'],
-            missed: ['Missed! Missed! Squawk!'],
+            six: ['Six six six!!', 'Lucky lucky!'],
+            capture: ['Gotcha! Bye bye!', 'Haha, sorry not sorry!'],
+            captured: ['Nooo! Why me?!', 'Rude! Very rude!'],
+            home: ['Made it home!'],
+            nomove: ['Ugh… pass'],
+            win: ['Mithu wins! Mithu wins!'], lose: ['Rematch? Pleeease?'],
+            missed: ['Missed! By ONE!'],
         },
     },
 ];
