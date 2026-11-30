@@ -1,14 +1,14 @@
 import React, { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppContext } from '../context/AppContext';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Copy, Check, RotateCcw, Crown, Bot, CircleHelp, House, Star } from 'lucide-react';
+import { ArrowLeft, Copy, Check, RotateCcw, Crown, Bot, CircleHelp, House, Star, Flame } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VoiceChat from '../components/VoiceChat';
 import VFXOverlay from '../components/VFXOverlay';
 import PortraitAvatar from '../components/Avatar';
 import { adaptiveSkill } from '../utils/difficulty';
-import { playSound } from '../utils/audio';
+import { tsfx } from './tictactoe/sfx';
 import { reportGame } from '../utils/rewards';
 
 // ── rules ───────────────────────────────────────────────────────
@@ -483,10 +483,17 @@ function TicTacToeCpu() {
         const n = [...board];
         n[i] = mark;
         setBoard(n);
-        playSound('place', { shakeScreen: false });
+        const moveNo = n.filter(Boolean).length - 1;
+        tsfx(mark, moveNo);
+        if (i === star) timers.current.push(setTimeout(() => tsfx('star', 0, { haptic: false }), 120));
         const w = winLineOf(n);
         const end = w ? (n[w[0]] === ME ? 'win' : 'lose') : !n.includes(null) ? 'draw' : null;
-        if (!end) { setTurn(other(mark)); return; }
+        if (!end) {
+            setTurn(other(mark));
+            if (mark === CPU) timers.current.push(setTimeout(() => tsfx('turn', 0, { haptic: false }), 420));
+            return;
+        }
+        if (w) timers.current.push(setTimeout(() => tsfx('line'), 330));
         const starWin = !!w && w.includes(star);
         const pts = starWin ? 2 : 1;
         const key = end === 'win' ? 'you' : end === 'lose' ? 'cpu' : 'draw';
@@ -500,8 +507,8 @@ function TicTacToeCpu() {
         setEndInfo({ starWin, newBest, pop: end === 'draw' ? null : starWin ? `★ STAR WIN +2` : '+1' });
         reportGame(end, { bonus: end === 'win' ? (starWin ? 15 : 0) + (level === 'hard' ? 10 : 0) : 0 });
         timers.current.push(setTimeout(() => {
-            if (end === 'win') { playSound('win'); setVfx(v => v + 1); } else if (end === 'lose') playSound('lose'); else playSound('pop');
-        }, 650));
+            if (end === 'win') { tsfx('win'); setVfx(v => v + 1); } else if (end === 'lose') tsfx('lose'); else tsfx('draw');
+        }, end === 'draw' ? 250 : 900));
     };
 
     // Computer move (waits while the how-to card is open).
@@ -528,7 +535,7 @@ function TicTacToeCpu() {
         setTurn(nextStarter);
         setStar(randomStar());
         setEndInfo(null);
-        if (nextStarter === ME) playSound('turn', { haptic: false });
+        if (nextStarter === ME) tsfx('turn', 0, { haptic: false });
     };
 
     const setDifficulty = (l) => {
@@ -545,7 +552,7 @@ function TicTacToeCpu() {
         <Shell
             onBack={() => navigate('/')}
             onHelp={openHow}
-            sub={<div className="mt-1 text-xs text-cyan-100/80 font-semibold">You vs Computer 🤖</div>}
+            sub={<div className="mt-1 text-xs text-cyan-100/80 font-semibold">You vs Computer</div>}
             right={
                 <div className="flex p-1 rounded-xl bg-white/10 border border-white/15">
                     {['easy', 'hard'].map(l => (
@@ -576,10 +583,10 @@ function TicTacToeCpu() {
                 {result ? (
                     <EndCard
                         outcome={result}
-                        title={result === 'win' ? 'You won! 🎉' : result === 'lose' ? 'Computer wins 🤖' : "It's a draw 🤝"}
+                        title={result === 'win' ? 'You won!' : result === 'lose' ? 'Computer wins' : "It's a draw"}
                         left={score.you} right={score.cpu}
                         best={best > 0 ? best : null} newBest={endInfo?.newBest}
-                        note={endInfo?.starWin ? (result === 'win' ? '★ Star Win — double points!' : '★ Computer took the star line') : streak > 1 && result === 'win' ? `🔥 ${streak} wins in a row` : null}
+                        note={endInfo?.starWin ? (result === 'win' ? '★ Star Win — double points!' : '★ Computer took the star line') : streak > 1 && result === 'win' ? `${streak} wins in a row` : null}
                         onHome={() => navigate('/')} onAgain={() => newRound()}
                     />
                 ) : (
@@ -590,7 +597,7 @@ function TicTacToeCpu() {
                         <div className="text-[11px] text-slate-400 text-center">
                             {level === 'hard' ? 'Hard: the computer never makes a mistake. Can you hold a draw?' : 'Easy: the computer slips up sometimes. Go for the win!'}
                         </div>
-                        {streak > 0 && <div className="text-[11px] font-bold text-orange-300">🔥 Win streak {streak} · Best {best}</div>}
+                        {streak > 0 && <div className="flex items-center gap-1 text-[11px] font-bold text-orange-300"><Flame size={13} className="fill-orange-400 text-orange-300" /> Win streak {streak} · Best {best}</div>}
                     </div>
                 )}
             </div>
@@ -624,17 +631,26 @@ function TicTacToeOnline() {
     // Sounds for moves + turn.
     const filled = board.filter(Boolean).length;
     const prevFilled = useRef(filled);
+    const prevBoard = useRef(board);
     useEffect(() => {
+        const before = prevBoard.current;
+        prevBoard.current = board;
         if (filled > prevFilled.current) {
-            playSound('place', { shakeScreen: false });
+            const idx = board.findIndex((v, k) => v && !before[k]);
+            tsfx(idx >= 0 ? board[idx] : 'X', filled - 1);
+            if (winLineOf(board)) {
+                const t = setTimeout(() => tsfx('line'), 330);
+                prevFilled.current = filled;
+                return () => clearTimeout(t);
+            }
             if (gs.turn === user?.id && !finished) {
-                const t = setTimeout(() => playSound('turn', { haptic: false }), 380);
+                const t = setTimeout(() => tsfx('turn', 0, { haptic: false }), 420);
                 prevFilled.current = filled;
                 return () => clearTimeout(t);
             }
         }
         prevFilled.current = filled;
-    }, [filled, gs.turn, user?.id, finished]);
+    }, [filled, board, gs.turn, user?.id, finished]);
 
     // Round end: session tally (derived while rendering), then rewards + sounds + confetti.
     const [seenWinner, setSeenWinner] = useState(winner);
@@ -647,8 +663,8 @@ function TicTacToeOnline() {
         if (!prevWinner.current && winner) {
             reportGame(winner === user?.id ? 'win' : winner === 'draw' ? 'draw' : 'lose');
             const t = setTimeout(() => {
-                if (winner === user?.id) { playSound('win'); setVfx(v => v + 1); } else if (winner === 'draw') playSound('pop'); else playSound('lose');
-            }, 650);
+                if (winner === user?.id) { tsfx('win'); setVfx(v => v + 1); } else if (winner === 'draw') tsfx('draw'); else tsfx('lose');
+            }, winner === 'draw' ? 250 : 900);
             prevWinner.current = winner;
             return () => clearTimeout(t);
         }
@@ -729,7 +745,7 @@ function TicTacToeOnline() {
                 {finished ? (
                     <EndCard
                         outcome={outcome}
-                        title={outcome === 'win' ? 'You won! 🎉' : outcome === 'draw' ? "It's a draw 🤝" : `${winnerName} wins`}
+                        title={outcome === 'win' ? 'You won!' : outcome === 'draw' ? "It's a draw" : `${winnerName} wins`}
                         left={xp ? tally[xp.id] || 0 : 0} right={op ? tally[op.id] || 0 : 0}
                         note={`Draws ${tally.draw || 0}`}
                         onHome={leave}
