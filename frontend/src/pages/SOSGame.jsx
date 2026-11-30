@@ -1,14 +1,14 @@
 import React, { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppContext } from '../context/AppContext';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Copy, Check, RotateCcw, Crown, Bot, ZoomIn, ZoomOut, CircleHelp, House, Flame } from 'lucide-react';
+import { ArrowLeft, Copy, Check, RotateCcw, Crown, Bot, ZoomIn, ZoomOut, CircleHelp, House, Flame, Trophy } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VoiceChat from '../components/VoiceChat';
 import VFXOverlay from '../components/VFXOverlay';
 import PortraitAvatar from '../components/Avatar';
 import { adaptiveSkill } from '../utils/difficulty';
-import { playSound } from '../utils/audio';
+import { tsfx } from './tictactoe/sfx';
 import { reportGame } from '../utils/rewards';
 
 // ── rules (same as the server: an SOS scores and you go again) ──
@@ -104,8 +104,8 @@ function HowToCard({ open, onClose, extra }) {
     const rows = [
         ['S', 'Pick S or O below, then tap any empty square.'],
         ['O', 'Spell S-O-S in a line (across, down or diagonal) to score — and you go again.'],
-        ['🏆', 'When the board is full, most points wins.'],
-        ...(extra ? [['🔥', extra]] : []),
+        [<Trophy key="t" size={15} />, 'When the board is full, most points wins.'],
+        ...(extra ? [[<Flame key="f" size={15} />, extra]] : []),
     ];
     return (
         <AnimatePresence>
@@ -501,7 +501,8 @@ function SOSCpu() {
             const f = { key: fxSeq.current, idx: made[0][1], color, big: !!bonus || gained > 1, text: bonus ? `COMBO +${gained + bonus}` : gained > 1 ? `DOUBLE +${gained}` : '+1' };
             setFx(list => [...list.slice(-2), f]);
         }
-        playSound(gained ? (bonus ? 'boost' : 'combo') : 'place', { shakeScreen: false });
+        tsfx(L, b.filter(Boolean).length - 1);
+        if (gained) timers.current.push(setTimeout(() => tsfx('score', chainNow + gained - 2), 170));
         setChain(gained ? { who, n: chainNow } : { who: null, n: 0 });
         if (b.includes(null)) {
             if (!gained) setTurn(who === 'me' ? 'cpu' : 'me');
@@ -515,8 +516,8 @@ function SOSCpu() {
         setEndInfo({ newBest });
         reportGame(end, { bonus: end === 'win' ? Math.min(40, np.me * 3) : 0 });
         timers.current.push(setTimeout(() => {
-            if (end === 'win') { playSound('win'); setVfx(v => v + 1); } else if (end === 'lose') playSound('lose'); else playSound('pop');
-        }, 600));
+            if (end === 'win') { tsfx('win'); setVfx(v => v + 1); } else if (end === 'lose') tsfx('lose'); else tsfx('draw');
+        }, 750));
     };
 
     useEffect(() => {
@@ -547,7 +548,7 @@ function SOSCpu() {
         setEndInfo(null);
         setStarter(next);
         setTurn(next);
-        if (next === 'me') playSound('turn', { haptic: false });
+        if (next === 'me') tsfx('turn', 0, { haptic: false });
     };
 
     const streak = chain.n ? chain.who : null;
@@ -556,7 +557,7 @@ function SOSCpu() {
         : (streak === 'cpu' ? 'Computer scored — going again' : 'Computer is thinking');
 
     return (
-        <Shell onBack={() => navigate('/')} onHelp={openHow} sub={<div className="mt-1 text-xs text-rose-100/80 font-semibold">You vs Computer 🤖</div>}
+        <Shell onBack={() => navigate('/')} onHelp={openHow} sub={<div className="mt-1 text-xs text-rose-100/80 font-semibold">You vs Computer</div>}
             right={<div className="text-[11px] text-right text-slate-300 leading-tight">Rounds<br /><b className="text-white">{rounds.me}</b> – <b className="text-white">{rounds.cpu}</b></div>}>
             <HowToCard open={howOpen} onClose={closeHow} extra="Combo twist: score again in the same turn and every extra SOS gives +1 bonus." />
             <VFXOverlay type="victory" trigger={vfx} message="VICTORY" />
@@ -577,7 +578,7 @@ function SOSCpu() {
                 {result ? (
                     <EndCard
                         outcome={result}
-                        title={result === 'win' ? 'You won! 🎉' : result === 'lose' ? 'Computer wins 🤖' : "It's a draw 🤝"}
+                        title={result === 'win' ? 'You won!' : result === 'lose' ? 'Computer wins' : "It's a draw"}
                         left={points.me} right={points.cpu}
                         best={best > 0 ? best : null} newBest={endInfo?.newBest}
                         note={`Rounds ${rounds.me} – ${rounds.cpu}${rounds.draw ? ` · Draws ${rounds.draw}` : ''}`}
@@ -661,12 +662,17 @@ function SOSOnline() {
     useEffect(() => {
         if (track.seq <= lastSeq.current) return;
         lastSeq.current = track.seq;
-        playSound(track.scored ? 'combo' : 'place', { shakeScreen: false });
-        if (!track.scored && gs.turn === user?.id && !finished) {
-            const t = setTimeout(() => playSound('turn', { haptic: false }), 380);
+        const placed = track.last != null ? board[track.last] : null;
+        tsfx(placed === 'S' || placed === 'O' ? placed : 'O', board.filter(Boolean).length - 1);
+        if (track.scored) {
+            const t = setTimeout(() => tsfx('score', (track.chain || 1) + track.scored - 2), 170);
             return () => clearTimeout(t);
         }
-    }, [track.seq, track.scored, gs.turn, user?.id, finished]);
+        if (gs.turn === user?.id && !finished) {
+            const t = setTimeout(() => tsfx('turn', 0, { haptic: false }), 420);
+            return () => clearTimeout(t);
+        }
+    }, [track.seq, track.scored, track.last, track.chain, board, gs.turn, user?.id, finished]);
 
     // Round end: session tally (derived while rendering), then rewards + sounds + confetti.
     const [seenWinner, setSeenWinner] = useState(winner);
@@ -679,8 +685,8 @@ function SOSOnline() {
         if (!prevWinner.current && winner) {
             reportGame(winner === user?.id ? 'win' : winner === 'draw' ? 'draw' : 'lose');
             const t = setTimeout(() => {
-                if (winner === user?.id) { playSound('win'); setVfx(v => v + 1); } else if (winner === 'draw') playSound('pop'); else playSound('lose');
-            }, 600);
+                if (winner === user?.id) { tsfx('win'); setVfx(v => v + 1); } else if (winner === 'draw') tsfx('draw'); else tsfx('lose');
+            }, 750);
             prevWinner.current = winner;
             return () => clearTimeout(t);
         }
@@ -768,7 +774,7 @@ function SOSOnline() {
                 {finished ? (
                     <EndCard
                         outcome={outcome}
-                        title={outcome === 'win' ? 'You won! 🎉' : outcome === 'draw' ? "It's a draw 🤝" : `${winnerName} wins`}
+                        title={outcome === 'win' ? 'You won!' : outcome === 'draw' ? "It's a draw" : `${winnerName} wins`}
                         left={p1 ? scores[p1.id] || 0 : 0} right={p2 ? scores[p2.id] || 0 : 0}
                         note={`Rounds ${p1 ? tally[p1.id] || 0 : 0} – ${p2 ? tally[p2.id] || 0 : 0}`}
                         onHome={leave}

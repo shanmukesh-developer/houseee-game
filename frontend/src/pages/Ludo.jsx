@@ -3,7 +3,7 @@ import { AppContext } from '../context/AppContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { processLudoMove, canMoveAnyToken, LUDO_CONFIG, SAFE_SPOTS } from '../utils/ludoEngine';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, HelpCircle } from 'lucide-react';
+import { ArrowLeft, HelpCircle, Dice5, Swords, Flag, Clover, Star } from 'lucide-react';
 import VoiceChat from '../components/VoiceChat';
 import InviteButton from '../components/InviteButton';
 import EmojiOverlay from '../components/EmojiOverlay';
@@ -304,7 +304,7 @@ export default function Ludo() {
                 const streak = info.streak || 1;
                 burst(at.x, at.y, { count: 14 + streak * 8, colors: ['#fde047', '#fbbf24', '#fff7c2', COLOR_MAP[c]], spread: 70 + streak * 25 });
                 comboSound(streak + 1, { base: 587.33 });
-                popText(info.lucky ? 'LUCKY SIX! 🍀' : streak >= 2 ? 'DOUBLE SIX!' : 'SIX!', { x: window.innerWidth / 2, y: window.innerHeight * 0.44, size: streak >= 2 ? 50 : 44, tone: 'gold' });
+                popText(info.lucky ? 'LUCKY SIX!' : streak >= 2 ? 'DOUBLE SIX!' : 'SIX!', { x: window.innerWidth / 2, y: window.innerHeight * 0.44, size: streak >= 2 ? 50 : 44, tone: 'gold' });
                 later(() => popText('BONUS ROLL', { x: window.innerWidth / 2, y: window.innerHeight * 0.44 + 46, size: 20, tone: 'cyan', duration: 0.9 }), 160);
                 if (humanSide(id)) myStats.current.sixes += 1;
                 say(id, 'six');
@@ -316,7 +316,7 @@ export default function Ludo() {
                 if (need && need < value) {
                     nearMiss(at.x, at.y + 60);
                     popText(`Needed exactly ${need}`, { x: window.innerWidth / 2, y: at.y + 100, size: 18, tone: 'cyan', duration: 1 });
-                } else if (human) popText((g.tokens?.[id] || []).every(p => p === -1 || p === 999) ? (cpu ? (info.luck >= LUCK_MAX ? 'Lucky charm FULL! 🍀' : `Need a 6 · charm ${info.luck}/${LUCK_MAX}`) : 'Need a 6 to start!') : 'No moves', { x: window.innerWidth / 2, y: at.y + 64, size: 20, tone: 'pink', duration: 0.9 });
+                } else if (human) popText((g.tokens?.[id] || []).every(p => p === -1 || p === 999) ? (cpu ? (info.luck >= LUCK_MAX ? 'Lucky charm FULL!' : `Need a 6 · charm ${info.luck}/${LUCK_MAX}`) : 'Need a 6 to start!') : 'No moves', { x: window.innerWidth / 2, y: at.y + 64, size: 20, tone: 'pink', duration: 0.9 });
                 if (human) playSound('error', { shakeScreen: false });
                 if (Math.random() < 0.3) say(id, 'nomove');
             }
@@ -712,9 +712,9 @@ export default function Ludo() {
                         <span className="text-sm font-bold text-white truncate max-w-[84px]">{youLabel(p)}</span>
                     </div>
                     <div ref={el => { scoreRefs.current[color] = el; }} className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/30 border border-white/10" style={{ flexDirection: align === 'right' ? 'row-reverse' : 'row' }}>
-                        <span className="text-[12px] font-extrabold text-amber-200 tabular-nums">⭐ {points[p.id] || 0}</span>
+                        <span className="inline-flex items-center gap-0.5 text-[12px] font-extrabold text-amber-200 tabular-nums"><Star size={11} className="fill-amber-300 text-amber-400" />{points[p.id] || 0}</span>
                         {cpu && homeN < 4 && (gs.tokens?.[p.id] || []).every(x => x === -1 || x === 999) && (
-                            <span className="flex gap-0.5 items-center" title="Lucky charm">{Array.from({ length: LUCK_MAX }, (_, i) => <span key={i} className="text-[9px] leading-none" style={{ opacity: i < (gs.luck?.[p.id] || 0) ? 1 : 0.25, filter: i < (gs.luck?.[p.id] || 0) ? 'none' : 'grayscale(1)' }}>🍀</span>)}</span>
+                            <span className="flex gap-0.5 items-center" title="Lucky charm">{Array.from({ length: LUCK_MAX }, (_, i) => <Clover key={i} size={10} strokeWidth={2.4} className={i < (gs.luck?.[p.id] || 0) ? 'text-emerald-300 fill-emerald-500/60' : 'text-white/25'} />)}</span>
                         )}
                         <span className="flex gap-0.5">{[0, 1, 2, 3].map(i => <span key={i} className="w-1.5 h-1.5 rounded-full" style={{ background: i < homeN ? hex : 'rgba(255,255,255,.2)', boxShadow: i < homeN ? `0 0 4px ${hex}` : 'none' }} />)}</span>
                     </div>
@@ -748,7 +748,7 @@ export default function Ludo() {
         return (
             <LudoEndCard
                 headline={pass ? `${wP?.name || 'Someone'} wins!` : endCard.won ? 'CHAMPION!' : `${wP?.name || 'They'} won`}
-                sub={pass ? 'What a match 🎉' : endCard.won ? 'All four tokens home 👑' : 'So close — the crown is waiting'}
+                sub={pass ? 'What a match!' : endCard.won ? 'All four tokens home' : 'So close — the crown is waiting'}
                 winnerHex={COLOR_MAP[colorOf(wId)] || '#f59e0b'} won={pass || endCard.won}
                 stats={pass ? null : { captures: myStats.current.captures, sixes: myStats.current.sixes, home: myHome, points: points[myId] || 0 }}
                 ranks={ranks} record={r} goal={goal} quote={endCard.quote}
@@ -864,7 +864,7 @@ export default function Ludo() {
                         <span key={`mk${i}`} className="ludo-mark z-20 grid place-items-center"
                             style={{ left: (mk.x + 0.5) * cell, top: (mk.y + 0.5) * cell, width: cell * 0.92, height: cell * 0.92,
                                 border: `2px dashed ${mk.capture ? '#ef4444' : mk.home ? '#16a34a' : COLOR_MAP[myColor]}`, background: mk.capture ? 'rgba(239,68,68,.2)' : 'rgba(255,255,255,.35)' }}>
-                            {mk.capture && <span style={{ fontSize: cell * 0.5 }}>💥</span>}
+                            {mk.capture && <Swords size={cell * 0.46} strokeWidth={2.6} className="text-red-600 drop-shadow-[0_1px_0_rgba(255,255,255,.7)]" />}
                         </span>
                     ))}
 
@@ -935,10 +935,17 @@ export default function Ludo() {
                             className="w-full max-w-xs rounded-3xl p-5 text-white" style={{ background: 'linear-gradient(170deg,#4a1d6b,#1d0c36)', border: '1px solid rgba(255,255,255,.15)' }} onClick={e => e.stopPropagation()}>
                             <div className="font-display font-black italic text-2xl">How to play</div>
                             <ul className="mt-3 space-y-2 text-sm text-violet-100">
-                                <li>🎲 Roll a <b>6</b> to bring a token out — sixes give a bonus roll.</li>
-                                <li>💥 Land on a rival to send it home (★ stars are safe).</li>
-                                <li>🏁 First to bring all 4 tokens to the crown wins.</li>
-                                {cpu && <li>🍀 Stuck in base? Every miss charges your lucky charm — 3 misses and the next roll is a six.</li>}
+                                {[
+                                    [Dice5, '#fde047', <>Roll a <b>6</b> to bring a token out — sixes give a bonus roll.</>],
+                                    [Swords, '#fca5a5', <>Land on a rival to send it home (star squares are safe).</>],
+                                    [Flag, '#86efac', <>First to bring all 4 tokens to the crown wins.</>],
+                                    ...(cpu ? [[Clover, '#6ee7b7', <>Stuck in base? Every miss charges your lucky charm — 3 misses and the next roll is a six.</>]] : []),
+                                ].map(([Icon, tint, text], i) => (
+                                    <li key={i} className="flex items-start gap-2.5">
+                                        <span className="shrink-0 w-7 h-7 rounded-lg grid place-items-center bg-white/10 border border-white/15"><Icon size={15} style={{ color: tint }} /></span>
+                                        <span className="pt-0.5">{text}</span>
+                                    </li>
+                                ))}
                             </ul>
                             <button onClick={closeHelp} className="mt-4 w-full h-12 rounded-2xl font-display font-black text-lg" style={{ background: 'linear-gradient(180deg,#fde047,#f59e0b)', color: '#3b0a0a', boxShadow: '0 5px 0 #92400e' }}>Let’s play!</button>
                         </motion.div>

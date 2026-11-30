@@ -51,7 +51,8 @@ function glass(c, freq, { at = 0, dur = 0.5, vol = 0.12 } = {}) {
 }
 
 const PENTA = [0, 2, 4, 7, 9, 12, 14, 16, 19];
-const note = (base, i) => base * Math.pow(2, PENTA[Math.min(PENTA.length - 1, i)] / 12);
+// bigger boards (SOS) wrap round the scale instead of getting stuck on the top note
+const note = (base, i) => base * Math.pow(2, PENTA[i % PENTA.length] / 12);
 
 const SOUNDS = {
     // X: two crossing strokes, the second a touch higher
@@ -66,6 +67,19 @@ const SOUNDS = {
         stroke(c, { at: 0.16, dur: 0.15, f: 3000, f1: 1400, q: 2.5, vol: 0.12 });
         glass(c, note(554, n), { at: 0.2, dur: 0.45, vol: 0.1 });
     },
+    // SOS letters: S is a curvy back-and-forth stroke, O a round swirl
+    S: (c, n) => {
+        stroke(c, { dur: 0.08, f: 2600, f1: 1500, vol: 0.14 });
+        stroke(c, { at: 0.07, dur: 0.09, f: 1500, f1: 3200, vol: 0.15 });
+        stroke(c, { at: 0.15, dur: 0.08, f: 3200, f1: 1800, vol: 0.12 });
+        glass(c, note(698, n), { at: 0.16, dur: 0.4, vol: 0.09 });
+    },
+    // SOS spelled: a sparkling chime that climbs with each chained SOS (n = chain length)
+    score: (c, n) => {
+        const up = Math.pow(2, Math.min(12, n * 2) / 12);
+        [0, 4, 7, 12, 16].forEach((s, i) => glass(c, 659 * up * Math.pow(2, s / 12), { at: 0.05 + i * 0.05, dur: 0.7, vol: 0.075 }));
+        stroke(c, { dur: 0.3, f: 900, f1: 6000, q: 1.2, vol: 0.12 });
+    },
     // your turn: a single quiet glass ping
     turn: (c) => glass(c, 1320, { dur: 0.35, vol: 0.05 }),
     // winning line: a long bright swoosh along the row, then a glass chord rings out
@@ -78,7 +92,7 @@ const SOUNDS = {
     // star square taken: a little sparkle on top of the mark
     star: (c) => [0, 7, 12, 19].forEach((s, i) => glass(c, 1047 * Math.pow(2, s / 12), { at: 0.1 + i * 0.045, dur: 0.35, vol: 0.05 })),
 };
-const HAPTIC = { X: 'light', O: 'light', turn: null, line: 'success', draw: 'light', star: 'medium' };
+const HAPTIC = { X: 'light', O: 'light', S: 'light', score: 'medium', turn: null, line: 'success', draw: 'light', star: 'medium' };
 
 // tsfx('X', moveNumber) / tsfx('line') / tsfx('win')
 export function tsfx(type, n = 0, { haptic = true } = {}) {
