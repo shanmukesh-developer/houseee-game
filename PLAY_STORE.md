@@ -34,55 +34,26 @@ Last updated 30 Nov 2026.
 | Graphics | Icon 512, feature graphic, 8 phone screenshots (sources in `sv-game-zone-tools/play-store/`) |
 | Category | Game → Casual |
 
-## Left for you (about 15 minutes)
+## Status (30 Nov 2026, 16:40): submitted for review
 
-### 1. Create the upload key (once, only you know the password)
+Everything in the Console is done, and **15 changes were sent to Google for review** (usually within 7 days):
 
-Run this in PowerShell, then back up the folder `D:\New folder\sv-game-zone-keys` to Google Drive or a USB stick:
+- Upload key created by you; signed bundle **version 1 (1.0.0)**, target API 36, uploaded to **Closed testing - Alpha**
+- Testers: the existing **ZENV closed testers** list (21 people). Country: India. Feedback: rohanmalladi866@gmail.com
+- Contact email set; content rating questionnaire submitted
+  - South Korea's board refused classification (common for card/chip games), so the app won't be offered in Korea. Everywhere else is unaffected.
 
-```powershell
-& "D:\New folder\sv-game-zone-tools\make-upload-key.ps1"
-```
+## What happens next
 
-### 2. Build the signed bundle
+1. Google reviews the closed test. When it's approved, the track page (**Test and release > Closed testing > Alpha > Testers**) shows the **opt-in link**.
+2. Send that link to the 21 testers. Each one taps **Become a tester**, then installs from Play. You need **at least 12 opted in**.
+3. Keep them opted in for **14 days in a row**, and ask them to actually play and send feedback.
+4. After 14 days: Dashboard > **Apply for production** (answer the questions about the test).
 
-```powershell
-bash "D:/New folder/sv-game-zone-tools/build-release.sh"
-```
-
-It should print `SIGNED - ready to upload`. The file is:
-
-```
-D:\New folder\sv-game-zone\frontend\android\app\build\outputs\bundle\release\app-release.aab
-```
-
-### 3. Play Console → SV Game Zone → Store settings → Store listing contact details
-
-Enter the support email you want shown publicly on Google Play. Website is optional (you can use https://houseee-game-server.onrender.com/privacy).
-
-### 4. Play Console → App content → Content ratings → Start questionnaire
-
-1. Email: your contact email. Category: **Game**. Accept the IARC terms.
-2. Answer truthfully. Suggested answers based on the app:
-   - Violence: only mild, cartoon or fantasy (arcade shooters hit spaceships and objects; nothing realistic and no blood). If unsure, answer **Yes** to fantasy or cartoon violence only.
-   - Fear, sexuality, language, controlled substances, crude humour: **No**.
-   - **Simulated gambling: Yes.** Rummy uses chips with no real-money value, and there is a daily spin wheel. Real-money gambling: **No**.
-   - Users can interact or communicate: **Yes** (online rooms with voice chat; display names are shown).
-   - Shares user location: **No**. Digital purchases: **No**.
-3. Save, then apply the rating.
-
-### 5. Closed test (required for new personal developer accounts)
-
-Play only allows production after a **closed test with at least 12 testers for 14 days in a row**.
-
-1. Go to **Test and release → Testing → Closed testing** and create a track.
-2. Upload `app-release.aab`. When asked, choose **Play App Signing** (recommended).
-3. Add at least 12 testers' Gmail addresses (friends or classmates), save, and send for review.
-4. Share the opt-in link. Each tester taps **Become a tester**, then installs from Play.
-5. After 14 days, open the Dashboard → **Apply for production** and answer the questions about the test.
-
-### Every later update
+## Every later update
 
 1. Bump `versionCode` (+1) and `versionName` in `frontend/android/app/build.gradle`.
-2. Run `build-release.sh`.
-3. Upload the new `.aab`.
+2. Run `bash "D:/New folder/sv-game-zone-tools/build-release.sh"`.
+3. Create a new release on the same track and upload `app-release.aab`.
+
+Keep the folder `D:/New folder/sv-game-zone-keys` backed up: it holds the upload key.
