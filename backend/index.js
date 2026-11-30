@@ -2172,8 +2172,37 @@ const PORT = process.env.PORT || 5000;
   }
   server.listen(PORT, () => {
     console.log(`HOUSEEE Server running on port ${PORT}`);
+    startKeepAlive();
   });
 })();
+
+// Keep-alive: Render's free plan sleeps a server after ~15 min without incoming requests, and
+// waking it takes up to a minute (friends stare at "Waking the game server…"). Ping our own
+// public URL every 10 minutes so it never sleeps. Render sets RENDER_EXTERNAL_URL; a custom
+// KEEPALIVE_URL overrides it; set KEEPALIVE=off to disable.
+function startKeepAlive() {
+  const base = process.env.KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (!base || process.env.KEEPALIVE === 'off') return;
+  const url = `${base.replace(/\/+$/, '')}/healthz`;
+  const ping = async () => {
+    if (typeof fetch !== 'function') {
+      // older Node without fetch: plain https GET
+      try { require(url.startsWith('https') ? 'https' : 'http').get(url, (res) => res.resume()).on('error', () => {}); } catch { /* ignore */ }
+      return;
+    }
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 15000);
+      const r = await fetch(url, { signal: ctrl.signal, headers: { 'user-agent': 'sv-keepalive' } });
+      clearTimeout(t);
+      if (!r.ok) console.warn(`[keepalive] ${url} → ${r.status}`);
+    } catch (err) {
+      console.warn('[keepalive] ping failed:', err.message);
+    }
+  };
+  setInterval(ping, 10 * 60 * 1000);
+  console.log(`[keepalive] pinging ${url} every 10 min`);
+}
 
 const shutdown = async () => {
   try { await store.flushPlayers(DB.users); } catch { /* ignore */ }
