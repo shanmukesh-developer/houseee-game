@@ -5,6 +5,7 @@ import { ArrowLeft, Trophy, Coins, Users, GraduationCap, RefreshCw, CloudSun } f
 import { motion, AnimatePresence } from 'framer-motion';
 
 import PortraitAvatar from '../components/Avatar';
+import AmbientBackdrop from '../components/AmbientBackdrop';
 // ── helpers ─────────────────────────────────────────────────────
 // The free server sleeps; the first request can take ~50s. Try once, then once more.
 async function lbFetch(url) {
@@ -369,7 +370,8 @@ export default function Leaderboard() {
     const pick = (k) => setTab(k);
 
     return (
-        <div className="min-h-screen text-white bg-[radial-gradient(ellipse_at_top,#3b2a7a_0%,#1a1442_48%,#0b0a22_100%)]">
+        <div className="relative min-h-screen text-white bg-[radial-gradient(ellipse_at_top,#3b2a7a_0%,#1a1442_48%,#0b0a22_100%)]">
+            <AmbientBackdrop transparent />
             <style>{`
                 .lb-shimmer { background: linear-gradient(100deg, rgba(255,255,255,0.05) 20%, rgba(255,255,255,0.13) 40%, rgba(255,255,255,0.05) 60%); background-size: 220% 100%; animation: lbShimmer 1.4s ease-in-out infinite; }
                 @keyframes lbShimmer { from { background-position: 120% 0; } to { background-position: -100% 0; } }

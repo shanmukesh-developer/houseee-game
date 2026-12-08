@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Home as HomeIcon, LayoutGrid, RotateCcw, Crown, Sparkles, Smartphone, Star } from 'lucide-react';
+import { Home as HomeIcon, LayoutGrid, RotateCcw, Crown, Sparkles, Smartphone, Star, Target } from 'lucide-react';
 import { PlayingCard, CardBack } from './Cards';
 import PortraitAvatar from '../../components/Avatar';
 import { StageCtx, useViewport, useTurnClock } from './stage';
+import { ringBurst, burst as rushBurst } from '../../utils/rush';
 
 // Shared visual pieces for both rummy tables (hooks + helpers live in stage.js).
 
@@ -400,7 +401,20 @@ function CountUp({ value, prefix = '' }) {
     return <span ref={ref}>0</span>;
 }
 
-export function RoundEndCard({ open, won, winner, title, subtitle, delta, xp, trophies, levelUp, level, extras = [], onHome, onLobby, onNext, nextLabel, nextOk, children }) {
+export function RoundEndCard({ open, won, winner, title, subtitle, delta, xp, trophies, levelUp, level, extras = [], nextGoal, onHome, onLobby, onNext, nextLabel, nextOk, children }) {
+    const celebrRef = useRef(null);
+    useEffect(() => {
+        if (!open || !won) return undefined;
+        const t = setTimeout(() => {
+            const r = celebrRef.current?.getBoundingClientRect();
+            const x = r ? r.left + r.width / 2 : window.innerWidth / 2;
+            const y = r ? r.top + r.height / 2 : window.innerHeight * 0.42;
+            ringBurst(x, y, { color: '#fde047', size: 64, scale: 3.2, duration: 0.7 });
+            rushBurst(x, y, { count: 16, spread: 95, size: 7 });
+        }, 180);
+        return () => clearTimeout(t);
+    }, [open, won]);
+
     return (
         <AnimatePresence>
             {open && (
@@ -413,7 +427,7 @@ export function RoundEndCard({ open, won, winner, title, subtitle, delta, xp, tr
                             {/* left: result */}
                             <div className="relative w-[180px] shrink-0 flex flex-col items-center justify-center text-center px-3 py-3 border-r border-white/10"
                                 style={{ background: won ? 'radial-gradient(ellipse at 50% 30%, rgba(251,191,36,0.28), transparent 70%)' : 'radial-gradient(ellipse at 50% 30%, rgba(148,163,184,0.18), transparent 70%)' }}>
-                                <div className="relative">
+                                <div ref={celebrRef} className="relative">
                                     {winner && <Avatar p={winner} size={54} />}
                                     <motion.div initial={{ scale: 0, rotate: -30, y: 6 }} animate={{ scale: 1, rotate: -12, y: 0 }} transition={{ delay: 0.25, type: 'spring', stiffness: 420, damping: 12 }}
                                         className="absolute -top-4 -left-3"><Crown size={26} className="text-amber-300 fill-amber-300 drop-shadow" /></motion.div>
@@ -440,6 +454,12 @@ export function RoundEndCard({ open, won, winner, title, subtitle, delta, xp, tr
                             {/* right: rows + actions */}
                             <div className="flex-1 min-w-0 flex flex-col p-2.5">
                                 <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar rounded-2xl bg-black/25 border border-white/10">{children}</div>
+                                {nextGoal && (
+                                    <div className="mt-1.5 flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-300/10 border border-amber-200/25 text-amber-100 text-[11px] font-bold leading-tight">
+                                        <Target size={13} className="shrink-0 text-amber-300" />
+                                        <span>{nextGoal}</span>
+                                    </div>
+                                )}
                                 <div className="mt-2 flex gap-2">
                                     <button onClick={onHome} aria-label="Home" className="w-[48px] min-h-[46px] rounded-2xl bg-white/10 border border-white/15 grid place-items-center"><HomeIcon size={19} /></button>
                                     <button onClick={onLobby} className="flex-1 min-h-[46px] rounded-2xl bg-white/10 border border-white/15 font-bold text-[14px] flex items-center justify-center gap-1.5"><LayoutGrid size={16} /> Lobby</button>

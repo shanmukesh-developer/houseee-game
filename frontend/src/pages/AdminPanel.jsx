@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { AppContext, backendUrl } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
-import { ShieldAlert, Users, PlusCircle, MinusCircle, ArrowLeft, KeyRound, RefreshCw } from 'lucide-react';
+import { ShieldAlert, Users, PlusCircle, MinusCircle, ArrowLeft, KeyRound, RefreshCw, Coins } from 'lucide-react';
 
 const KEY_STORE = 'houseee_admin_key';
 const readKey = () => { try { return sessionStorage.getItem(KEY_STORE) || ''; } catch { return ''; } };
@@ -137,9 +137,9 @@ export default function AdminPanel() {
                                 </div>
                                 <div className="text-xs text-slate-500 truncate">{p.id}</div>
                             </div>
-                            <span className={`font-mono text-lg ${p.walletBalance >= 2 ? 'text-neonGreen' : 'text-red-400'}`}>₹{p.walletBalance}</span>
-                            <button onClick={() => changeWallet(p.id, 10, 'deduct')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-red-400" title="Deduct ₹10"><MinusCircle size={18} /></button>
-                            <button onClick={() => changeWallet(p.id, 10, 'add')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-green-400" title="Add ₹10"><PlusCircle size={18} /></button>
+                            <span className={`inline-flex items-center gap-1 font-mono text-lg ${p.walletBalance >= 2 ? 'text-neonGreen' : 'text-red-400'}`}><Coins size={15} />{Math.floor(Number(p.walletBalance || 0)).toLocaleString('en-IN')}</span>
+                            <button onClick={() => changeWallet(p.id, 10, 'deduct')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-red-400" title="Deduct 10 coins"><MinusCircle size={18} /></button>
+                            <button onClick={() => changeWallet(p.id, 10, 'add')} className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-green-400" title="Add 10 coins"><PlusCircle size={18} /></button>
                         </div>
                     ))}
                     {shown.length === 0 && <p className="text-center text-slate-500 py-8 italic">No players yet.</p>}

@@ -621,7 +621,7 @@ export default function SnakesLadders() {
         setBubble(null);
         setRolls({});
         if (cpu) { const g = newLocalGame(me, botCount, humanCount); lastSeq.current = 0; setLocal(g); setShown({}); setCharmView(g.charms); }
-        else socket.emit('restartGame', { roomCode, userId: user.id });
+        else { lastSeq.current = 0; socket.emit('restartGame', { roomCode, userId: user.id }); }
     };
 
     const leave = () => { if (!cpu) { setRoomCode(null); setGameType(null); } navigate('/'); };

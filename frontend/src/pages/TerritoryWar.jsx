@@ -107,7 +107,7 @@ function FloatStick({ vecRef, accent = '#818cf8', size = 120, className = '' }) 
         place(12 + size / 2, z.clientHeight - 8 - size / 2, false); knob(0, 0);
         vecRef.current = { x: 0, y: 0 };
     };
-    useLayoutEffect(reset);
+    useLayoutEffect(() => { if (st.current.id === null) reset(); }, [size]); // eslint-disable-line react-hooks/exhaustive-deps
     const down = (e) => {
         e.preventDefault();
         if (st.current.id !== null) return;

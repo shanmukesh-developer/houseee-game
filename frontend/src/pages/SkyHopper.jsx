@@ -294,13 +294,14 @@ class SkyHopperGame {
         this.nextX = W + 40; this.lastGap = H * 0.42; this.dead = false; this.deadT = 0;
         this.bubble = false; this.ghost = 0; this.puffs = []; this.puffIn = 6; this.saves = 0;
         this.squash = 0; this.flash = 0; this.resumeT = 0; this.overAt = 0; this.scorePop = 0; this.blinkT = 2;
+        this.freeze = 0; this.grazes = 0;
     }
 
     ui(p) { this.onUi?.(p); }
     get speed() { return Math.min(96, 70 + this.score * 0.45); }
     get gapH() { return Math.max(70, 96 - this.score * 0.4); }
 
-    ready() { this.reset(); this.state = 'ready'; this.ui({ phase: 'ready', score: 0, newBest: false }); }
+    ready() { this.reset(); this.state = 'ready'; this.ui({ phase: 'ready', score: 0, newBest: false, medal: null, saves: 0, grazes: 0 }); }
     pause() { if (this.state === 'play' || this.state === 'ready') { this.prevState = this.state; this.state = 'paused'; this.ui({ phase: 'paused', score: this.score }); } }
     resume() { if (this.state === 'paused') { this.state = this.prevState || 'play'; if (this.state === 'play') this.resumeT = 0.6; this.ui({ phase: this.state }); } }
 
@@ -326,7 +327,7 @@ class SkyHopperGame {
         const maxShift = 62 + Math.min(30, this.score * 0.6);
         const c = clamp(this.lastGap + rand(-maxShift, maxShift), minC, maxC);
         this.lastGap = c;
-        const tw = { x: this.nextX, gy: c, gap, passed: false, sway: this.score > 30 && Math.random() < 0.22 ? rand(0, 6.28) : null };
+        const tw = { x: this.nextX, gy: c, gap, passed: false, near: false, grazed: false, nearY: c, sway: this.score > 30 && Math.random() < 0.22 ? rand(0, 6.28) : null };
         this.towers.push(tw);
         this.puffIn -= 1;
         if (this.puffIn <= 0 && !this.bubble && this.puffs.length === 0) {
@@ -338,7 +339,19 @@ class SkyHopperGame {
 
     towerGap(tw) { return tw.sway == null ? tw.gy : tw.gy + Math.sin(this.t * 1.4 + tw.sway) * 10; }
 
+    addScore(pts) {
+        const prev = this.score;
+        this.score += pts;
+        this.scorePop = 1;
+        const m = MEDALS.find((md) => prev < md.min && this.score >= md.min);
+        if (m) { this.pop(W / 2, H * 0.3, `${m.name} medal!`, m.b, true); playSound('clear', { shakeScreen: false }); }
+        if (this.best > 0 && prev <= this.best && this.score > this.best) {
+            this.pop(W / 2, H * 0.36, 'New best!', '#ffe066', true);
+        }
+    }
+
     crash(ground) {
+        this.freeze = 0.05;
         if (this.bubble) {
             this.bubble = false; this.ghost = 0.9; this.saves += 1;
             this.vy = ground ? -280 : -170;
@@ -365,12 +378,13 @@ class SkyHopperGame {
         const medal = medalFor(this.score);
         reportGame(newBest ? 'best' : medal ? 'win' : 'lose', { bonus: Math.min(70, this.score) });
         playSound(newBest || medal ? 'win' : 'lose', { shakeScreen: false });
-        this.ui({ phase: 'over', score: this.score, best: this.best, newBest, medal: medal ? medal.id : null, saves: this.saves });
+        this.ui({ phase: 'over', score: this.score, best: this.best, newBest, medal: medal ? medal.id : null, saves: this.saves, grazes: this.grazes });
     }
 
     update(rawDt) {
-        const dt = rawDt;
+        let dt = rawDt;
         this.t += dt;
+        if (this.freeze > 0) { this.freeze = Math.max(0, this.freeze - rawDt); dt *= 0.05; }
         // sky phase eases toward the score (day → sunset → night → dawn …)
         const target = this.score / 14;
         this.phase += (target - this.phase) * Math.min(1, dt * 0.7);
@@ -429,22 +443,39 @@ class SkyHopperGame {
             const gy = this.towerGap(tw);
             if (!tw.passed && tw.x + TW / 2 < PX) {
                 tw.passed = true;
-                this.score += 1;
-                this.scorePop = 1;
+                this.addScore(1);
                 playSound('coin', { haptic: false, shakeScreen: false });
                 for (let i = 0; i < 6; i++) this.part(tw.x + TW / 2, gy + rand(-tw.gap / 3, tw.gap / 3), rand(10, 50), rand(-30, 30), 0.4, 1.3, '#ffe066');
-                const m = MEDALS.find((md) => md.min === this.score);
-                if (m) { this.pop(W / 2, H * 0.3, `${m.name} medal!`, m.b, true); playSound('clear', { shakeScreen: false }); }
-                if (this.score === this.best + 1 && this.best > 0) this.pop(W / 2, H * 0.36, 'New best!', '#ffe066', true);
             }
-            if (this.ghost > 0) continue;
-            // circle vs two rects
-            if (PX + HIT_R > tw.x && PX - HIT_R < tw.x + TW) {
-                const top = gy - tw.gap / 2, bot = gy + tw.gap / 2;
-                const cx = clamp(PX, tw.x, tw.x + TW);
-                for (const [y0, y1] of [[-50, top], [bot, GROUND]]) {
-                    const cy = clamp(this.y, y0, y1);
-                    if ((PX - cx) ** 2 + (this.y - cy) ** 2 < HIT_R * HIT_R) { this.crash(false); return; }
+            if (this.ghost <= 0) {
+                // circle vs two rects (+ spire graze check within 5px outside hitbox)
+                const grazeR = HIT_R + 5;
+                if (PX + grazeR > tw.x && PX - grazeR < tw.x + TW) {
+                    const top = gy - tw.gap / 2, bot = gy + tw.gap / 2;
+                    const cx = clamp(PX, tw.x, tw.x + TW);
+                    let minDistSq = Infinity;
+                    let nearY = gy;
+                    for (const [y0, y1] of [[-50, top], [bot, GROUND]]) {
+                        const cy = clamp(this.y, y0, y1);
+                        const d2 = (PX - cx) ** 2 + (this.y - cy) ** 2;
+                        if (d2 < minDistSq) { minDistSq = d2; nearY = cy; }
+                    }
+                    if (minDistSq < HIT_R * HIT_R) { this.crash(false); return; }
+                    if (!tw.grazed && minDistSq < grazeR * grazeR) {
+                        if (!tw.near) {
+                            for (let i = 0; i < 4; i++) this.part(cx, nearY, rand(-30, 20), rand(-35, 35), 0.25, 1.1, '#7ff7d8');
+                        }
+                        tw.near = true;
+                        tw.nearY = nearY;
+                    }
+                }
+                if (tw.near && !tw.grazed && tw.x + TW <= PX) {
+                    tw.grazed = true;
+                    this.grazes += 1;
+                    this.addScore(2);
+                    this.pop(PX, this.y - 16, 'GRAZE! +2', '#7ff7d8', false);
+                    playSound('tick', { haptic: true, shakeScreen: false });
+                    for (let i = 0; i < 10; i++) this.part(PX, tw.nearY, rand(-50, 30), rand(-50, 50), rand(0.25, 0.5), rand(1.2, 2.0), i % 2 ? '#7ff7d8' : '#ffe066');
                 }
             }
         }
@@ -459,7 +490,16 @@ class SkyHopperGame {
         }
         if (this.y + PR * 0.8 >= GROUND) {
             this.y = GROUND - PR * 0.8;
-            this.crash(true);
+            if (this.ghost > 0) {
+                if (this.vy >= 0) {
+                    this.vy = -190;
+                    this.squash = 0.8;
+                    playSound('step', { haptic: false, shakeScreen: false });
+                    for (let i = 0; i < 6; i++) this.part(PX + rand(-4, 4), GROUND - 1, rand(-40, 40), rand(-50, -15), 0.35, 1.3, '#b7e9ff');
+                }
+            } else {
+                this.crash(true);
+            }
         }
     }
 
@@ -690,6 +730,24 @@ function HowTo({ onGo, label }) {
     );
 }
 
+function CountUp({ value }) {
+    const ref = useRef(null);
+    useEffect(() => {
+        const el = ref.current;
+        if (!el) return undefined;
+        let raf = 0;
+        const t0 = performance.now();
+        const tick = (t) => {
+            const k = Math.min(1, (t - t0) / 700);
+            el.textContent = Math.round(value * (1 - Math.pow(1 - k, 3))).toLocaleString('en-IN');
+            if (k < 1) raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [value]);
+    return <span ref={ref}>0</span>;
+}
+
 function Overlay({ ui, help, onStart, onResume, onHome, onHelpDone }) {
     const show = help || ui.phase === 'title' || ui.phase === 'paused' || ui.phase === 'over';
     const key = help ? 'help' : ui.phase;
@@ -714,7 +772,10 @@ function Overlay({ ui, help, onStart, onResume, onHome, onHelpDone }) {
                             <div className="font-display font-extrabold text-2xl text-white">Paused</div>
                             <div className="mt-1 text-sm text-white/60">Score {ui.score ?? 0}</div>
                             <button type="button" className="btn-primary w-full mt-4 min-h-[48px]" style={{ background: ACCENT_BG }} onClick={onResume}><Play size={18} /> Resume</button>
-                            <button type="button" className="w-full mt-2 min-h-[46px] rounded-2xl bg-white/10 border border-white/15 font-bold text-white/85 inline-flex items-center justify-center gap-2" onClick={onHome}><Home size={16} /> Home</button>
+                            <div className="mt-2 flex gap-2">
+                                <button type="button" className="flex-1 min-h-[46px] rounded-2xl bg-white/10 border border-white/15 font-bold text-white/85 inline-flex items-center justify-center gap-1.5" onClick={onStart}><RotateCcw size={16} /> Restart</button>
+                                <button type="button" className="flex-1 min-h-[46px] rounded-2xl bg-white/10 border border-white/15 font-bold text-white/85 inline-flex items-center justify-center gap-1.5" onClick={onHome}><Home size={16} /> Home</button>
+                            </div>
                         </Card>
                     )}
                     {!help && ui.phase === 'over' && (
@@ -727,7 +788,7 @@ function Overlay({ ui, help, onStart, onResume, onHome, onHelpDone }) {
                                     </motion.div>
                                 )}
                                 <motion.div initial={{ scale: 0.4 }} animate={{ scale: 1 }} transition={{ ...SPRING, delay: 0.08 }}
-                                    className="font-display font-black text-6xl text-white drop-shadow-[0_4px_0_rgba(0,0,0,0.25)]">{ui.score}</motion.div>
+                                    className="font-display font-black text-6xl tabular-nums text-white drop-shadow-[0_4px_0_rgba(0,0,0,0.25)]"><CountUp value={ui.score} /></motion.div>
                             </div>
                             {medal && <div className="text-[12px] font-bold" style={{ color: medal.b }}>{medal.name} medal</div>}
                             <div className="mt-2 flex items-center justify-center gap-1.5 text-sm font-bold text-amber-200">
@@ -736,6 +797,7 @@ function Overlay({ ui, help, onStart, onResume, onHome, onHelpDone }) {
                             {ui.newBest && <div className="mt-2 inline-flex rounded-full bg-amber-400/20 border border-amber-300/40 px-3 py-0.5 text-[11px] font-extrabold text-amber-200">New personal best!</div>}
                             {nextMedal && <div className="mt-2 text-[12px] text-white/60">{nextMedal.min - (ui.score || 0)} more for {nextMedal.name}</div>}
                             {ui.saves > 0 && <div className="mt-1 text-[12px] text-sky-200/80">Bubble saved you {ui.saves}×</div>}
+                            {ui.grazes > 0 && <div className="mt-1 text-[12px] text-emerald-200/80">{ui.grazes} spire graze{ui.grazes > 1 ? 's' : ''}</div>}
                             <div className="mt-5 flex gap-2">
                                 <button type="button" onClick={onHome} className="flex-1 min-h-[48px] rounded-2xl font-bold bg-white/10 border border-white/15 inline-flex items-center justify-center gap-1.5"><Home size={16} /> Home</button>
                                 <button type="button" onClick={onStart} className="flex-[1.5] min-h-[48px] rounded-2xl font-display text-lg font-black text-[#0b1a3a] bg-gradient-to-b from-sky-200 to-sky-400 shadow-[0_4px_0_#1e6aa8] inline-flex items-center justify-center gap-1.5"><RotateCcw size={18} /> Play again</button>
@@ -754,7 +816,7 @@ export default function SkyHopper() {
     const canvasRef = useRef(null);
     const gameRef = useRef(null);
     const [size, setSize] = useState(() => fitSize(window.innerWidth - 24, window.innerHeight - 110));
-    const [ui, setUi] = useState(() => ({ phase: 'title', score: 0, best: loadBest(), newBest: false, medal: null, saves: 0 }));
+    const [ui, setUi] = useState(() => ({ phase: 'title', score: 0, best: loadBest(), newBest: false, medal: null, saves: 0, grazes: 0 }));
     const [help, setHelp] = useState(() => !loadSeen());
     const helpRef = useRef(help);
     useEffect(() => { helpRef.current = help; }, [help]);
@@ -794,8 +856,14 @@ export default function SkyHopper() {
         };
         raf = requestAnimationFrame(frame);
         const onVis = () => { if (document.hidden) g.pause(); else last = performance.now(); };
+        const onBlur = () => g.pause();
         document.addEventListener('visibilitychange', onVis);
-        return () => { cancelAnimationFrame(raf); document.removeEventListener('visibilitychange', onVis); };
+        window.addEventListener('blur', onBlur);
+        return () => {
+            cancelAnimationFrame(raf);
+            document.removeEventListener('visibilitychange', onVis);
+            window.removeEventListener('blur', onBlur);
+        };
     }, [size]);
 
     const start = () => gameRef.current?.ready();

@@ -863,7 +863,8 @@ export default function CarArena() {
                 <Joystick outRef={joy} size={joySize} accent="#facc15" />
                 <div className="flex items-end gap-2.5">
                     <button data-fx="off" aria-label="Brake / reverse"
-                        onPointerDown={pedal('brake', true)} onPointerUp={pedal('brake', false)} onPointerCancel={pedal('brake', false)} onPointerLeave={pedal('brake', false)}
+                        onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* */ } pedal('brake', true)(e); }}
+                        onPointerUp={pedal('brake', false)} onPointerCancel={pedal('brake', false)} onLostPointerCapture={pedal('brake', false)}
                         onContextMenu={(e) => e.preventDefault()}
                         className="ca-pedal shrink-0 rounded-[20px] flex flex-col items-center justify-center transition-transform"
                         style={{ width: joySize * 0.5, height: joySize * 0.62, marginBottom: joySize * 0.3, touchAction: 'none', background: 'radial-gradient(circle at 35% 22%, rgba(255,255,255,0.5), rgba(255,255,255,0) 40%), linear-gradient(160deg,#fca5a5,#dc2626 55%,#7f1d1d)', boxShadow: '0 10px 22px -8px rgba(220,38,38,.8), inset 0 -5px 10px rgba(0,0,0,.25), 0 0 0 3px rgba(255,255,255,.2)' }}>
@@ -871,7 +872,8 @@ export default function CarArena() {
                         <span className="text-[9px] font-black tracking-widest pointer-events-none">BRAKE</span>
                     </button>
                     <button data-fx="off" aria-label="Gas"
-                        onPointerDown={pedal('gas', true)} onPointerUp={pedal('gas', false)} onPointerCancel={pedal('gas', false)} onPointerLeave={pedal('gas', false)}
+                        onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* */ } pedal('gas', true)(e); }}
+                        onPointerUp={pedal('gas', false)} onPointerCancel={pedal('gas', false)} onLostPointerCapture={pedal('gas', false)}
                         onContextMenu={(e) => e.preventDefault()}
                         className="ca-pedal shrink-0 rounded-full grid place-items-center transition-transform"
                         style={{ width: joySize * 0.8, height: joySize * 0.8, marginBottom: joySize * 0.1, touchAction: 'none', background: 'radial-gradient(circle at 35% 28%, rgba(255,255,255,0.7), rgba(255,255,255,0) 36%), linear-gradient(160deg,#86efac,#22c55e 50%,#14532d)', boxShadow: gasOn }}>

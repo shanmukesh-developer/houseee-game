@@ -15,7 +15,7 @@ const PAPER_DARK = '#f6ead0';
 // Tiny ink droplets thrown out by a dab (pure transform animation).
 const DROPS = [[-1, -0.9], [1, -0.8], [1.1, 0.6], [-1.05, 0.7], [0.1, -1.2], [-0.2, 1.15]];
 
-function Ticket({ ticketData, index = 0, drawnNumbers = [], marks = [], onDab, autoMark = false, current = null }) {
+function Ticket({ ticketData, index = 0, drawnNumbers = [], marks = [], onDab, autoMark = false, current = null, previewNums = null }) {
     const [wiggle, setWiggle] = useState({ cell: null, n: 0 });
 
     if (!ticketData || !ticketData.numbers) return null;
@@ -103,6 +103,7 @@ function Ticket({ ticketData, index = 0, drawnNumbers = [], marks = [], onDab, a
                                 }
                                 const isMarked = marked.has(n);
                                 const isCalledNow = !isMarked && !autoMark && n === current && drawn.has(n);
+                                const isPreview = !!previewNums && previewNums.has(n);
                                 return (
                                     <button
                                         key={key}
@@ -111,7 +112,7 @@ function Ticket({ ticketData, index = 0, drawnNumbers = [], marks = [], onDab, a
                                         onClick={() => tap(n, key)}
                                         aria-label={`Number ${n}${isMarked ? ', marked' : ''}`}
                                         className="relative aspect-[1/1.1] grid place-items-center"
-                                        style={{ background: PAPER, touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent' }}
+                                        style={{ background: isPreview ? 'rgba(56, 189, 248, 0.2)' : PAPER, boxShadow: isPreview ? 'inset 0 0 0 2px #0284c7' : 'none', touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent' }}
                                     >
                                         {isCalledNow && (
                                             <span className="tkt-call absolute inset-[6%] rounded-full pointer-events-none" style={{ border: `2.5px solid ${t.ink}` }} />

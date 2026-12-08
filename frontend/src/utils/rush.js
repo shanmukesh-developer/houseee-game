@@ -54,6 +54,7 @@ function getLayer() {
 @keyframes rush-p{0%{transform:translate(0,0) rotate(0) scale(1);opacity:1}100%{transform:translate(var(--dx),var(--dy)) rotate(var(--r)) scale(.3);opacity:0}}
 @keyframes rush-t{0%{transform:translate(-50%,-50%) scale(.3) rotate(-8deg);opacity:0}18%{transform:translate(-50%,-50%) scale(1.18) rotate(-3deg);opacity:1}32%{transform:translate(-50%,-50%) scale(1) rotate(-3deg)}80%{opacity:1}100%{transform:translate(-50%,-90%) scale(1) rotate(-3deg);opacity:0}}
 @keyframes rush-c{0%{transform:translate(0,0) scale(1);opacity:1}100%{transform:translate(var(--dx),var(--dy)) scale(.55);opacity:.9}}
+@keyframes rush-ring{0%{transform:translate(-50%,-50%) scale(.25);opacity:.9}100%{transform:translate(-50%,-50%) scale(var(--s,3.2));opacity:0}}
 .rush-txt{position:absolute;font-family:Outfit,sans-serif;font-weight:900;font-style:italic;white-space:nowrap;letter-spacing:.01em;
   -webkit-text-stroke:2px rgba(40,10,60,.75);paint-order:stroke fill;text-shadow:0 5px 0 rgba(0,0,0,.35);animation:rush-t var(--d,1.1s) cubic-bezier(.2,1.2,.4,1) forwards}`;
         document.head.appendChild(st);
@@ -117,6 +118,14 @@ background:radial-gradient(circle at 35% 30%,#fff7c2,#facc15 45%,#b45309);box-sh
         kill(c, 700 + i * 40);
     }
     setTimeout(() => comboSound(3, { base: 783.99, vol: 0.1 }), 560);
+}
+
+export function ringBurst(x, y, { color = '#fde047', size = 56, scale = 3.4, duration = 0.6 } = {}) {
+    const L = getLayer();
+    const r = document.createElement('span');
+    r.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${size}px;height:${size}px;border-radius:50%;border:3px solid ${color};--s:${scale};animation:rush-ring ${duration}s cubic-bezier(.16,1,.3,1) forwards;will-change:transform,opacity`;
+    L.appendChild(r);
+    kill(r, duration * 1000 + 60);
 }
 
 export function nearMiss(x, y) {

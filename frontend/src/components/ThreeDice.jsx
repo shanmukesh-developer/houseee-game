@@ -19,21 +19,33 @@ const DiceFace = ({ number, rotateX, rotateY }) => {
         5: [0, 2, 4, 6, 8],
         6: [0, 3, 6, 2, 5, 8]
     };
+    const isAce = number === 1;
 
     return (
         <div
-            className="absolute inset-0 bg-white rounded-xl border-4 border-slate-200 shadow-inner flex items-center justify-center"
+            className="absolute inset-0 rounded-xl border border-slate-300/80 flex items-center justify-center"
             style={{
                 transform: `rotateX(${rotateX}deg) rotateY(${rotateY}deg) translateZ(30px)`,
                 backfaceVisibility: 'hidden',
-                backgroundImage: 'url("https://www.transparenttextures.com/patterns/wood-pattern.png")'
+                background: 'radial-gradient(circle at 30% 25%, #ffffff 0%, #f1f5f9 62%, #cbd5e1 100%)',
+                boxShadow: 'inset 0 2px 4px rgba(255,255,255,0.9), inset 0 -4px 8px rgba(15,23,42,0.18)',
             }}
         >
             <div className="grid grid-cols-3 grid-rows-3 w-[70%] h-[70%] gap-1">
                 {[...Array(9)].map((_, i) => (
                     <div key={i} className="flex items-center justify-center">
                         {dotPositions[number].includes(i) && (
-                            <div className="w-full h-full max-w-[12px] max-h-[12px] bg-slate-800 rounded-full shadow-inner" />
+                            <div
+                                className="w-full h-full rounded-full"
+                                style={{
+                                    maxWidth: isAce ? 15 : 12,
+                                    maxHeight: isAce ? 15 : 12,
+                                    background: isAce
+                                        ? 'radial-gradient(circle at 35% 30%, #f87171, #b91c1c)'
+                                        : 'radial-gradient(circle at 35% 30%, #475569, #0f172a)',
+                                    boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.6), 0 1px 0 rgba(255,255,255,0.7)',
+                                }}
+                            />
                         )}
                     </div>
                 ))}
@@ -64,7 +76,7 @@ export default function ThreeDice({ value, isRolling }) {
                 transition={{
                     duration: isRolling ? 1.5 : 0.6,
                     repeat: isRolling ? Infinity : 0,
-                    ease: isRolling ? "linear" : "backOut"
+                    ease: isRolling ? 'linear' : 'backOut'
                 }}
                 className="w-[60px] h-[60px] relative transform-gpu"
                 style={{ transformStyle: 'preserve-3d' }}

@@ -1005,7 +1005,8 @@ export default function BattleRoyale() {
                 </div>
 
                 <button data-fx="off" aria-label="Fire"
-                    onPointerDown={firePress} onPointerUp={fireRelease} onPointerCancel={fireRelease} onPointerLeave={fireRelease}
+                    onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* */ } firePress(e); }}
+                    onPointerUp={fireRelease} onPointerCancel={fireRelease} onLostPointerCapture={fireRelease}
                     onContextMenu={(e) => e.preventDefault()}
                     className="relative shrink-0 rounded-full grid place-items-center active:scale-95 transition-transform"
                     style={{

@@ -11,6 +11,7 @@ import { fxSettings, playSound, vibrate, shake } from '../utils/audio';
 import { CollegeCrest } from './Leaderboard';
 
 import PortraitAvatar from '../components/Avatar';
+import AmbientBackdrop from '../components/AmbientBackdrop';
 // ── data ────────────────────────────────────────────────────────
 const COLLEGES = [
     { name: 'SRM University AP', alias: 'srm ap amaravati neerukonda' },
@@ -133,7 +134,7 @@ function StatTile({ Icon, label, value, tint, children, onClick, loading }) {
     const Tag = onClick ? 'button' : 'div';
     return (
         <Tag onClick={onClick} className="relative overflow-hidden rounded-2xl p-3.5 text-left bg-white/[0.06] border border-white/10">
-            <span className="absolute -right-6 -top-6 w-20 h-20 rounded-full blur-2xl opacity-40" style={{ background: tint }} />
+            <span className="absolute -right-6 -top-6 w-28 h-28 rounded-full opacity-35 pointer-events-none" style={{ background: `radial-gradient(circle, ${tint}, transparent 70%)` }} />
             <span className="relative flex items-center justify-between">
                 <span className="w-9 h-9 rounded-xl grid place-items-center" style={{ background: `${tint}33`, color: tint }}><Icon size={19} /></span>
                 {children}
@@ -311,7 +312,8 @@ export default function Profile() {
     const openCollege = () => { setQuery(''); setOtherMode(false); setOtherDraft(college && !COLLEGES.some(c => c.name === college) ? college : ''); setSheet('college'); };
 
     return (
-        <div className="min-h-screen text-white bg-[radial-gradient(ellipse_at_top,#4c2a8a_0%,#1d1450_45%,#0a0a22_100%)]">
+        <div className="relative min-h-screen text-white bg-[radial-gradient(ellipse_at_top,#4c2a8a_0%,#1d1450_45%,#0a0a22_100%)]">
+            <AmbientBackdrop transparent />
             <style>{`
                 .pf-shimmer { background: linear-gradient(100deg, rgba(255,255,255,0.06) 20%, rgba(255,255,255,0.16) 40%, rgba(255,255,255,0.06) 60%); background-size: 220% 100%; animation: pfShimmer 1.4s ease-in-out infinite; }
                 @keyframes pfShimmer { from { background-position: 120% 0; } to { background-position: -100% 0; } }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import { ACTIVE_ROOM_KEY } from './utils/activeRoom';
 import { BrowserRouter as Router, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import Intro from './components/Intro';
@@ -8,45 +8,57 @@ import { AlertTriangle, Trophy, Coins, House } from 'lucide-react';
 import { GAME_NAMES } from './utils/rewards';
 import { paysPlayFee, PLAY_FEE, DAILY_COINS } from './utils/wallet';
 import Home from './pages/Home';
-import GameRoom from './pages/GameRoom';
-import AdminPanel from './pages/AdminPanel';
-import Leaderboard from './pages/Leaderboard';
-import Ledger from './pages/Ledger';
-import Profile from './pages/Profile';
-import TicTacToe from './pages/TicTacToe';
-import SOSGame from './pages/SOSGame';
-import SnakesLadders from './pages/SnakesLadders';
-import Ludo from './pages/Ludo';
-import BlockBlast from './pages/BlockBlast';
-import BubbleShooter from './pages/BubbleShooter';
-import SweetMatch from './pages/SweetMatch';
-import Rummy from './pages/Rummy';
-import PaddleDuel from './pages/PaddleDuel';
-import StarDefender from './pages/StarDefender';
-import Tile2048 from './pages/Tile2048';
-import RetroSnake from './pages/RetroSnake';
-import BrickSmash from './pages/BrickSmash';
-import BlockDrop from './pages/BlockDrop';
-import DropBall from './pages/DropBall';
-import LaneRacer from './pages/LaneRacer';
-import SpaceRaid from './pages/SpaceRaid';
-import GlowMaze from './pages/GlowMaze';
-import PinballBlitz from './pages/PinballBlitz';
-import SkyHopper from './pages/SkyHopper';
-import PixelRun from './pages/PixelRun';
-import MineSweep from './pages/MineSweep';
-import Sudoku from './pages/Sudoku';
-import MemoryFlip from './pages/MemoryFlip';
-import ColorPour from './pages/ColorPour';
-import RingSplash from './pages/RingSplash';
-import TerritoryWar from './pages/TerritoryWar';
-import AgarGame from './pages/AgarGame';
-import BattleRoyale from './pages/BattleRoyale';
-import BomberGrid from './pages/BomberGrid';
-import CoreDefense from './pages/CoreDefense';
-import CarArena from './pages/CarArena';
 import { AppContext, socket } from './context/AppContext';
 import { playSound } from './utils/audio';
+
+const GameRoom = lazy(() => import('./pages/GameRoom'));
+const AdminPanel = lazy(() => import('./pages/AdminPanel'));
+const Leaderboard = lazy(() => import('./pages/Leaderboard'));
+const Ledger = lazy(() => import('./pages/Ledger'));
+const Profile = lazy(() => import('./pages/Profile'));
+const TicTacToe = lazy(() => import('./pages/TicTacToe'));
+const SOSGame = lazy(() => import('./pages/SOSGame'));
+const SnakesLadders = lazy(() => import('./pages/SnakesLadders'));
+const Ludo = lazy(() => import('./pages/Ludo'));
+const BlockBlast = lazy(() => import('./pages/BlockBlast'));
+const BubbleShooter = lazy(() => import('./pages/BubbleShooter'));
+const SweetMatch = lazy(() => import('./pages/SweetMatch'));
+const Rummy = lazy(() => import('./pages/Rummy'));
+const PaddleDuel = lazy(() => import('./pages/PaddleDuel'));
+const StarDefender = lazy(() => import('./pages/StarDefender'));
+const Tile2048 = lazy(() => import('./pages/Tile2048'));
+const RetroSnake = lazy(() => import('./pages/RetroSnake'));
+const BrickSmash = lazy(() => import('./pages/BrickSmash'));
+const BlockDrop = lazy(() => import('./pages/BlockDrop'));
+const DropBall = lazy(() => import('./pages/DropBall'));
+const LaneRacer = lazy(() => import('./pages/LaneRacer'));
+const SpaceRaid = lazy(() => import('./pages/SpaceRaid'));
+const GlowMaze = lazy(() => import('./pages/GlowMaze'));
+const PinballBlitz = lazy(() => import('./pages/PinballBlitz'));
+const SkyHopper = lazy(() => import('./pages/SkyHopper'));
+const PixelRun = lazy(() => import('./pages/PixelRun'));
+const MineSweep = lazy(() => import('./pages/MineSweep'));
+const Sudoku = lazy(() => import('./pages/Sudoku'));
+const MemoryFlip = lazy(() => import('./pages/MemoryFlip'));
+const ColorPour = lazy(() => import('./pages/ColorPour'));
+const RingSplash = lazy(() => import('./pages/RingSplash'));
+const TerritoryWar = lazy(() => import('./pages/TerritoryWar'));
+const AgarGame = lazy(() => import('./pages/AgarGame'));
+const BattleRoyale = lazy(() => import('./pages/BattleRoyale'));
+const BomberGrid = lazy(() => import('./pages/BomberGrid'));
+const CoreDefense = lazy(() => import('./pages/CoreDefense'));
+const CarArena = lazy(() => import('./pages/CarArena'));
+
+function RouteFallback() {
+  return (
+    <div className="fixed inset-0 grid place-items-center bg-[#070b18] text-white" aria-label="Loading game">
+      <div className="flex flex-col items-center gap-3">
+        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-500 to-cyan-400 animate-pulse shadow-[0_0_24px_rgba(139,92,246,0.45)]" />
+        <span className="text-[11px] font-black uppercase tracking-[0.28em] text-slate-300/80">Loading…</span>
+      </div>
+    </div>
+  );
+}
 
 // Smooth screen changes: a soft fade-in wash (pure CSS opacity → runs on the GPU
 // compositor, so it stays smooth even while the new screen is still building).
@@ -82,8 +94,12 @@ function RouteCurtain() {
 
 function App() {
   const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem('houseee_user');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem('houseee_user');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
 
   const [gameState, setGameState] = useState({
@@ -258,46 +274,48 @@ function App() {
           <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-96 bg-[radial-gradient(ellipse_at_center,rgba(59,130,246,0.18),transparent_70%)] pointer-events-none -z-10"></div>
           <RouteCurtain />
           <CoinGate user={user} />
-          <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/room" element={<GameRoom />} />
-            <Route path="/tictactoe" element={<TicTacToe />} />
-            <Route path="/sos" element={<SOSGame />} />
-            <Route path="/snakesladders" element={<SnakesLadders />} />
-            <Route path="/ludo" element={<Ludo />} />
-            <Route path="/blockblast" element={<BlockBlast />} />
-            <Route path="/bubbleshooter" element={<BubbleShooter />} />
-            <Route path="/sweetmatch" element={<SweetMatch />} />
-            <Route path="/rummy" element={<Rummy />} />
-            <Route path="/paddleduel" element={<PaddleDuel />} />
-            <Route path="/stardefender" element={<StarDefender />} />
-            <Route path="/tile2048" element={<Tile2048 />} />
-            <Route path="/snake" element={<RetroSnake />} />
-            <Route path="/bricksmash" element={<BrickSmash />} />
-            <Route path="/blockdrop" element={<BlockDrop />} />
-            <Route path="/dropball" element={<DropBall />} />
-            <Route path="/laneracer" element={<LaneRacer />} />
-            <Route path="/spaceraid" element={<SpaceRaid />} />
-            <Route path="/glowmaze" element={<GlowMaze />} />
-            <Route path="/pinball" element={<PinballBlitz />} />
-            <Route path="/skyhopper" element={<SkyHopper />} />
-            <Route path="/pixelrun" element={<PixelRun />} />
-            <Route path="/minesweep" element={<MineSweep />} />
-            <Route path="/sudoku" element={<Sudoku />} />
-            <Route path="/memoryflip" element={<MemoryFlip />} />
-            <Route path="/colorpour" element={<ColorPour />} />
-            <Route path="/ringsplash" element={<RingSplash />} />
-            <Route path="/territorywar" element={<TerritoryWar />} />
-            <Route path="/agargame" element={<AgarGame />} />
-            <Route path="/battleroyale" element={<BattleRoyale />} />
-            <Route path="/bombergrid" element={<BomberGrid />} />
-            <Route path="/coredefense" element={<CoreDefense />} />
-            <Route path="/cararena" element={<CarArena />} />
-            <Route path="/admin" element={<AdminPanel />} />
-            <Route path="/leaderboard" element={<Leaderboard />} />
-            <Route path="/ledger" element={<Ledger />} />
-            <Route path="/profile" element={<Profile />} />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<Home />} />
+              <Route path="/room" element={<GameRoom />} />
+              <Route path="/tictactoe" element={<TicTacToe />} />
+              <Route path="/sos" element={<SOSGame />} />
+              <Route path="/snakesladders" element={<SnakesLadders />} />
+              <Route path="/ludo" element={<Ludo />} />
+              <Route path="/blockblast" element={<BlockBlast />} />
+              <Route path="/bubbleshooter" element={<BubbleShooter />} />
+              <Route path="/sweetmatch" element={<SweetMatch />} />
+              <Route path="/rummy" element={<Rummy />} />
+              <Route path="/paddleduel" element={<PaddleDuel />} />
+              <Route path="/stardefender" element={<StarDefender />} />
+              <Route path="/tile2048" element={<Tile2048 />} />
+              <Route path="/snake" element={<RetroSnake />} />
+              <Route path="/bricksmash" element={<BrickSmash />} />
+              <Route path="/blockdrop" element={<BlockDrop />} />
+              <Route path="/dropball" element={<DropBall />} />
+              <Route path="/laneracer" element={<LaneRacer />} />
+              <Route path="/spaceraid" element={<SpaceRaid />} />
+              <Route path="/glowmaze" element={<GlowMaze />} />
+              <Route path="/pinball" element={<PinballBlitz />} />
+              <Route path="/skyhopper" element={<SkyHopper />} />
+              <Route path="/pixelrun" element={<PixelRun />} />
+              <Route path="/minesweep" element={<MineSweep />} />
+              <Route path="/sudoku" element={<Sudoku />} />
+              <Route path="/memoryflip" element={<MemoryFlip />} />
+              <Route path="/colorpour" element={<ColorPour />} />
+              <Route path="/ringsplash" element={<RingSplash />} />
+              <Route path="/territorywar" element={<TerritoryWar />} />
+              <Route path="/agargame" element={<AgarGame />} />
+              <Route path="/battleroyale" element={<BattleRoyale />} />
+              <Route path="/bombergrid" element={<BomberGrid />} />
+              <Route path="/coredefense" element={<CoreDefense />} />
+              <Route path="/cararena" element={<CarArena />} />
+              <Route path="/admin" element={<AdminPanel />} />
+              <Route path="/leaderboard" element={<Leaderboard />} />
+              <Route path="/ledger" element={<Ledger />} />
+              <Route path="/profile" element={<Profile />} />
+            </Routes>
+          </Suspense>
         </div>
       </Router>
     </AppContext.Provider>

@@ -18,7 +18,12 @@ const io = new Server(server, {
   cors: {
     origin: '*',
     methods: ['GET', 'POST']
-  }
+  },
+  // Disable per-message zlib compression so 20Hz arena ticks spend ~0 CPU on free servers
+  perMessageDeflate: false,
+  httpCompression: false,
+  pingInterval: 15000,
+  pingTimeout: 10000
 });
 
 // In-memory Database
@@ -993,7 +998,7 @@ io.on('connection', (socket) => {
 
         socket.emit('walletUpdate', user.walletBalance);
         broadcastRoomState(roomCode);
-        socket.emit('errorMsg', 'Bogus Claim! ₹0.5 penalty deducted.');
+        socket.emit('errorMsg', 'Bogus Claim! 0.5 coin penalty deducted.');
       } else {
         socket.emit('errorMsg', 'Bogus Claim! Be careful.');
       }
@@ -2215,7 +2220,9 @@ const PORT = process.env.PORT || 5000;
 // public URL every 14 minutes (just under the 15-min limit) so it never sleeps. Render sets RENDER_EXTERNAL_URL; a custom
 // KEEPALIVE_URL overrides it; set KEEPALIVE=off to disable.
 function startKeepAlive() {
-  const base = process.env.KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL;
+  const railwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '';
+  const koyebDomain = process.env.KOYEB_PUBLIC_DOMAIN ? `https://${process.env.KOYEB_PUBLIC_DOMAIN}` : '';
+  const base = process.env.KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL || railwayDomain || koyebDomain;
   if (!base || process.env.KEEPALIVE === 'off') return;
   const url = `${base.replace(/\/+$/, '')}/healthz`;
   const ping = async () => {

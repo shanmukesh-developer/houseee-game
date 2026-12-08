@@ -173,3 +173,29 @@ html.native *, html.native *::before, html.native *::after { -webkit-backdrop-fi
 /* screen-change fade (compositor-only opacity animation) */
 @keyframes route-curtain { 0% { opacity: 1; } 100% { opacity: 0; } }
 .route-curtain { position: fixed; inset: 0; z-index: 250; pointer-events: none; background: #070b18; animation: route-curtain .32s cubic-bezier(.3,.7,.4,1) forwards; will-change: opacity; }
+
+/* AAA Hub Card Sheen & Hero Play Orb Pulse (GPU transform/opacity only) */
+@keyframes sv-card-sweep {
+  0% { transform: translateX(-140%) skewX(-20deg); opacity: 0; }
+  20% { opacity: 0.45; }
+  60%, 100% { transform: translateX(240%) skewX(-20deg); opacity: 0; }
+}
+.sv-card-sheen {
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  transform: translateX(-140%) skewX(-20deg);
+  will-change: transform, opacity;
+}
+.group:hover .sv-card-sheen {
+  animation: sv-card-sweep 1.2s ease-out;
+}
+@keyframes sv-play-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+.sv-play-orb {
+  animation: sv-play-pulse 2.2s ease-in-out infinite;
+  will-change: transform;
+}

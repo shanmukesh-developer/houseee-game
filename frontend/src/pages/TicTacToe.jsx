@@ -54,8 +54,8 @@ function evaluate(board, toMove, cpu, depth) {
 function cpuMove(board, cpu, level) {
     const empty = board.map((v, i) => (v ? -1 : i)).filter(i => i >= 0);
     if (!empty.length) return -1;
-    // Easy: sometimes plays a casual move so you can win.
-    if (level === 'easy' && Math.random() < 0.35 - adaptiveSkill('/tictactoe') * 0.23) return pick(empty);
+    // Easy: plays casual moves often enough for a relaxed game.
+    if (level === 'easy' && Math.random() < 0.45 - adaptiveSkill('/tictactoe') * 0.2) return pick(empty);
     let best = -Infinity;
     let picks = [];
     for (const i of empty) {
@@ -397,8 +397,8 @@ function StatusLine({ text, tone = 'muted', dots }) {
     );
 }
 
-// Consistent end card: title, big session score, best streak (crown), Home + Play again.
-function EndCard({ outcome, title, left, right, best, newBest, note, onHome, onAgain, waitText }) {
+// Consistent end card: title, big session score, best streak (crown), Next-Goal nudge, Home + Play again.
+function EndCard({ outcome, title, left, right, best, newBest, note, goal, onHome, onAgain, waitText }) {
     const [, text = title, icon] = title.match(/^(.*?)\s*(\p{Extended_Pictographic}\S*)?$/u) || [];
     const grad = outcome === 'win' ? 'from-amber-200 via-yellow-300 to-orange-400' : outcome === 'lose' ? 'from-rose-200 via-pink-300 to-fuchsia-400' : 'from-slate-100 via-sky-200 to-indigo-300';
     const frame = outcome === 'win' ? 'from-amber-200 via-orange-400 to-fuchsia-500' : outcome === 'lose' ? 'from-rose-300 via-fuchsia-500 to-indigo-500' : 'from-sky-200 via-indigo-400 to-fuchsia-400';
@@ -421,6 +421,11 @@ function EndCard({ outcome, title, left, right, best, newBest, note, onHome, onA
                 {best != null && (
                     <div className="mt-1 flex items-center justify-center gap-1.5 text-[13px] font-bold text-amber-200">
                         <Crown size={15} className="fill-amber-300 text-amber-400" /> Best win streak {best}
+                    </div>
+                )}
+                {goal && (
+                    <div className="mt-2 mx-auto max-w-[270px] rounded-xl px-3 py-1.5 bg-amber-300/10 border border-amber-300/25 text-[12px] font-bold text-amber-100 leading-snug">
+                        🎯 {goal}
                     </div>
                 )}
                 <div className="mt-3 flex gap-2">
@@ -450,9 +455,19 @@ const useBoardSize = () => {
 };
 
 const randomStar = () => Math.floor(Math.random() * 9);
+const starForRound = (code, round) => {
+    const s = `${code || 'sv'}:${round}`;
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) % 9;
+};
+const PASS_P2 = { name: 'Player 2', avatar: 'a9' };
 
-// ── offline: you vs computer ────────────────────────────────────
-function TicTacToeCpu() {
+// ── offline: vs computer OR pass & play 2P ──────────────────────
+function TicTacToeLocal({ pass = false }) {
     const { user } = useContext(AppContext);
     const navigate = useNavigate();
     const size = useBoardSize();
@@ -471,9 +486,13 @@ function TicTacToeCpu() {
     const [vfx, setVfx] = useState(0);
     const ME = 'X', CPU = 'O';
 
+    const p1Name = pass ? (user?.name && user.name !== 'You' ? user.name : 'Player 1') : (user?.name || 'You');
+    const p2Name = pass ? 'Player 2' : 'Computer';
+
     const line = winLineOf(board);
     const full = !board.includes(null);
-    const result = line ? (board[line[0]] === ME ? 'win' : 'lose') : full ? 'draw' : null;
+    const winnerMark = line ? board[line[0]] : null;
+    const result = winnerMark ? (pass ? (winnerMark === 'X' ? 'p1' : 'p2') : (winnerMark === ME ? 'win' : 'lose')) : full ? 'draw' : null;
 
     const timers = useRef([]);
     useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -487,44 +506,49 @@ function TicTacToeCpu() {
         tsfx(mark, moveNo);
         if (i === star) timers.current.push(setTimeout(() => tsfx('star', 0, { haptic: false }), 120));
         const w = winLineOf(n);
-        const end = w ? (n[w[0]] === ME ? 'win' : 'lose') : !n.includes(null) ? 'draw' : null;
+        const wm = w ? n[w[0]] : null;
+        const end = wm ? (pass ? (wm === 'X' ? 'p1' : 'p2') : (wm === ME ? 'win' : 'lose')) : !n.includes(null) ? 'draw' : null;
         if (!end) {
             setTurn(other(mark));
-            if (mark === CPU) timers.current.push(setTimeout(() => tsfx('turn', 0, { haptic: false }), 420));
+            if (pass || mark === CPU) timers.current.push(setTimeout(() => tsfx('turn', 0, { haptic: false }), 420));
             return;
         }
         if (w) timers.current.push(setTimeout(() => tsfx('line'), 330));
         const starWin = !!w && w.includes(star);
         const pts = starWin ? 2 : 1;
-        const key = end === 'win' ? 'you' : end === 'lose' ? 'cpu' : 'draw';
+        const key = end === 'draw' ? 'draw' : wm === 'X' ? 'you' : 'cpu';
         setScore(s => ({ ...s, [key]: s[key] + (end === 'draw' ? 1 : pts) }));
         let newBest = false;
-        if (end === 'win') {
-            const ns = streak + 1;
-            setStreak(ns);
-            if (ns > best) { setBest(ns); writeNum(BEST_KEY, ns); newBest = true; }
-        } else if (end === 'lose') setStreak(0);
-        setEndInfo({ starWin, newBest, pop: end === 'draw' ? null : starWin ? `★ STAR WIN +2` : '+1' });
-        reportGame(end, { bonus: end === 'win' ? (starWin ? 15 : 0) + (level === 'hard' ? 10 : 0) : 0 });
+        if (!pass) {
+            if (end === 'win') {
+                const ns = streak + 1;
+                setStreak(ns);
+                if (ns > best) { setBest(ns); writeNum(BEST_KEY, ns); newBest = true; }
+            } else if (end === 'lose') setStreak(0);
+            reportGame(end, { bonus: end === 'win' ? (starWin ? 15 : 0) + (level === 'hard' ? 10 : 0) : 0 });
+        }
+        setEndInfo({ starWin, newBest, pop: end === 'draw' ? null : starWin ? '★ STAR WIN +2' : '+1' });
         timers.current.push(setTimeout(() => {
-            if (end === 'win') { tsfx('win'); setVfx(v => v + 1); } else if (end === 'lose') tsfx('lose'); else tsfx('draw');
+            if (end === 'win' || end === 'p1' || end === 'p2') { tsfx('win'); setVfx(v => v + 1); }
+            else if (end === 'lose') tsfx('lose');
+            else tsfx('draw');
         }, end === 'draw' ? 250 : 900));
     };
 
     // Computer move (waits while the how-to card is open).
     useEffect(() => {
-        if (result || turn !== CPU || howOpen) return;
+        if (pass || result || turn !== CPU || howOpen) return;
         const t = setTimeout(() => {
             const i = cpuMove(board, CPU, level);
             if (i >= 0) apply(i, CPU);
         }, 480 + Math.random() * 340);
         return () => clearTimeout(t);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [turn, board, result, level, howOpen]);
+    }, [pass, turn, board, result, level, howOpen]);
 
     const tap = (i) => {
-        if (result || turn !== ME || board[i]) return;
-        apply(i, ME);
+        if (result || board[i] || (!pass && turn !== ME)) return;
+        apply(i, pass ? turn : ME);
     };
 
     const newRound = (nextStarter = other(starter)) => {
@@ -535,7 +559,7 @@ function TicTacToeCpu() {
         setTurn(nextStarter);
         setStar(randomStar());
         setEndInfo(null);
-        if (nextStarter === ME) tsfx('turn', 0, { haptic: false });
+        if (pass || nextStarter === ME) tsfx('turn', 0, { haptic: false });
     };
 
     const setDifficulty = (l) => {
@@ -545,15 +569,44 @@ function TicTacToeCpu() {
         if (board.some(Boolean) && !result) newRound(starter);
     };
 
-    const myName = user?.name || 'You';
-    const status = result ? '' : turn === ME ? 'Your turn — tap a square' : 'Computer is thinking';
+    const nextStarter = other(starter);
+    const nextStarterName = nextStarter === 'X' ? p1Name : p2Name;
+    const status = result ? ''
+        : pass ? `${turn === 'X' ? p1Name : p2Name} (${turn}) — tap a square`
+            : turn === ME ? 'Your turn — tap a square' : 'Computer is thinking';
+
+    const nextGoal = (() => {
+        if (!result) return null;
+        if (pass) return `Next round: ${nextStarterName} (${nextStarter}) goes first!`;
+        if (result === 'win') {
+            if (level === 'easy') {
+                if (streak >= 2) return 'On a roll! Try Hard mode!';
+                if (endInfo?.newBest) return `New best streak of ${streak}! Try Hard mode!`;
+                return best > 1 ? `Beat your best streak of ${best} — or try Hard mode!` : 'Try Hard mode!';
+            }
+            if (endInfo?.newBest) return `New best streak of ${streak}! Keep it going!`;
+            return best > 0 ? `Beat your best streak of ${best}!` : 'Win again to build a streak!';
+        }
+        if (result === 'draw') {
+            if (level === 'hard') return 'Held Hard mode! Can you trap a win next round?';
+            return best > 0 ? `Beat your best streak of ${best}!` : 'Try Hard mode!';
+        }
+        if (best > 0) return `Beat your best streak of ${best}!`;
+        return level === 'easy' ? 'Grab the ★ star square and go for the win!' : 'Try Easy mode or block the corner fork!';
+    })();
+
+    const endOutcome = pass ? (result === 'draw' ? 'draw' : 'win') : result;
+    const endTitle = pass
+        ? (result === 'draw' ? "It's a draw" : result === 'p1' ? `${p1Name} wins! 🎉` : `${p2Name} wins! 🎉`)
+        : (result === 'win' ? 'You won!' : result === 'lose' ? 'Computer wins' : "It's a draw");
+    const vfxMessage = pass ? `${(result === 'p1' ? p1Name : p2Name).toUpperCase()} WINS` : 'VICTORY';
 
     return (
         <Shell
             onBack={() => navigate('/')}
             onHelp={openHow}
-            sub={<div className="mt-1 text-xs text-cyan-100/80 font-semibold">You vs Computer</div>}
-            right={
+            sub={<div className="mt-1 text-xs text-cyan-100/80 font-semibold">{pass ? 'Pass & Play · offline' : 'You vs Computer'}</div>}
+            right={!pass ? (
                 <div className="flex p-1 rounded-xl bg-white/10 border border-white/15">
                     {['easy', 'hard'].map(l => (
                         <button key={l} onClick={() => setDifficulty(l)}
@@ -562,31 +615,34 @@ function TicTacToeCpu() {
                         </button>
                     ))}
                 </div>
-            }
+            ) : null}
         >
-            <HowToCard open={howOpen} onClose={closeHow} extra="Twist: win with a line through the gold ★ star square for a Star Win worth 2 points." />
-            <VFXOverlay type="victory" trigger={vfx} message="VICTORY" />
+            <HowToCard open={howOpen} onClose={closeHow} extra={pass ? 'Pass & Play: alternate turns on one phone — who goes first swaps every round. Win through the gold ★ star square for 2 points!' : 'Twist: win with a line through the gold ★ star square for a Star Win worth 2 points.'} />
+            <VFXOverlay type="victory" trigger={vfx} message={vfxMessage} />
             <div className="w-full max-w-xl px-4 flex items-center gap-2 mb-3">
-                <PlayerChip name={myName} face={<Face player={user} fallback="Y" size={32} />} mark={ME} score={score.you} active={!result && turn === ME} />
+                <PlayerChip name={p1Name} face={<Face player={user} fallback={pass ? '1' : 'Y'} size={32} />} mark={ME} score={score.you} active={!result && turn === ME} />
                 <div className="shrink-0 flex flex-col items-center">
                     <span className="font-display font-extrabold text-xs text-slate-400">VS</span>
                     <span className="text-[11px] text-slate-400 whitespace-nowrap">Draw {score.draw}</span>
                 </div>
-                <PlayerChip name="Computer" face={<Bot size={18} />} mark={CPU} score={score.cpu} active={!result && turn === CPU} mirror />
+                <PlayerChip name={p2Name} face={pass ? <Face player={PASS_P2} fallback="2" size={32} /> : <Bot size={18} />} mark={CPU} score={score.cpu} active={!result && turn === CPU} mirror />
             </div>
 
-            <Board board={board} size={size} canPlay={!result && turn === ME} onCell={tap} finished={!!result} star={star} pop={endInfo?.pop} />
+            <Board board={board} size={size} canPlay={!result && (pass || turn === ME)} onCell={tap} finished={!!result} star={star} pop={endInfo?.pop} />
 
-            {!result && <StatusLine text={status} tone={turn === ME ? 'go' : 'muted'} dots={turn === CPU} />}
+            {!result && <StatusLine text={status} tone={pass || turn === ME ? 'go' : 'muted'} dots={!pass && turn === CPU} />}
 
             <div className="w-full max-w-xl px-4 flex flex-col items-center justify-center py-3 min-h-[120px]">
                 {result ? (
                     <EndCard
-                        outcome={result}
-                        title={result === 'win' ? 'You won!' : result === 'lose' ? 'Computer wins' : "It's a draw"}
+                        outcome={endOutcome}
+                        title={endTitle}
                         left={score.you} right={score.cpu}
-                        best={best > 0 ? best : null} newBest={endInfo?.newBest}
-                        note={endInfo?.starWin ? (result === 'win' ? '★ Star Win — double points!' : '★ Computer took the star line') : streak > 1 && result === 'win' ? `${streak} wins in a row` : null}
+                        best={!pass && best > 0 ? best : null} newBest={!pass && endInfo?.newBest}
+                        note={endInfo?.starWin
+                            ? (pass ? `★ Star Win by ${result === 'p1' ? p1Name : p2Name} — double points!` : result === 'win' ? '★ Star Win — double points!' : '★ Computer took the star line')
+                            : (!pass && streak > 1 && result === 'win' ? `${streak} wins in a row` : pass && score.draw > 0 ? `Draws ${score.draw}` : null)}
+                        goal={nextGoal}
                         onHome={() => navigate('/')} onAgain={() => newRound()}
                     />
                 ) : (
@@ -595,9 +651,11 @@ function TicTacToeCpu() {
                             <Star size={14} className="fill-amber-300 text-amber-400" /> Win through the star for double points
                         </div>
                         <div className="text-[11px] text-slate-400 text-center">
-                            {level === 'hard' ? 'Hard: the computer never makes a mistake. Can you hold a draw?' : 'Easy: the computer slips up sometimes. Go for the win!'}
+                            {pass
+                                ? `${starter === 'X' ? p1Name : p2Name} started this round · ${nextStarterName} opens the next`
+                                : level === 'hard' ? 'Hard: the computer never makes a mistake. Can you hold a draw?' : 'Easy: the computer slips up sometimes. Go for the win!'}
                         </div>
-                        {streak > 0 && <div className="flex items-center gap-1 text-[11px] font-bold text-orange-300"><Flame size={13} className="fill-orange-400 text-orange-300" /> Win streak {streak} · Best {best}</div>}
+                        {!pass && streak > 0 && <div className="flex items-center gap-1 text-[11px] font-bold text-orange-300"><Flame size={13} className="fill-orange-400 text-orange-300" /> Win streak {streak} · Best {best}</div>}
                     </div>
                 )}
             </div>
@@ -614,6 +672,7 @@ function TicTacToeOnline() {
     const [copied, setCopied] = useState(false);
     const [vfx, setVfx] = useState(0);
     const [tally, setTally] = useState({});
+    const [round, setRound] = useState(1);
 
     useEffect(() => {
         if (!user || !roomCode || gameType !== 'tictactoe') navigate('/');
@@ -621,54 +680,63 @@ function TicTacToeOnline() {
 
     const gs = gameState || {};
     const players = gs.players || [];
-    const board = Array.isArray(gs.board) && gs.board.length === 9 ? gs.board : EMPTY;
+    const board = useMemo(() => (Array.isArray(gs.board) && gs.board.length === 9 ? gs.board : EMPTY), [gs.board]);
     const winner = gs.winner || null;
     const finished = gs.status === 'finished' || !!winner;
     const ready = players.length >= 2;
     const isMyTurn = gs.turn === user?.id && !finished;
     const markOf = (id) => (id === gs.hostId ? 'X' : 'O');
+    const star = useMemo(() => starForRound(roomCode, round), [roomCode, round]);
+    const winLine = winLineOf(board);
+    const starWin = !!winner && winner !== 'draw' && !!winLine?.includes(star);
 
-    // Sounds for moves + turn.
+    const latestRef = useRef({ board, star });
+    useEffect(() => { latestRef.current = { board, star }; }, [board, star]);
+
+    // Sounds for moves + star square + turn.
     const filled = board.filter(Boolean).length;
     const prevFilled = useRef(filled);
     const prevBoard = useRef(board);
     useEffect(() => {
         const before = prevBoard.current;
         prevBoard.current = board;
+        const ts = [];
         if (filled > prevFilled.current) {
             const idx = board.findIndex((v, k) => v && !before[k]);
             tsfx(idx >= 0 ? board[idx] : 'X', filled - 1);
-            if (winLineOf(board)) {
-                const t = setTimeout(() => tsfx('line'), 330);
-                prevFilled.current = filled;
-                return () => clearTimeout(t);
-            }
-            if (gs.turn === user?.id && !finished) {
-                const t = setTimeout(() => tsfx('turn', 0, { haptic: false }), 420);
-                prevFilled.current = filled;
-                return () => clearTimeout(t);
-            }
+            if (idx === star) ts.push(setTimeout(() => tsfx('star', 0, { haptic: false }), 120));
+            if (winLineOf(board)) ts.push(setTimeout(() => tsfx('line'), 330));
+            else if (gs.turn === user?.id && !finished) ts.push(setTimeout(() => tsfx('turn', 0, { haptic: false }), 420));
         }
         prevFilled.current = filled;
-    }, [filled, board, gs.turn, user?.id, finished]);
+        return () => ts.forEach(clearTimeout);
+    }, [filled, board, star, gs.turn, user?.id, finished]);
 
-    // Round end: session tally (derived while rendering), then rewards + sounds + confetti.
-    const [seenWinner, setSeenWinner] = useState(winner);
-    if (seenWinner !== winner) {
-        setSeenWinner(winner);
-        if (!seenWinner && winner) setTally(t => ({ ...t, [winner]: (t[winner] || 0) + 1 }));
-    }
+    // Round end + rematch reset: session tally, rewards, sounds & round counter.
     const prevWinner = useRef(winner);
+    const moveLock = useRef(0);
     useEffect(() => {
-        if (!prevWinner.current && winner) {
-            reportGame(winner === user?.id ? 'win' : winner === 'draw' ? 'draw' : 'lose');
-            const t = setTimeout(() => {
-                if (winner === user?.id) { tsfx('win'); setVfx(v => v + 1); } else if (winner === 'draw') tsfx('draw'); else tsfx('lose');
-            }, winner === 'draw' ? 250 : 900);
-            prevWinner.current = winner;
-            return () => clearTimeout(t);
-        }
+        const prev = prevWinner.current;
         prevWinner.current = winner;
+        if (!prev && winner) {
+            const { board: b, star: s } = latestRef.current;
+            const sw = !!winLineOf(b)?.includes(s);
+            const res = winner === user?.id ? 'win' : winner === 'draw' ? 'draw' : 'lose';
+            reportGame(res, { bonus: res === 'win' && sw ? 15 : 0 });
+            const t0 = setTimeout(() => {
+                setTally(t => ({ ...t, [winner]: (t[winner] || 0) + 1 }));
+            }, 0);
+            const t1 = setTimeout(() => {
+                if (winner === user?.id) { tsfx('win'); setVfx(v => v + 1); }
+                else if (winner === 'draw') tsfx('draw');
+                else tsfx('lose');
+            }, winner === 'draw' ? 250 : 900);
+            return () => { clearTimeout(t0); clearTimeout(t1); };
+        }
+        if (prev && !winner) {
+            const t0 = setTimeout(() => setRound(r => r + 1), 0);
+            return () => clearTimeout(t0);
+        }
     }, [winner, user?.id]);
 
     if (!user || !roomCode) return null;
@@ -678,7 +746,9 @@ function TicTacToeOnline() {
         try { await navigator.clipboard.writeText(roomCode); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* ignore */ }
     };
     const handleMove = (i) => {
-        if (!ready || !isMyTurn || board[i] !== null) return;
+        const now = Date.now();
+        if (!ready || !isMyTurn || board[i] !== null || now - moveLock.current < 350) return;
+        moveLock.current = now;
         socket.emit('tictactoeMove', { roomCode, userId: user.id, index: i });
     };
 
@@ -707,6 +777,10 @@ function TicTacToeOnline() {
     // End card shows X on the left, O on the right.
     const xp = players.find(p => markOf(p.id) === 'X');
     const op = players.find(p => markOf(p.id) === 'O');
+    const onlineGoal = outcome === 'win'
+        ? (starWin ? '★ Star Win! Win again to stretch your lead!' : 'Claim the ★ star square next round!')
+        : outcome === 'draw' ? 'Deadlocked! Break the tie on the rematch!'
+            : 'Take the ★ star square on the rematch!';
 
     return (
         <Shell
@@ -719,9 +793,9 @@ function TicTacToeOnline() {
             }
             right={<VoiceChat />}
         >
-            <HowToCard open={howOpen} onClose={closeHow} extra="The host plays ✕ and starts. The host can start the next round." />
+            <HowToCard open={howOpen} onClose={closeHow} extra="Win through the gold ★ star square for a Star Win celebration! The host plays ✕ and starts." />
             <EmojiOverlay />
-            <VFXOverlay type="victory" trigger={vfx} message="VICTORY" />
+            <VFXOverlay type="victory" trigger={vfx} message={starWin && outcome === 'win' ? 'STAR WIN!' : 'VICTORY'} />
 
             <div className="w-full max-w-xl px-4 flex items-center gap-2 mb-3">
                 {chip(p1, false, 'X')}
@@ -732,7 +806,7 @@ function TicTacToeOnline() {
                 {chip(p2, true, 'O')}
             </div>
 
-            <Board board={board} size={size} canPlay={ready && isMyTurn} onCell={handleMove} finished={finished} pop={winner && winner !== 'draw' ? '+1' : null} />
+            <Board board={board} size={size} canPlay={ready && isMyTurn} onCell={handleMove} finished={finished} star={star} pop={winner && winner !== 'draw' ? (starWin ? '★ STAR WIN!' : '+1') : null} />
 
             {!finished && (
                 <StatusLine
@@ -747,20 +821,26 @@ function TicTacToeOnline() {
                         outcome={outcome}
                         title={outcome === 'win' ? 'You won!' : outcome === 'draw' ? "It's a draw" : `${winnerName} wins`}
                         left={xp ? tally[xp.id] || 0 : 0} right={op ? tally[op.id] || 0 : 0}
-                        note={`Draws ${tally.draw || 0}`}
+                        note={starWin ? `★ Star Win · Draws ${tally.draw || 0}` : `Draws ${tally.draw || 0}`}
+                        goal={onlineGoal}
                         onHome={leave}
                         onAgain={isHost ? () => socket.emit('restartGame', { roomCode, userId: user.id }) : null}
                         waitText="Waiting for the host to start the next round…"
                     />
                 ) : (
-                    <div className="flex gap-1.5 p-1.5 rounded-2xl bg-white/5 border border-white/10">
-                        {EMOJIS.map(e => (
-                            <motion.button key={e} whileTap={{ scale: 0.85 }} onClick={() => socket.emit('sendEmoji', { roomCode, userId: user.id, emoji: e })}
-                                className="w-11 h-11 grid place-items-center text-2xl rounded-xl active:bg-white/10" aria-label={`Send ${e}`}>
-                                {e}
-                            </motion.button>
-                        ))}
-                    </div>
+                    <>
+                        <div className="flex items-center gap-1.5 text-[12px] font-bold text-amber-200">
+                            <Star size={14} className="fill-amber-300 text-amber-400" /> Win through the ★ star for a Star Win!
+                        </div>
+                        <div className="flex gap-1.5 p-1.5 rounded-2xl bg-white/5 border border-white/10">
+                            {EMOJIS.map(e => (
+                                <motion.button key={e} whileTap={{ scale: 0.85 }} onClick={() => socket.emit('sendEmoji', { roomCode, userId: user.id, emoji: e })}
+                                    className="w-11 h-11 grid place-items-center text-2xl rounded-xl active:bg-white/10" aria-label={`Send ${e}`}>
+                                    {e}
+                                </motion.button>
+                            ))}
+                        </div>
+                    </>
                 )}
             </div>
         </Shell>
@@ -769,6 +849,7 @@ function TicTacToeOnline() {
 
 export default function TicTacToe() {
     const { search } = useLocation();
-    const cpu = new URLSearchParams(search).get('mode') === 'cpu';
-    return cpu ? <TicTacToeCpu /> : <TicTacToeOnline />;
+    const mode = new URLSearchParams(search).get('mode');
+    if (mode === 'cpu' || mode === 'pass') return <TicTacToeLocal pass={mode === 'pass'} />;
+    return <TicTacToeOnline />;
 }

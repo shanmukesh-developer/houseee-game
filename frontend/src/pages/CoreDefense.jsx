@@ -1,14 +1,18 @@
-import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppContext } from '../context/AppContext';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Copy, Check, RotateCcw, Clock, Users, Crosshair, Coins, Target, Shield, Crown, HelpCircle, Home as HomeIcon } from 'lucide-react';
+import {
+    ArrowLeft, Copy, Check, RotateCcw, Clock, Users, Crosshair, Coins,
+    Target, Shield, Crown, HelpCircle, Home as HomeIcon, Pause, Play, Bot,
+} from 'lucide-react';
 import VFXOverlay from '../components/VFXOverlay';
 import EmojiOverlay from '../components/EmojiOverlay';
 import VoiceChat from '../components/VoiceChat';
 import PortraitAvatar from '../components/Avatar';
 import { playSound } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
+import { ringBurst, popText } from '../utils/rush';
 
 // Core Defense — sci-fi base, pulsing core, glossy units/turrets, enemy waves with health bars.
 // Server protocol (unchanged): moveTD { roomCode, userId, x, y }, shootTD { roomCode, userId, angle },
@@ -24,6 +28,9 @@ const CORE_MAX = 1000;
 const MATCH = 180;
 const WAVES = 6;
 const TOWER_COST = 50;
+const TURRET_RANGE = 30;
+const CORE_EXCLUSION_R = 8;
+const TURRET_MIN_SEP = 7;
 
 const PALETTE = {
     red: '#ff5d73', blue: '#4f8dff', green: '#34d399', yellow: '#fbbf24',
@@ -39,6 +46,50 @@ function shade(hex, amt) {
     return `rgb(${ch.join(',')})`;
 }
 const coreColor = (hp) => (hp > 0.6 ? '#22d3ee' : hp > 0.3 ? '#fbbf24' : '#fb7185');
+const clampWorld = (v) => Math.max(4, Math.min(96, v));
+
+function getBuildCheck(x, y, towers) {
+    const cDist = Math.hypot(x - 50, y - 50);
+    if (cDist < CORE_EXCLUSION_R) return { ok: false, reason: 'core', dist: cDist, turret: null };
+    let nearest = null;
+    let nd = Infinity;
+    for (const tw of towers || []) {
+        const d = Math.hypot(x - tw.x, y - tw.y);
+        if (d < nd) { nd = d; nearest = tw; }
+    }
+    if (nd < TURRET_MIN_SEP) return { ok: false, reason: 'turret', dist: nd, turret: nearest };
+    return { ok: true, reason: null, dist: nd, turret: null };
+}
+
+function nudgeClearOfBlock(x, y, check, faceAngle) {
+    if (check.reason === 'core') {
+        const d = check.dist;
+        const ux = d > 0.2 ? (x - 50) / d : Math.cos(faceAngle);
+        const uy = d > 0.2 ? (y - 50) / d : Math.sin(faceAngle);
+        return { x: clampWorld(50 + ux * (CORE_EXCLUSION_R + 1.2)), y: clampWorld(50 + uy * (CORE_EXCLUSION_R + 1.2)) };
+    }
+    if (check.reason === 'turret' && check.turret) {
+        const tw = check.turret;
+        const d = check.dist;
+        let ux = d > 0.2 ? (x - tw.x) / d : Math.cos(faceAngle);
+        let uy = d > 0.2 ? (y - tw.y) / d : Math.sin(faceAngle);
+        let nx = clampWorld(tw.x + ux * (TURRET_MIN_SEP + 0.8));
+        let ny = clampWorld(tw.y + uy * (TURRET_MIN_SEP + 0.8));
+        if (Math.hypot(nx - 50, ny - 50) < CORE_EXCLUSION_R + 0.5) {
+            // Pivot tangentially away from the Core so nudging off a turret never lands inside the Core.
+            const cd = Math.hypot(tw.x - 50, tw.y - 50) || 1;
+            const px = -(tw.y - 50) / cd;
+            const py = (tw.x - 50) / cd;
+            const sgn = (x - tw.x) * px + (y - tw.y) * py >= 0 ? 1 : -1;
+            ux = px * sgn;
+            uy = py * sgn;
+            nx = clampWorld(tw.x + ux * (TURRET_MIN_SEP + 0.8));
+            ny = clampWorld(tw.y + uy * (TURRET_MIN_SEP + 0.8));
+        }
+        return { x: nx, y: ny };
+    }
+    return { x, y };
+}
 
 function useViewport() {
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -73,6 +124,289 @@ function sampleSnap(buf, id, t) {
     if (span <= 0 || Math.hypot(pa.x - p0.x, pa.y - p0.y) > 8) return pa;
     const k = Math.min(t - A.t, 90) / span;
     return { x: pa.x + (pa.x - p0.x) * k, y: pa.y + (pa.y - p0.y) * k, alive: pa.alive };
+}
+
+// ---------- offline bots simulation (solo + Sentinel & Aegis AI squadmates) ----------
+const BOT_SPECS = [
+    { id: 'bot-sentinel', name: 'Sentinel', avatar: 'a4', color: 'purple', baseAngle: -2.35, sideY: -1, x: 41, y: 44 },
+    { id: 'bot-aegis', name: 'Aegis', avatar: 'a7', color: 'yellow', baseAngle: 0.78, sideY: 1, x: 59, y: 44 },
+];
+const CORNERS = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }, { x: 100, y: 100 }];
+
+function snapshotCoreSim(sim) {
+    const playersState = {};
+    for (const [id, ps] of Object.entries(sim.playersState)) playersState[id] = { ...ps };
+    return {
+        gameType: 'coredefense',
+        code: 'BOTS',
+        hostId: sim.hostId,
+        status: sim.status,
+        coreHp: sim.coreHp,
+        timeLeft: sim.timeLeft,
+        players: sim.players,
+        playersState,
+        colors: sim.colors,
+        enemies: sim.enemies.map(e => ({ ...e })),
+        bullets: sim.bullets.map(b => ({ ...b })),
+        towers: sim.towers.map(tw => ({ ...tw })),
+        lasers: sim.lasers.map(l => ({ ...l })),
+        history: sim.history.map(h => ({ ...h })),
+        winner: sim.winner,
+    };
+}
+
+function createCoreBotSim(meUser) {
+    const players = [
+        { id: meUser.id, name: meUser.name || 'You', avatar: meUser.avatar || 'a1' },
+        ...BOT_SPECS.map(b => ({ id: b.id, name: b.name, avatar: b.avatar, isBot: true })),
+    ];
+    const colors = { [meUser.id]: 'cyan' };
+    const playersState = {
+        [meUser.id]: { x: 50, y: 60, isAlive: true, gold: 0, kills: 0 },
+    };
+    const botMeta = {};
+    for (const b of BOT_SPECS) {
+        colors[b.id] = b.color;
+        playersState[b.id] = { x: b.x, y: b.y, isAlive: true, gold: 0, kills: 0 };
+        botMeta[b.id] = { lastShotMs: 0 };
+    }
+    return {
+        hostId: meUser.id,
+        status: 'playing',
+        coreHp: CORE_MAX,
+        timeLeft: MATCH,
+        tickCount: 0,
+        elapsedMs: 0,
+        lastWave: 1,
+        nextId: 1,
+        players,
+        playersState,
+        colors,
+        enemies: [],
+        bullets: [],
+        towers: [],
+        lasers: [],
+        history: [],
+        winner: null,
+        botMeta,
+    };
+}
+
+function spawnBotEnemy(sim, corner, waveBoost = 0) {
+    const hpScale = Math.round(50 + ((MATCH - sim.timeLeft) * 1.85) + waveBoost * 15);
+    const wave = Math.min(WAVES, Math.floor((MATCH - sim.timeLeft) / (MATCH / WAVES)) + 1);
+    const speed = 0.28 + Math.random() * 0.18 + (wave - 1) * 0.015;
+    sim.enemies.push({
+        id: sim.nextId++,
+        x: Math.max(0, Math.min(100, corner.x + (Math.random() * 8 - 4))),
+        y: Math.max(0, Math.min(100, corner.y + (Math.random() * 8 - 4))),
+        hp: hpScale,
+        maxHp: hpScale,
+        speed,
+    });
+}
+
+function stepCoreBotSim(sim) {
+    if (sim.status !== 'playing') return;
+    sim.tickCount += 1;
+    sim.elapsedMs += 50;
+    if (sim.tickCount % 20 === 0) sim.timeLeft = Math.max(0, sim.timeLeft - 1);
+    sim.lasers = [];
+
+    const wave = Math.min(WAVES, Math.floor((MATCH - sim.timeLeft) / (MATCH / WAVES)) + 1);
+    if (wave > sim.lastWave) {
+        sim.lastWave = wave;
+        // Wave entry flankers from opposite corners
+        const startIdx = wave % 2;
+        spawnBotEnemy(sim, CORNERS[startIdx], wave);
+        spawnBotEnemy(sim, CORNERS[(startIdx + 2) % 4], wave);
+    }
+
+    const spawnFrames = Math.max(10, Math.floor(42 * (sim.timeLeft / MATCH)));
+    if (sim.tickCount % spawnFrames === 0) {
+        spawnBotEnemy(sim, CORNERS[Math.floor(Math.random() * CORNERS.length)]);
+    }
+
+    // AI Squadmate defenders (Sentinel & Aegis)
+    for (const spec of BOT_SPECS) {
+        const bp = sim.playersState[spec.id];
+        if (!bp?.isAlive) continue;
+        const meta = sim.botMeta[spec.id];
+
+        let target = null;
+        let bestScore = Infinity;
+        for (const e of sim.enemies) {
+            const dc = Math.hypot(e.x - 50, e.y - 50);
+            const sideBias = (e.y - 50) * spec.sideY > 0 ? 0.82 : 1.15;
+            const score = dc * sideBias;
+            if (score < bestScore) { bestScore = score; target = e; }
+        }
+
+        // Patrol / intercept outside core exclusion zone
+        let tx;
+        let ty;
+        if (target) {
+            const dx = target.x - 50;
+            const dy = target.y - 50;
+            const dist = Math.hypot(dx, dy) || 1;
+            const interceptR = Math.min(25, Math.max(12.5, dist * 0.62));
+            tx = 50 + (dx / dist) * interceptR;
+            ty = 50 + (dy / dist) * interceptR;
+        } else {
+            const orbitA = spec.baseAngle + Math.sin(sim.elapsedMs / 1700) * 0.45;
+            tx = 50 + Math.cos(orbitA) * 16;
+            ty = 50 + Math.sin(orbitA) * 16;
+        }
+        // Keep bots separated from each other and from the player
+        for (const [oid, ops] of Object.entries(sim.playersState)) {
+            if (oid === spec.id || !ops.isAlive) continue;
+            const odx = bp.x - ops.x;
+            const ody = bp.y - ops.y;
+            const od = Math.hypot(odx, ody);
+            if (od > 0.01 && od < 7.5) {
+                tx += (odx / od) * 4;
+                ty += (ody / od) * 4;
+            }
+        }
+
+        const mx = tx - bp.x;
+        const my = ty - bp.y;
+        const md = Math.hypot(mx, my);
+        if (md > 0.4) {
+            const step = Math.min(md, 0.9);
+            bp.x = clampWorld(bp.x + (mx / md) * step);
+            bp.y = clampWorld(bp.y + (my / md) * step);
+        }
+        // Core push-out safety
+        const cdx = bp.x - 50;
+        const cdy = bp.y - 50;
+        const cd = Math.hypot(cdx, cdy);
+        if (cd < 9.5) {
+            const ux = cd > 0.1 ? cdx / cd : Math.cos(spec.baseAngle);
+            const uy = cd > 0.1 ? cdy / cd : Math.sin(spec.baseAngle);
+            bp.x = 50 + ux * 9.5;
+            bp.y = 50 + uy * 9.5;
+        }
+
+        // Shoot closest enemy every ~360ms
+        if (target && sim.elapsedMs - meta.lastShotMs >= 360) {
+            const ang = Math.atan2(target.y - bp.y, target.x - bp.x);
+            sim.bullets.push({
+                id: sim.nextId++,
+                x: bp.x,
+                y: bp.y,
+                vx: Math.cos(ang) * 3.0,
+                vy: Math.sin(ang) * 3.0,
+                ownerId: spec.id,
+            });
+            meta.lastShotMs = sim.elapsedMs;
+        }
+
+        // Place tactical turret (up to 3 per bot) when positioned cleanly
+        const botTurrets = sim.towers.filter(tw => tw.ownerId === spec.id).length;
+        if (bp.gold >= TOWER_COST && botTurrets < 3 && sim.towers.length < 10) {
+            const cDist = Math.hypot(bp.x - 50, bp.y - 50);
+            const chk = getBuildCheck(bp.x, bp.y, sim.towers);
+            if (chk.ok && cDist >= 11 && cDist <= 30 && chk.dist >= 11) {
+                bp.gold -= TOWER_COST;
+                sim.towers.push({
+                    id: sim.nextId++,
+                    x: bp.x,
+                    y: bp.y,
+                    ownerId: spec.id,
+                    lastFire: sim.elapsedMs - 1000,
+                });
+                sim.history.push({ id: sim.nextId++, type: 'build_tower', player: spec.id });
+                if (sim.history.length > 20) sim.history.shift();
+            }
+        }
+    }
+
+    // Move Enemies toward Core (50, 50)
+    for (let i = sim.enemies.length - 1; i >= 0; i--) {
+        const e = sim.enemies[i];
+        const dx = 50 - e.x;
+        const dy = 50 - e.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 4) {
+            sim.coreHp = Math.max(0, sim.coreHp - e.maxHp);
+            sim.history.push({ id: sim.nextId++, type: 'core_damage', amount: e.maxHp });
+            if (sim.history.length > 20) sim.history.shift();
+            sim.enemies.splice(i, 1);
+        } else {
+            e.x += (dx / dist) * e.speed;
+            e.y += (dy / dist) * e.speed;
+        }
+    }
+
+    // Update Bullets
+    for (let i = sim.bullets.length - 1; i >= 0; i--) {
+        const b = sim.bullets[i];
+        b.x += b.vx;
+        b.y += b.vy;
+        if (b.x < 0 || b.x > 100 || b.y < 0 || b.y > 100) {
+            sim.bullets.splice(i, 1);
+            continue;
+        }
+        let hit = false;
+        for (let j = sim.enemies.length - 1; j >= 0; j--) {
+            const e = sim.enemies[j];
+            const dx = e.x - b.x;
+            const dy = e.y - b.y;
+            if (dx * dx + dy * dy < 16) {
+                hit = true;
+                e.hp -= 25;
+                if (e.hp <= 0) {
+                    sim.enemies.splice(j, 1);
+                    if (sim.playersState[b.ownerId]) {
+                        sim.playersState[b.ownerId].gold += 10;
+                        sim.playersState[b.ownerId].kills += 1;
+                    }
+                }
+                break;
+            }
+        }
+        if (hit) sim.bullets.splice(i, 1);
+    }
+
+    // Update Turrets (Auto-fire lasers every 1s within 30u range)
+    for (const tw of sim.towers) {
+        if (sim.elapsedMs - tw.lastFire >= 1000) {
+            let closest = null;
+            let minDist = TURRET_RANGE;
+            for (const e of sim.enemies) {
+                const dist = Math.hypot(e.x - tw.x, e.y - tw.y);
+                if (dist < minDist) { minDist = dist; closest = e; }
+            }
+            if (closest) {
+                closest.hp -= 100;
+                tw.lastFire = sim.elapsedMs;
+                sim.lasers.push({ id: sim.nextId++, startX: tw.x, startY: tw.y, endX: closest.x, endY: closest.y });
+                if (closest.hp <= 0) {
+                    sim.enemies = sim.enemies.filter(en => en.id !== closest.id);
+                    if (sim.playersState[tw.ownerId]) {
+                        sim.playersState[tw.ownerId].gold += 10;
+                        sim.playersState[tw.ownerId].kills += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Win / Lose checks
+    if (sim.coreHp <= 0) {
+        sim.coreHp = 0;
+        sim.status = 'finished';
+        sim.winner = 'Enemies';
+    } else if (sim.timeLeft <= 0) {
+        sim.status = 'finished';
+        let maxKills = -1;
+        let mvp = null;
+        for (const [pid, ps] of Object.entries(sim.playersState)) {
+            if (ps.kills > maxKills) { maxKills = ps.kills; mvp = pid; }
+        }
+        sim.winner = mvp || sim.hostId;
+    }
 }
 
 // ---------- cached sprites (shape fills the canvas: radius 1 = half its size) ----------
@@ -151,18 +485,45 @@ function FloatStick({ vecRef, accent = '#22d3ee', size = 120, className = '' }) 
         b.style.opacity = active ? '1' : '0.65';
     };
     const knob = (dx, dy) => { if (knobRef.current) knobRef.current.style.transform = `translate(${dx}px, ${dy}px)`; };
-    const reset = () => {
+    const reset = useCallback(() => {
         const z = zoneRef.current; if (!z) return;
-        place(8 + size / 2, z.clientHeight - 6 - size / 2, false); knob(0, 0);
+        const b = baseRef.current;
+        const y = Math.max(size / 2 + 6, z.clientHeight - 6 - size / 2);
+        if (b) {
+            b.style.transform = `translate(${8}px, ${y - size / 2}px)`;
+            b.style.opacity = '0.65';
+        }
+        if (knobRef.current) knobRef.current.style.transform = 'translate(0px, 0px)';
         vecRef.current = { x: 0, y: 0 };
-    };
-    useLayoutEffect(reset);
+    }, [size, vecRef]);
+
+    useLayoutEffect(() => {
+        reset();
+    }, [reset]);
+
+    useEffect(() => {
+        const cancelActive = () => {
+            if (st.current.id !== null) {
+                st.current.id = null;
+                reset();
+            }
+        };
+        const onVis = () => { if (document.hidden) cancelActive(); };
+        window.addEventListener('blur', cancelActive);
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            window.removeEventListener('blur', cancelActive);
+            document.removeEventListener('visibilitychange', onVis);
+        };
+    }, [reset]);
+
     const down = (e) => {
         e.preventDefault();
         if (st.current.id !== null) return;
-        const rect = zoneRef.current.getBoundingClientRect();
+        const z = zoneRef.current; if (!z) return;
+        const rect = z.getBoundingClientRect();
         st.current = { id: e.pointerId, ox: e.clientX - rect.left, oy: e.clientY - rect.top, rect };
-        try { zoneRef.current.setPointerCapture(e.pointerId); } catch { /* */ }
+        try { z.setPointerCapture(e.pointerId); } catch { /* */ }
         place(st.current.ox, st.current.oy, true); knob(0, 0);
     };
     const move = (e) => {
@@ -173,9 +534,18 @@ function FloatStick({ vecRef, accent = '#22d3ee', size = 120, className = '' }) 
         knob(dx, dy);
         vecRef.current = { x: dx / max, y: dy / max };
     };
-    const up = (e) => { if (st.current.id !== e.pointerId) return; st.current.id = null; reset(); };
+    const up = (e) => {
+        if (st.current.id !== e.pointerId) return;
+        st.current.id = null;
+        try {
+            if (zoneRef.current?.hasPointerCapture?.(e.pointerId)) {
+                zoneRef.current.releasePointerCapture(e.pointerId);
+            }
+        } catch { /* */ }
+        reset();
+    };
     return (
-        <div ref={zoneRef} data-fx="off" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+        <div ref={zoneRef} data-fx="off" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up}
             className={`relative ${className}`} style={{ touchAction: 'none' }} aria-label="Move joystick">
             <div ref={baseRef} className="absolute left-0 top-0 rounded-full pointer-events-none transition-opacity duration-150" style={{ width: size, height: size }}>
                 <div className="absolute inset-0 rounded-full border border-cyan-200/20"
@@ -209,9 +579,9 @@ function HowToCard({ onClose }) {
                 <div className="font-display font-extrabold text-2xl text-center">How to play</div>
                 <div className="mt-4 space-y-3">
                     {[
-                        ['🕹️', 'Move with the left stick. Hold FIRE to auto-aim, or tap the map to shoot there.'],
-                        ['🛡️', 'Kills earn gold. At 50 gold tap BUILD to drop a laser turret where you stand.'],
-                        ['⚡', 'Chain kills as a squad to overcharge the core. Hold out for 3:00!'],
+                        ['🕹️', 'Move with the left stick (or WASD). Hold FIRE to auto-aim, or tap the map to shoot there.'],
+                        ['🛡️', 'Kills earn gold. At 50g tap BUILD (or B) outside the Core to drop a 30u laser turret.'],
+                        ['⚡', 'Chain kills as a squad to overcharge the core. Hold out through Wave 6 (3:00)!'],
                     ].map(([e, t]) => (
                         <div key={t} className="flex items-start gap-3 text-[14px] leading-snug text-cyan-50/90">
                             <span className="w-9 h-9 shrink-0 rounded-xl bg-white/10 grid place-items-center text-lg">{e}</span>
@@ -228,18 +598,31 @@ function HowToCard({ onClose }) {
 export default function CoreDefense() {
     const { user, socket, roomCode, gameState, setRoomCode, setGameType } = useContext(AppContext);
     const navigate = useNavigate();
+    const location = useLocation();
     const vp = useViewport();
 
-    const gs = gameState || {
-        players: [], status: 'waiting', coreHp: CORE_MAX, enemies: [], bullets: [], towers: [], lasers: [],
-        playersState: {}, colors: {}, history: [],
-    };
-    const players = gs.players || [];
-    const pStates = gs.playersState || {};
-    const isHost = gs.hostId === user?.id;
-    const amIPlaying = players.some(p => p.id === user?.id);
-    const myState = pStates[user?.id];
-    const myColor = colorOf(gs.colors?.[user?.id] || 'cyan');
+    const initialBots = useMemo(() => new URLSearchParams(location.search).get('mode') === 'bots', [location.search]);
+    const meUser = useMemo(() => user || { id: 'local-player', name: 'You', avatar: 'a1' }, [user]);
+
+    const [botsMode, setBotsMode] = useState(initialBots);
+    const [botState, setBotState] = useState(() => (initialBots ? createCoreBotSim(meUser) : null));
+    const [paused, setPaused] = useState(false);
+
+    const gs = useMemo(() => {
+        if (botsMode && botState) return botState;
+        return gameState || {
+            players: [], status: 'waiting', coreHp: CORE_MAX, enemies: [], bullets: [], towers: [], lasers: [],
+            playersState: {}, colors: {}, history: [],
+        };
+    }, [botsMode, botState, gameState]);
+
+    const myId = botsMode ? meUser.id : user?.id;
+    const players = useMemo(() => gs.players || [], [gs.players]);
+    const pStates = useMemo(() => gs.playersState || {}, [gs.playersState]);
+    const isHost = botsMode ? true : gs.hostId === myId;
+    const amIPlaying = players.some(p => p.id === myId);
+    const myState = pStates[myId];
+    const myColor = colorOf(gs.colors?.[myId] || 'cyan');
     const status = gs.status;
     const coreHp = Math.max(0, gs.coreHp ?? CORE_MAX);
     const hpPct = coreHp / CORE_MAX;
@@ -248,10 +631,17 @@ export default function CoreDefense() {
     const [vfx, setVfx] = useState(0);
     const [firing, setFiring] = useState(false);
     const [waveBanner, setWaveBanner] = useState(null);
+    const [bestStreak, setBestStreak] = useState(0);
+    const [howTo, setHowTo] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
+    const [callout, setCallout] = useState(null);
 
     const canvasRef = useRef(null);
     const stateRef = useRef(gs);
-    const uidRef = useRef(user?.id);
+    const uidRef = useRef(myId);
+    const botsModeRef = useRef(botsMode);
+    const pausedRef = useRef(paused);
+    const howToRef = useRef(howTo);
+    const simRef = useRef(null);
     const joyRef = useRef({ x: 0, y: 0 });
     const keysRef = useRef({});
     const fireRef = useRef(false);
@@ -264,7 +654,8 @@ export default function CoreDefense() {
     const rPlayers = useRef({});
     const lasersRef = useRef([]);
     const seenLasers = useRef(new Set());
-    const fxRef = useRef([]); // particles + rings
+    const fxRef = useRef([]); // particles + rings + floating text
+    const buildWarnRef = useRef({ until: 0, reason: null, turret: null });
     const coreHitRef = useRef(0);
     const prevRef = useRef(null);
     const seenHist = useRef(null);
@@ -275,15 +666,31 @@ export default function CoreDefense() {
     const lastSnapAt = useRef(0);
     const streakRef = useRef({ n: 0, at: 0, best: 0 });
     const reportedRef = useRef(false);
-    const [howTo, setHowTo] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
-    const [callout, setCallout] = useState(null);
+    const buildRef = useRef(null);
+    const togglePauseRef = useRef(null);
+
     const closeHowTo = () => { setHowTo(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* */ } };
 
-    stateRef.current = gs;
+    useLayoutEffect(() => {
+        stateRef.current = gs;
+        uidRef.current = myId;
+        botsModeRef.current = botsMode;
+        pausedRef.current = paused;
+        howToRef.current = howTo;
+    });
+
+    // Initialize simulation ref once when entering bots mode from URL
+    useEffect(() => {
+        if (botsMode && !simRef.current) {
+            const sim = createCoreBotSim(meUser);
+            simRef.current = sim;
+            localRef.current = { ...sim.playersState[meUser.id] };
+        }
+    }, [botsMode, meUser]);
 
     // raw snapshots straight from the socket (accurate arrival times for interpolation / extrapolation)
     useEffect(() => {
-        if (!socket) return;
+        if (!socket || botsMode) return;
         const on = (st) => {
             if (!st || st.gameType !== 'coredefense') return;
             const t = performance.now();
@@ -298,10 +705,27 @@ export default function CoreDefense() {
         };
         socket.on('gameStateUpdate', on);
         return () => socket.off('gameStateUpdate', on);
-    }, [socket]);
+    }, [socket, botsMode]);
+
+    // Offline AI Bots 20Hz simulation loop
+    useEffect(() => {
+        if (!botsMode) return;
+        const id = setInterval(() => {
+            const sim = simRef.current;
+            if (!sim || sim.status !== 'playing' || pausedRef.current || howToRef.current) return;
+            stepCoreBotSim(sim);
+            const t = performance.now();
+            const m = {};
+            for (const [pid, ps] of Object.entries(sim.playersState)) m[pid] = { x: ps.x, y: ps.y, alive: ps.isAlive };
+            snapsRef.current.push({ t, m });
+            if (snapsRef.current.length > 16) snapsRef.current.shift();
+            lastSnapAt.current = t;
+            setBotState(snapshotCoreSim(sim));
+        }, 50);
+        return () => clearInterval(id);
+    }, [botsMode]);
 
     useEffect(() => { if (!callout) return; const id = setTimeout(() => setCallout(null), 1400); return () => clearTimeout(id); }, [callout]);
-    uidRef.current = user?.id;
 
     const throttled = (key, ms, fn) => {
         const now = Date.now();
@@ -315,13 +739,13 @@ export default function CoreDefense() {
     // ---------- diff incoming state ----------
     useEffect(() => {
         const prev = prevRef.current;
-        const me = gs.playersState?.[user?.id];
+        const me = gs.playersState?.[myId];
         if (me?.isAlive) {
             const l = localRef.current;
             if (!l || Math.hypot(l.x - me.x, l.y - me.y) > 8) localRef.current = { x: me.x, y: me.y };
         } else localRef.current = null;
 
-        // lasers (server clears them every tick) → keep locally for a short fade
+        // lasers (server clears them every tick) -> keep locally for a short fade
         for (const l of gs.lasers || []) {
             if (seenLasers.current.has(l.id)) continue;
             seenLasers.current.add(l.id);
@@ -341,7 +765,7 @@ export default function CoreDefense() {
                     ring(50, 50, '#fb7185', 10);
                     const big = (h.amount || 0) >= 200 || (gs.coreHp ?? CORE_MAX) < CORE_MAX * 0.3;
                     throttled('hit', 500, () => playSound(big ? 'explode' : 'hit', { shakeScreen: big }));
-                } else if (h.type === 'build_tower' && h.player === user?.id) {
+                } else if (h.type === 'build_tower' && h.player === myId) {
                     playSound('place', { shakeScreen: false });
                 }
             }
@@ -349,7 +773,7 @@ export default function CoreDefense() {
         }
 
         if (prev) {
-            // enemies destroyed away from the core → burst
+            // enemies destroyed away from the core -> burst
             const nowIds = new Set((gs.enemies || []).map(e => e.id));
             let killed = 0;
             for (const e of prev.enemies || []) {
@@ -364,12 +788,26 @@ export default function CoreDefense() {
             if (killed && gs.status === 'playing') {
                 const sk = streakRef.current, tn = performance.now();
                 const before = tn - sk.at < STREAK_WINDOW ? sk.n : 0;
-                sk.n = before + killed; sk.at = tn; sk.best = Math.max(sk.best, sk.n);
+                sk.n = before + killed; sk.at = tn;
+                if (sk.n > sk.best) {
+                    sk.best = sk.n;
+                    setTimeout(() => setBestStreak(sk.best), 0);
+                }
                 const marks = { 5: 'SQUAD STREAK ×5', 10: 'CORE OVERCHARGED!', 20: 'UNBREAKABLE ×20', 30: 'LEGENDARY DEFENSE' };
                 const hit = Object.keys(marks).map(Number).filter(k => sk.n >= k && before < k).pop();
-                if (hit) { setCallout({ id: tn, text: marks[hit] }); playSound('combo', { shakeScreen: false }); }
+                if (hit) {
+                    const rect = canvasRef.current?.getBoundingClientRect();
+                    const cx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+                    const cy = rect ? rect.top + rect.height / 2 : window.innerHeight * 0.42;
+                    const overcharged = hit >= 10;
+                    ringBurst(cx, cy, { color: overcharged ? '#fde047' : '#22d3ee', size: overcharged ? 76 : 56, scale: overcharged ? 4.4 : 3.2, duration: 0.7 });
+                    if (overcharged) setTimeout(() => ringBurst(cx, cy, { color: '#38bdf8', size: 54, scale: 3.6, duration: 0.65 }), 110);
+                    popText(marks[hit], { x: cx, y: Math.max(84, cy - 34), size: overcharged ? 34 : 28, tone: overcharged ? 'gold' : 'cyan', duration: 1.15 });
+                    setTimeout(() => setCallout({ id: tn, text: overcharged ? 'Shield Boost Active!' : `${sk.n}× Team Chain` }), 0);
+                    playSound('combo', { shakeScreen: false });
+                }
             }
-            const pm = prev.playersState?.[user?.id];
+            const pm = prev.playersState?.[myId];
             if (pm && me && me.gold > pm.gold) {
                 throttled('coin', 150, () => playSound('coin', { haptic: false }));
                 const L = localRef.current || me;
@@ -380,11 +818,12 @@ export default function CoreDefense() {
                 playSound('boost', { shakeScreen: false });
                 reportedRef.current = false;
                 streakRef.current = { n: 0, at: 0, best: 0 };
+                setTimeout(() => setBestStreak(0), 0);
             }
             const pw = Math.min(WAVES, Math.floor((MATCH - (prev.timeLeft ?? MATCH)) / (MATCH / WAVES)) + 1);
             const nw = Math.min(WAVES, Math.floor((MATCH - (gs.timeLeft ?? MATCH)) / (MATCH / WAVES)) + 1);
             if (gs.status === 'playing' && nw > pw) {
-                setWaveBanner(nw);
+                setTimeout(() => setWaveBanner(nw), 0);
                 playSound('combo', { shakeScreen: false });
                 setTimeout(() => setWaveBanner(null), 1600);
             }
@@ -392,14 +831,13 @@ export default function CoreDefense() {
             if (prev.status !== 'finished' && gs.status === 'finished' && !reportedRef.current) {
                 reportedRef.current = true;
                 const held = gs.winner !== 'Enemies';
-                if (gs.players?.some(p => p.id === user?.id)) reportGame(held ? 'win' : 'lose', { bonus: Math.min(40, (me?.kills || 0) * 2 + (gs.winner === user?.id ? 10 : 0)) });
+                if (gs.players?.some(p => p.id === myId)) reportGame(held ? 'win' : 'lose', { bonus: Math.min(40, (me?.kills || 0) * 2 + (gs.winner === myId ? 10 : 0)) });
                 if (!held) playSound('lose');
-                else { playSound('win'); setVfx(v => v + 1); }
+                else { playSound('win'); setTimeout(() => setVfx(v => v + 1), 0); }
             }
         }
         prevRef.current = gs;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [gameState]);
+    }, [gs, myId]);
 
     function burst(x, y, color, n) {
         for (let i = 0; i < n; i++) {
@@ -414,11 +852,31 @@ export default function CoreDefense() {
     const canAct = () => {
         const s = stateRef.current;
         const me = s.playersState?.[uidRef.current];
+        if (botsModeRef.current && (pausedRef.current || howToRef.current)) return false;
         return s.status === 'playing' && me?.isAlive && s.players?.some(p => p.id === uidRef.current);
     };
     const shoot = (angle) => {
         if (!canAct()) return;
-        socket?.emit('shootTD', { roomCode, userId: uidRef.current, angle });
+        const uid = uidRef.current;
+        if (botsModeRef.current && simRef.current) {
+            const sim = simRef.current;
+            const ps = sim.playersState[uid];
+            const L = localRef.current || ps;
+            if (ps && L) {
+                ps.x = L.x;
+                ps.y = L.y;
+                sim.bullets.push({
+                    id: sim.nextId++,
+                    x: L.x,
+                    y: L.y,
+                    vx: Math.cos(angle) * 3.0,
+                    vy: Math.sin(angle) * 3.0,
+                    ownerId: uid,
+                });
+            }
+        } else {
+            socket?.emit('shootTD', { roomCode, userId: uid, angle });
+        }
         lastShotRef.current = performance.now();
         throttled('shoot', 110, () => playSound('shoot', { haptic: false }));
     };
@@ -434,36 +892,130 @@ export default function CoreDefense() {
     };
     const buildTower = () => {
         if (!canAct()) return;
-        const me = stateRef.current.playersState?.[uidRef.current];
-        if ((me?.gold || 0) < TOWER_COST) { playSound('error', { shakeScreen: false }); return; }
-        // send the latest predicted position first so the turret lands under the player
-        const L = localRef.current;
-        if (L) socket?.emit('moveTD', { roomCode, userId: uidRef.current, x: L.x, y: L.y });
-        socket?.emit('buildTower', { roomCode, userId: uidRef.current });
-    };
-    const buildRef = useRef(buildTower);
-    buildRef.current = buildTower;
+        const uid = uidRef.current;
+        const me = stateRef.current.playersState?.[uid];
+        if ((me?.gold || 0) < TOWER_COST) {
+            playSound('error', { shakeScreen: false });
+            const L = localRef.current || me;
+            if (L) fxRef.current.push({ kind: 't', x: L.x, y: L.y - 4, text: `Need ${TOWER_COST}g!`, color: '#fde68a', life: 0.9 });
+            return;
+        }
+        const L = localRef.current || me;
+        const chk = getBuildCheck(L.x, L.y, stateRef.current.towers);
+        if (!chk.ok) {
+            const nudged = nudgeClearOfBlock(L.x, L.y, chk, faceRef.current);
+            localRef.current = nudged;
+            if (botsModeRef.current && simRef.current?.playersState?.[uid]) {
+                simRef.current.playersState[uid].x = nudged.x;
+                simRef.current.playersState[uid].y = nudged.y;
+                setBotState(snapshotCoreSim(simRef.current));
+            } else {
+                socket?.emit('moveTD', { roomCode, userId: uid, x: nudged.x, y: nudged.y });
+            }
+            buildWarnRef.current = { until: performance.now() + 950, reason: chk.reason, turret: chk.turret };
+            playSound('error', { shakeScreen: false });
+            fxRef.current.push({
+                kind: 't',
+                x: nudged.x,
+                y: Math.max(8, nudged.y - 4),
+                text: chk.reason === 'core' ? 'Step clear of Core!' : 'Too close to turret!',
+                color: '#fda4af',
+                life: 1.15,
+            });
+            return;
+        }
 
-    // keyboard: WASD/arrows move, Space hold = fire, B = build
+        if (botsModeRef.current && simRef.current) {
+            const sim = simRef.current;
+            const ps = sim.playersState[uid];
+            if (!ps || ps.gold < TOWER_COST) return;
+            ps.x = L.x;
+            ps.y = L.y;
+            ps.gold -= TOWER_COST;
+            sim.towers.push({
+                id: sim.nextId++,
+                x: L.x,
+                y: L.y,
+                ownerId: uid,
+                lastFire: sim.elapsedMs - 1000,
+            });
+            sim.history.push({ id: sim.nextId++, type: 'build_tower', player: uid });
+            if (sim.history.length > 20) sim.history.shift();
+            ring(L.x, L.y, '#a5b4fc', 8);
+            setBotState(snapshotCoreSim(sim));
+        } else {
+            socket?.emit('moveTD', { roomCode, userId: uid, x: L.x, y: L.y });
+            socket?.emit('buildTower', { roomCode, userId: uid });
+            ring(L.x, L.y, '#a5b4fc', 8);
+        }
+    };
+
+    const togglePause = useCallback(() => {
+        if (!botsModeRef.current || stateRef.current.status !== 'playing') return;
+        setPaused(p => {
+            const next = !p;
+            if (next) {
+                keysRef.current = {};
+                fireRef.current = false;
+                setFiring(false);
+                joyRef.current = { x: 0, y: 0 };
+            } else {
+                lastSnapAt.current = performance.now();
+            }
+            return next;
+        });
+    }, []);
+
+    useLayoutEffect(() => {
+        buildRef.current = buildTower;
+        togglePauseRef.current = togglePause;
+    });
+
+    // keyboard: WASD/arrows move, Space hold = fire, B = build, P/Esc = pause (bots mode)
+    // Also clear stuck keys/fire on window.blur and visibilitychange
     useEffect(() => {
         const map = { arrowup: 'u', w: 'u', arrowdown: 'd', s: 'd', arrowleft: 'l', a: 'l', arrowright: 'r', d: 'r' };
+        const clearInputs = () => {
+            keysRef.current = {};
+            fireRef.current = false;
+            setFiring(false);
+            joyRef.current = { x: 0, y: 0 };
+        };
         const kd = (e) => {
+            if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
             const k = map[e.key?.toLowerCase()];
             if (k) { keysRef.current[k] = true; e.preventDefault(); }
             if (e.code === 'Space') { e.preventDefault(); fireRef.current = true; setFiring(true); }
-            if (e.code === 'KeyB' && !e.repeat) buildRef.current();
+            if (e.code === 'KeyB' && !e.repeat) buildRef.current?.();
+            if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat && botsModeRef.current && stateRef.current.status === 'playing') {
+                e.preventDefault();
+                togglePauseRef.current?.();
+            }
         };
         const ku = (e) => {
             const k = map[e.key?.toLowerCase()];
             if (k) keysRef.current[k] = false;
             if (e.code === 'Space') { fireRef.current = false; setFiring(false); }
         };
+        const onVis = () => {
+            if (document.hidden) {
+                clearInputs();
+                if (botsModeRef.current && stateRef.current.status === 'playing') setPaused(true);
+            }
+        };
         window.addEventListener('keydown', kd);
         window.addEventListener('keyup', ku);
-        return () => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); };
+        window.addEventListener('blur', clearInputs);
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            window.removeEventListener('keydown', kd);
+            window.removeEventListener('keyup', ku);
+            window.removeEventListener('blur', clearInputs);
+            document.removeEventListener('visibilitychange', onVis);
+        };
     }, []);
 
-    // tap arena → shoot towards the tap
+    // tap arena -> shoot towards the tap
     const onArenaDown = (e) => {
         if (!canAct()) return;
         const r = e.currentTarget.getBoundingClientRect();
@@ -546,9 +1098,10 @@ export default function CoreDefense() {
             const W = sizeRef.current, S = W / 100;
             const X = (v) => v * S;
             const time = t / 1000;
-            const playing = s.status === 'playing';
+            const isPaused = botsModeRef.current && (pausedRef.current || howToRef.current);
+            const playing = s.status === 'playing' && !isPaused;
             const spx = Math.round(X(6) * dprNow); // sprite resolution for unit-sized things
-            const since = Math.min(120, t - (lastSnapAt.current || t)); // ms since the latest server tick
+            const since = playing ? Math.min(120, t - (lastSnapAt.current || t)) : 0;
 
             // --- movement prediction + emit ---
             if (playing && me?.isAlive && localRef.current) {
@@ -563,10 +1116,15 @@ export default function CoreDefense() {
                     L.y = Math.max(0, Math.min(100, L.y + vy * 24 * dt));
                     faceRef.current = Math.atan2(vy, vx);
                 }
-                const sn = sentRef.current;
-                if (t - sn.t > 50 && (Math.abs(L.x - sn.x) > 0.02 || Math.abs(L.y - sn.y) > 0.02)) {
-                    socket?.emit('moveTD', { roomCode, userId: uid, x: L.x, y: L.y });
-                    sentRef.current = { x: L.x, y: L.y, t };
+                if (botsModeRef.current && simRef.current?.playersState?.[uid]) {
+                    simRef.current.playersState[uid].x = L.x;
+                    simRef.current.playersState[uid].y = L.y;
+                } else {
+                    const sn = sentRef.current;
+                    if (t - sn.t > 50 && (Math.abs(L.x - sn.x) > 0.02 || Math.abs(L.y - sn.y) > 0.02)) {
+                        socket?.emit('moveTD', { roomCode, userId: uid, x: L.x, y: L.y });
+                        sentRef.current = { x: L.x, y: L.y, t };
+                    }
                 }
                 if (fireRef.current && t - lastShotRef.current > 200) shoot(autoAngle());
             }
@@ -639,6 +1197,81 @@ export default function CoreDefense() {
                 ctx.beginPath(); ctx.arc(0, 0, X(5), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
             }
 
+            // --- turret range rings (30u coverage) + player build preview ---
+            const warn = buildWarnRef.current;
+            const warnActive = warn.until > t;
+            for (const tw of s.towers || []) {
+                const col = colorOf(s.colors?.[tw.ownerId]);
+                const rgb = hexRgb(col);
+                const blockedHere = warnActive && warn.reason === 'turret' && warn.turret && Math.hypot(warn.turret.x - tw.x, warn.turret.y - tw.y) < 0.5;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(X(tw.x), X(tw.y), X(TURRET_RANGE), 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(${rgb},0.025)`;
+                ctx.fill();
+                ctx.setLineDash([X(1.3), X(1.7)]);
+                ctx.strokeStyle = `rgba(${rgb},0.22)`;
+                ctx.lineWidth = 1.2;
+                ctx.stroke();
+                if (blockedHere) {
+                    ctx.setLineDash([]);
+                    ctx.strokeStyle = 'rgba(251,113,133,0.75)';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(X(tw.x), X(tw.y), X(TURRET_MIN_SEP), 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+
+            const myPos = rp[uid] || localRef.current;
+            if (s.status === 'playing' && me?.isAlive && (me?.gold || 0) >= TOWER_COST && myPos) {
+                const chk = getBuildCheck(myPos.x, myPos.y, s.towers);
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(X(myPos.x), X(myPos.y), X(TURRET_RANGE), 0, Math.PI * 2);
+                ctx.fillStyle = chk.ok ? 'rgba(129,140,248,0.06)' : 'rgba(251,113,133,0.07)';
+                ctx.fill();
+                ctx.setLineDash([X(1.6), X(1.4)]);
+                ctx.lineDashOffset = -time * X(3);
+                ctx.strokeStyle = chk.ok ? 'rgba(165,180,252,0.45)' : 'rgba(251,113,133,0.6)';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                // Footprint ring at player's feet
+                ctx.setLineDash([]);
+                ctx.strokeStyle = chk.ok ? 'rgba(165,180,252,0.55)' : 'rgba(251,113,133,0.75)';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(X(myPos.x), X(myPos.y), X(3.2), 0, Math.PI * 2);
+                ctx.stroke();
+                // Show Core exclusion boundary when inside dist < 8
+                if (!chk.ok && chk.reason === 'core') {
+                    ctx.setLineDash([X(1.1), X(1.1)]);
+                    ctx.strokeStyle = 'rgba(251,113,133,0.7)';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.arc(X(50), X(50), X(CORE_EXCLUSION_R), 0, Math.PI * 2);
+                    ctx.stroke();
+                } else if (!chk.ok && chk.reason === 'turret' && chk.turret) {
+                    ctx.setLineDash([X(1), X(1)]);
+                    ctx.strokeStyle = 'rgba(251,113,133,0.7)';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.arc(X(chk.turret.x), X(chk.turret.y), X(TURRET_MIN_SEP), 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            } else if (warnActive && warn.reason === 'core') {
+                ctx.save();
+                ctx.setLineDash([X(1.1), X(1.1)]);
+                ctx.strokeStyle = 'rgba(251,113,133,0.7)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(X(50), X(50), X(CORE_EXCLUSION_R), 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            }
+
             // --- core ---
             const hp = Math.max(0, (s.coreHp ?? CORE_MAX) / CORE_MAX);
             const cc = coreColor(hp);
@@ -670,7 +1303,7 @@ export default function CoreDefense() {
             // --- turrets ---
             for (const tw of s.towers || []) {
                 const col = colorOf(s.colors?.[tw.ownerId]);
-                let aim = -Math.PI / 2, bd = 30 * 30;
+                let aim = -Math.PI / 2, bd = TURRET_RANGE * TURRET_RANGE;
                 for (const e of em.values()) { const d = (e.x - tw.x) ** 2 + (e.y - tw.y) ** 2; if (d < bd) { bd = d; aim = Math.atan2(e.y - tw.y, e.x - tw.x); } }
                 const tx = X(tw.x), ty = X(tw.y), R = X(3);
                 ctx.save(); ctx.translate(tx, ty);
@@ -809,10 +1442,47 @@ export default function CoreDefense() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [socket, roomCode]);
 
+    const resetVisualRefs = () => {
+        lasersRef.current = [];
+        seenLasers.current = new Set();
+        fxRef.current = [];
+        rEnemies.current.clear();
+        rBullets.current.clear();
+        rPlayers.current = {};
+        snapsRef.current = [];
+        seenHist.current = null;
+        prevRef.current = null;
+        streakRef.current = { n: 0, at: 0, best: 0 };
+        reportedRef.current = false;
+        buildWarnRef.current = { until: 0, reason: null, turret: null };
+        setBestStreak(0);
+        setWaveBanner(null);
+        setCallout(null);
+    };
+
+    const startBotsMatch = () => {
+        if (roomCode) { setRoomCode(null); setGameType(null); }
+        resetVisualRefs();
+        const sim = createCoreBotSim(meUser);
+        simRef.current = sim;
+        localRef.current = { ...sim.playersState[meUser.id] };
+        setBotsMode(true);
+        setPaused(false);
+        setBotState(snapshotCoreSim(sim));
+        playSound('boost', { shakeScreen: false });
+    };
+
     const leaveRoom = () => { setRoomCode(null); setGameType(null); navigate('/'); };
-    const startGame = () => { if (isHost && status === 'waiting') socket.emit('startGame', { roomCode, userId: user?.id }); };
-    const restartGame = () => socket.emit('restartGame', { roomCode, userId: user?.id });
+    const startGame = () => { if (!botsMode && isHost && status === 'waiting') socket.emit('startGame', { roomCode, userId: user?.id }); };
+    const restartGame = () => {
+        if (botsMode) {
+            startBotsMatch();
+            return;
+        }
+        socket.emit('restartGame', { roomCode, userId: user?.id });
+    };
     const copyCode = async () => {
+        if (!roomCode) return;
         try { await navigator.clipboard.writeText(roomCode); }
         catch {
             const ta = document.createElement('textarea'); ta.value = roomCode; document.body.appendChild(ta); ta.select();
@@ -833,16 +1503,33 @@ export default function CoreDefense() {
     const canBuild = gold >= TOWER_COST;
     const lost = gs.winner === 'Enemies';
     const mvp = players.find(p => p.id === gs.winner);
-    const myRank = sorted.findIndex(p => p.id === user?.id);
+    const myRank = sorted.findIndex(p => p.id === myId);
     const cc = coreColor(hpPct);
+    const myKills = myState?.kills || 0;
+    const topKills = sorted[0] ? (pStates[sorted[0].id]?.kills || 0) : 0;
 
-    const arenaPx = Math.max(240, Math.min(vp.w - 24, vp.h - 330, 520));
+    const nextGoal = lost
+        ? (wave >= 5
+            ? `Reached Wave ${wave}/${WAVES} — so close! Place extra turrets before Wave 5.`
+            : (gs.towers || []).filter(tw => tw.ownerId === myId).length === 0
+                ? 'Build a 50g laser turret outside the Core early to hold the lanes!'
+                : `Fell on Wave ${wave}/${WAVES} — chain kills for Core Overcharge!`)
+        : hpPct < 0.55
+            ? `Core held at ${Math.round(hpPct * 100)}% HP — aim for 80%+ Core integrity next run!`
+            : bestStreak < 10
+                ? 'Chain 10 fast kills together to trigger Core Overcharged!'
+                : myRank > 0
+                    ? `Outscore ${sorted[0]?.name || 'MVP'} (${topKills + 1}+ KO) to take #1 MVP!`
+                    : `MVP defense at ${Math.round(hpPct * 100)}% Core HP! Beat ${myKills + 5} KO next round.`;
+
+    const arenaPx = Math.max(240, Math.min(vp.w - 24, vp.h - 336, 520));
     const joySize = Math.max(108, Math.min(132, vp.w * 0.32));
     const controls = status === 'playing' && amIPlaying && myState?.isAlive;
 
     let statusLine;
-    if (status === 'waiting') statusLine = players.length < 2 ? `Share code ${roomCode} — up to 4 defenders` : (isHost ? 'Squad ready? Tap Start defense' : 'Waiting for host to start…');
-    else if (status === 'playing') statusLine = !amIPlaying ? 'Watching the defense' : canBuild ? 'Turret ready — tap BUILD to place it here' : 'Hold FIRE to auto-aim · tap the map to aim';
+    if (status === 'waiting') statusLine = roomCode ? (players.length < 2 ? `Share code ${roomCode} — or Practice vs AI Bots` : (isHost ? 'Squad ready? Tap Start defense' : 'Waiting for host to start…')) : 'Play solo with AI squadmates or join a room';
+    else if (paused && botsMode) statusLine = 'Defense paused';
+    else if (status === 'playing') statusLine = !amIPlaying ? 'Watching the defense' : canBuild ? 'Turret ready (30u ring) — tap BUILD outside the Core' : 'Hold FIRE to auto-aim · tap the map to aim';
     else statusLine = lost ? 'The core fell' : 'Core held!';
 
     return (
@@ -854,25 +1541,39 @@ export default function CoreDefense() {
                 @keyframes cdReady { 0%,100% { box-shadow: 0 8px 0 #3730a3, 0 0 0 0 rgba(129,140,248,0) } 50% { box-shadow: 0 8px 0 #3730a3, 0 0 22px 2px rgba(129,140,248,.55) } }
                 .cd-ready { animation: cdReady 1.8s ease-in-out infinite; }
             `}</style>
-            <EmojiOverlay />
+            {!botsMode && <EmojiOverlay />}
             <VFXOverlay type="victory" trigger={vfx} message="CORE HELD" />
 
             {/* Header */}
-            <header className="w-full max-w-xl flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-2">
-                <button onClick={leaveRoom} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="Leave"><ArrowLeft size={20} /></button>
-                <div className="min-w-0">
-                    <div className="font-display font-extrabold text-lg leading-none">Core Defense</div>
-                    <button onClick={copyCode} className="mt-1 flex items-center gap-1 text-xs text-cyan-200/90 font-mono tracking-[0.25em]">
-                        {roomCode}{copied ? <Check size={11} /> : <Copy size={11} className="opacity-70" />}
-                    </button>
+            <header className="w-full max-w-xl flex items-center gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)] pb-1.5">
+                <button onClick={leaveRoom} className="min-w-[44px] min-h-[44px] grid place-items-center rounded-xl bg-white/10 border border-white/15" aria-label="Leave"><ArrowLeft size={20} /></button>
+                <div className="min-w-0 flex items-center gap-2">
+                    <div className="min-w-0">
+                        <div className="font-display font-extrabold text-base sm:text-lg leading-none truncate">Core Defense</div>
+                        {botsMode && (
+                            <div className="mt-0.5 text-[11px] font-bold text-cyan-200/85 tracking-wide">AI Squad · Offline</div>
+                        )}
+                    </div>
+                    {!botsMode && roomCode && (
+                        <button onClick={copyCode} aria-label="Copy room code"
+                            className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-white/5 border border-white/15 flex items-center gap-1.5 text-xs text-cyan-200/95 font-mono tracking-[0.2em] active:bg-white/15">
+                            <span>{roomCode}</span>
+                            {copied ? <Check size={12} className="text-emerald-300" /> : <Copy size={12} className="opacity-70" />}
+                        </button>
+                    )}
                 </div>
                 <div className="flex-1 flex justify-center">
                     <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-display font-extrabold tabular-nums text-base ${low ? 'bg-emerald-500/20 border-emerald-300/40 text-emerald-100' : 'bg-black/30 border-white/15'}`}>
                         <Clock size={14} className={low ? 'text-emerald-300' : 'text-cyan-300'} />{timeStr}
                     </div>
                 </div>
-                <button onClick={() => setHowTo(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={18} /></button>
-                <VoiceChat />
+                {botsMode && status === 'playing' && (
+                    <button onClick={togglePause} className="min-w-[44px] min-h-[44px] grid place-items-center rounded-xl bg-white/10 border border-white/15" aria-label={paused ? 'Resume' : 'Pause'}>
+                        {paused ? <Play size={18} /> : <Pause size={18} />}
+                    </button>
+                )}
+                <button onClick={() => setHowTo(true)} className="min-w-[44px] min-h-[44px] grid place-items-center rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><HelpCircle size={18} /></button>
+                {!botsMode && <VoiceChat />}
             </header>
 
             {/* HUD: core HP + wave */}
@@ -909,7 +1610,7 @@ export default function CoreDefense() {
                                 return (
                                     <div key={p.id} className="flex items-center gap-1.5 rounded-full bg-black/45 border border-white/10 pl-0.5 pr-2 py-0.5 text-[11px] font-bold">
                                         <Avatar p={p} color={col} size={18} />
-                                        <span className="max-w-[60px] truncate">{p.id === user?.id ? 'You' : p.name}</span>
+                                        <span className="max-w-[60px] truncate">{p.id === myId ? 'You' : p.name}</span>
                                         <span className="text-rose-200 tabular-nums">{pStates[p.id]?.kills || 0}</span>
                                     </div>
                                 );
@@ -919,10 +1620,12 @@ export default function CoreDefense() {
 
                     <AnimatePresence>
                         {callout && (
-                            <motion.div key={callout.id} initial={{ scale: 0.4, opacity: 0, y: 10 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ opacity: 0, y: -14 }}
-                                transition={{ type: 'spring', stiffness: 420, damping: 16 }}
-                                className="absolute inset-x-0 top-[20%] text-center pointer-events-none">
-                                <div className="font-display font-black text-2xl tracking-wide text-amber-200 [text-shadow:0_3px_0_rgba(30,27,75,0.9),0_0_16px_rgba(251,191,36,0.55)]">{callout.text}</div>
+                            <motion.div key={callout.id} initial={{ scale: 0.6, opacity: 0, y: 6 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 18 }}
+                                className="absolute inset-x-0 top-3 flex justify-center pointer-events-none">
+                                <div className="px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/45 text-xs font-extrabold tracking-wide text-amber-100">
+                                    ⚡ {callout.text}
+                                </div>
                             </motion.div>
                         )}
                     </AnimatePresence>
@@ -935,31 +1638,67 @@ export default function CoreDefense() {
                         </div>
                     )}
 
+                    {/* Pause overlay (Bots Mode) */}
+                    <AnimatePresence>
+                        {botsMode && paused && status === 'playing' && (
+                            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                className="absolute inset-0 z-30 grid place-items-center p-4 bg-[#050817]/82">
+                                <motion.div initial={{ scale: 0.9, y: 12 }} animate={{ scale: 1, y: 0 }}
+                                    className="w-full max-w-[260px] rounded-[24px] p-4 text-center bg-gradient-to-b from-[#1a2c6b] to-[#080d28] border border-cyan-200/25 shadow-2xl">
+                                    <div className="font-display font-extrabold text-2xl text-cyan-100">Paused</div>
+                                    <div className="mt-0.5 text-xs text-cyan-100/70 font-semibold">Wave {wave}/{WAVES} · Core {Math.round(hpPct * 100)}%</div>
+                                    <button onClick={togglePause} className="btn-primary w-full mt-3.5 min-h-[46px] text-base" style={{ background: 'linear-gradient(135deg,#22d3ee,#4f46e5)' }}>
+                                        <Play size={17} fill="currentColor" /> Resume
+                                    </button>
+                                    <div className="mt-2 flex gap-2">
+                                        <button onClick={startBotsMatch} className="flex-1 min-h-[44px] rounded-xl bg-white/10 border border-white/15 font-bold text-xs flex items-center justify-center gap-1"><RotateCcw size={14} /> Restart</button>
+                                        <button onClick={leaveRoom} className="flex-1 min-h-[44px] rounded-xl bg-white/10 border border-white/15 font-bold text-xs flex items-center justify-center gap-1"><HomeIcon size={14} /> Home</button>
+                                    </div>
+                                </motion.div>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+
                     {/* lobby */}
                     {status === 'waiting' && (
-                        <div className="absolute inset-0 z-30 grid place-items-center p-3 bg-[#050817]/80">
-                            <motion.div initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="text-center w-full">
+                        <div className="absolute inset-0 z-30 flex items-center justify-center p-3 bg-[#050817]/84 overflow-y-auto no-scrollbar" onPointerDown={(e) => e.stopPropagation()}>
+                            <motion.div initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="text-center w-full max-w-[290px] my-auto">
                                 <div className="font-display font-extrabold text-2xl">Protect the core</div>
                                 <div className="text-xs text-cyan-100/70 mt-0.5">Survive 6 waves together. Kills earn gold for turrets.</div>
-                                <div className="mt-3 text-[11px] uppercase tracking-[0.2em] text-cyan-200/70 font-bold">Share this code</div>
-                                <button onClick={copyCode} className="mt-1 mx-auto flex items-center gap-2 px-4 py-2 rounded-2xl bg-black/35 border border-white/15">
-                                    <span className="font-mono font-extrabold text-3xl tracking-[0.25em]">{roomCode}</span>
-                                    {copied ? <Check size={18} className="text-emerald-300" /> : <Copy size={18} className="text-white/70" />}
-                                </button>
-                                <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                                    {players.map(p => (
-                                        <div key={p.id} className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/10 border border-white/10">
-                                            <Avatar p={p} color={colorOf(gs.colors?.[p.id])} size={24} />
-                                            <span className="text-xs font-semibold max-w-[80px] truncate">{p.id === user?.id ? 'You' : p.name}</span>
-                                        </div>
-                                    ))}
-                                </div>
-                                <div className="mt-1.5 text-xs text-white/60 flex items-center justify-center gap-1"><Users size={12} /> {players.length} defender{players.length === 1 ? '' : 's'}</div>
-                                {isHost ? (
-                                    <button onClick={startGame} className="btn-primary mt-3 px-8 text-lg" style={{ background: 'linear-gradient(135deg,#22d3ee,#4f46e5)' }}>Start defense</button>
-                                ) : (
-                                    <div className="mt-3 text-cyan-100 font-semibold">Waiting for host…</div>
+                                {roomCode && (
+                                    <>
+                                        <div className="mt-2.5 text-[11px] uppercase tracking-[0.2em] text-cyan-200/70 font-bold">Share this code</div>
+                                        <button onClick={copyCode} className="mt-1 mx-auto min-h-[44px] min-w-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-2xl bg-black/35 border border-white/15">
+                                            <span className="font-mono font-extrabold text-2xl sm:text-3xl tracking-[0.25em]">{roomCode}</span>
+                                            {copied ? <Check size={18} className="text-emerald-300" /> : <Copy size={18} className="text-white/70" />}
+                                        </button>
+                                    </>
                                 )}
+                                {players.length > 0 && (
+                                    <>
+                                        <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">
+                                            {players.map(p => (
+                                                <div key={p.id} className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/10 border border-white/10">
+                                                    <Avatar p={p} color={colorOf(gs.colors?.[p.id])} size={22} />
+                                                    <span className="text-xs font-semibold max-w-[80px] truncate">{p.id === myId ? 'You' : p.name}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <div className="mt-1 text-xs text-white/60 flex items-center justify-center gap-1"><Users size={12} /> {players.length} defender{players.length === 1 ? '' : 's'}</div>
+                                    </>
+                                )}
+                                {roomCode && (
+                                    isHost ? (
+                                        <button onClick={startGame} className="btn-primary w-full mt-2.5 px-6 text-base min-h-[46px]" style={{ background: 'linear-gradient(135deg,#22d3ee,#4f46e5)' }}>Start defense</button>
+                                    ) : (
+                                        <div className="mt-2.5 text-cyan-100 font-semibold text-sm">Waiting for host…</div>
+                                    )
+                                )}
+                                <button onClick={startBotsMatch}
+                                    className="mt-2 w-full min-h-[44px] px-4 py-2 rounded-2xl font-extrabold text-sm bg-gradient-to-r from-violet-500/30 to-cyan-500/25 border border-cyan-300/35 text-white flex items-center justify-center gap-2 active:scale-[0.98] transition-transform">
+                                    <Bot size={17} className="text-cyan-300" /> Practice vs AI Bots
+                                </button>
                             </motion.div>
                         </div>
                     )}
@@ -976,7 +1715,7 @@ export default function CoreDefense() {
                         <div className="flex flex-col items-center gap-1.5">
                             <div className="flex items-center gap-2 text-xs font-bold">
                                 <span className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/35 border border-amber-300/25 text-amber-200 tabular-nums"><Coins size={12} /> {gold}</span>
-                                <span className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/35 border border-rose-300/25 text-rose-200 tabular-nums"><Target size={12} /> {myState?.kills || 0}</span>
+                                <span className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/35 border border-rose-300/25 text-rose-200 tabular-nums"><Target size={12} /> {myKills}</span>
                             </div>
                             <div className="flex items-end gap-3">
                                 <button onClick={buildTower} data-fx="off" aria-label="Build turret"
@@ -1026,21 +1765,26 @@ export default function CoreDefense() {
                             <div className="mt-2 font-display font-extrabold text-3xl">{lost ? 'Core destroyed' : 'You won! 🎉'}</div>
                             <div className="text-sm text-white/65">{lost ? `The swarm broke through on wave ${wave}.` : 'The core held through every wave.'}</div>
                             {myRank >= 0 && (
-                                <div className="mt-1 text-sm text-white/75">You ranked <b className="text-white">#{myRank + 1}</b> of {sorted.length} · <b className="text-white">{myState?.kills || 0}</b> kills{streakRef.current.best >= 5 ? <> · <span className="text-amber-200">best streak ×{streakRef.current.best}</span></> : null}</div>
+                                <div className="mt-1 text-sm text-white/75">You ranked <b className="text-white">#{myRank + 1}</b> of {sorted.length} · <b className="text-white">{myKills}</b> kills{bestStreak >= 5 ? <> · <span className="text-amber-200">best streak ×{bestStreak}</span></> : null}</div>
                             )}
                             {!lost && mvp && (
-                                <div className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-300/15 border border-amber-300/30 text-amber-100 text-sm font-bold">
-                                    <Crown size={14} /> MVP: {mvp.id === user?.id ? 'You' : mvp.name}
+                                <div className="mt-2.5 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-300/15 border border-amber-300/30 text-amber-100 text-xs font-bold">
+                                    <Crown size={14} /> MVP: {mvp.id === myId ? 'You' : mvp.name}
                                 </div>
                             )}
-                            <div className="mt-4 space-y-1.5 max-h-[36vh] overflow-y-auto no-scrollbar">
+                            {nextGoal && (
+                                <div className="mt-2.5 mx-auto max-w-[290px] rounded-xl px-3 py-1.5 bg-amber-300/10 border border-amber-300/25 text-[12px] font-bold text-amber-100 leading-snug">
+                                    🎯 {nextGoal}
+                                </div>
+                            )}
+                            <div className="mt-3 space-y-1.5 max-h-[32vh] overflow-y-auto no-scrollbar">
                                 {sorted.map((p, i) => {
                                     const col = colorOf(gs.colors?.[p.id]);
                                     return (
-                                        <div key={p.id} className={`flex items-center gap-2.5 px-3 py-2 rounded-2xl border ${p.id === user?.id ? 'bg-cyan-400/15 border-cyan-300/40' : 'bg-white/5 border-white/10'}`}>
+                                        <div key={p.id} className={`flex items-center gap-2.5 px-3 py-2 rounded-2xl border ${p.id === myId ? 'bg-cyan-400/15 border-cyan-300/40' : 'bg-white/5 border-white/10'}`}>
                                             <span className="w-5 font-extrabold text-white/60 tabular-nums">{i + 1}</span>
                                             <Avatar p={p} color={col} size={28} />
-                                            <span className="flex-1 text-left font-semibold truncate">{p.id === user?.id ? 'You' : p.name}</span>
+                                            <span className="flex-1 text-left font-semibold truncate">{p.id === myId ? 'You' : p.name}</span>
                                             <span className="flex items-center gap-1 text-xs text-amber-200/80 tabular-nums"><Coins size={11} />{pStates[p.id]?.gold || 0}</span>
                                             <span className="w-12 text-right font-display font-extrabold tabular-nums">{pStates[p.id]?.kills || 0} <span className="text-[10px] text-white/50">KO</span></span>
                                         </div>

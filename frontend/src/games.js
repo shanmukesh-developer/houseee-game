@@ -1,10 +1,10 @@
 // One place that describes every game in the hub.
 export const GAMES = [
-    { key: 'houseee', route: '/room', title: 'Tambola', subtitle: 'Live number calling with friends', players: '2–20', category: 'party', accent: '#22c55e', from: '#064e3b', to: '#16a34a', featured: true, howTo: 'Buy up to 3 tickets, numbers are called live, tap them on your ticket and claim Early 5, lines or Full House before anyone else.' },
+    { key: 'houseee', soloBot: true, route: '/room', title: 'Tambola', subtitle: 'Live number calling with friends', players: '2–20', category: 'party', accent: '#22c55e', from: '#064e3b', to: '#16a34a', featured: true, howTo: 'Buy up to 3 tickets, numbers are called live, tap them on your ticket and claim Early 5, lines or Full House before anyone else.' },
     { key: 'ludo', cpu: 3, pass: 4, route: '/ludo', title: 'Ludo', subtitle: 'Race all four home', players: '2–4', category: 'board', accent: '#a855f7', from: '#3b0764', to: '#9333ea', howTo: 'Roll a 6 to leave base, cut opponents to send them home and get all four tokens to the centre first.' },
     { key: 'snakesladders', cpu: 3, pass: 4, route: '/snakesladders', title: 'Snakes & Ladders', subtitle: 'Climb, slide, win', players: '2–6', category: 'board', accent: '#22c55e', from: '#14532d', to: '#65a30d', howTo: 'Roll the dice and race to 100. Ladders lift you up, snakes drop you down.' },
-    { key: 'tictactoe', cpu: 1, route: '/tictactoe', title: 'Tic Tac Toe', subtitle: 'Classic X vs O', players: '2', category: 'board', accent: '#3b82f6', from: '#172554', to: '#2563eb', howTo: 'Take turns placing X and O. Three in a row wins.' },
-    { key: 'sos', cpu: 1, route: '/sos', title: 'SOS', subtitle: 'Spell it, score it', players: '2', category: 'board', accent: '#ef4444', from: '#450a0a', to: '#dc2626', howTo: 'Place S or O. Every S-O-S you complete scores a point and gives you another turn.' },
+    { key: 'tictactoe', cpu: 1, pass: 2, route: '/tictactoe', title: 'Tic Tac Toe', subtitle: 'Classic X vs O', players: '2', category: 'board', accent: '#3b82f6', from: '#172554', to: '#2563eb', howTo: 'Take turns placing X and O. Three in a row wins.' },
+    { key: 'sos', cpu: 1, pass: 2, route: '/sos', title: 'SOS', subtitle: 'Spell it, score it', players: '2', category: 'board', accent: '#ef4444', from: '#450a0a', to: '#dc2626', howTo: 'Place S or O. Every S-O-S you complete scores a point and gives you another turn.' },
     { key: 'blockblast', route: '/blockblast', solo: true, title: 'Block Burst', subtitle: 'Fill rows, chase combos', players: '1+', category: 'solo', accent: '#f97316', from: '#431407', to: '#ea580c', howTo: 'Drag blocks onto the 8×8 board. Fill a row or column to burst it for points.' },
     { key: 'bubbleshooter', route: '/bubbleshooter', solo: true, title: 'Bubble Shooter', subtitle: 'Aim, bank, pop', players: '1', category: 'solo', accent: '#d946ef', from: '#2e1065', to: '#a21caf', howTo: 'Drag to aim (bounce off the walls), release to shoot. Match 3 or more of a colour to pop them — anything left hanging falls for bonus points.' },
     { key: 'sweetmatch', route: '/sweetmatch', solo: true, title: 'Sweet Match', subtitle: 'Level map · goals · combos', players: '1', category: 'solo', accent: '#ff5fa2', from: '#4a0d3a', to: '#e11d74', howTo: 'Swipe (or tap two) candies to swap. Line up 3+ to clear. 4 in a row makes a Striped candy, an L or T makes a Wrapped blast, a 2×2 square makes a Flutter, 5 makes a Rainbow orb. Swap two specials together for big combos. Finish each level goal before moves run out — spare moves turn into a sweet finale.' },
@@ -27,20 +27,23 @@ export const GAMES = [
     { key: 'dropball', route: '/dropball', solo: true, title: 'Drop Ball', subtitle: 'Fall through the gaps', players: '1', category: 'childhood', accent: '#c084fc', from: '#2e1065', to: '#7e22ce', howTo: 'Hold the left or right side to roll the ball. Drop through the gaps before the spikes on top catch you — falling through several gaps in one go is a Plunge Combo.' },
     { key: 'laneracer', route: '/laneracer', solo: true, title: 'Lane Racer', subtitle: 'Dodge the traffic', players: '1', category: 'childhood', accent: '#f43f5e', from: '#1f2937', to: '#9f1239', howTo: 'Tap left or right to switch lanes (drag to slide across). Dodge traffic as the speed climbs — close passes fill the Ghost Rush meter.' },
     { key: 'spaceraid', route: '/spaceraid', solo: true, title: 'Space Raid', subtitle: 'Blast through the stars', players: '1', category: 'childhood', accent: '#38bdf8', from: '#0b1030', to: '#6d28d9', howTo: 'Drag anywhere to fly — your guns fire on their own. Grab power-ups, chain kills for a Nova blast and take down the bosses.' },
-    { key: 'territorywar', route: '/territorywar', title: 'Territory War', subtitle: 'Paint the map', players: '2–8', category: 'arena', accent: '#06b6d4', from: '#083344', to: '#0891b2', howTo: 'Move across the grid to claim tiles in your colour. Most land when time runs out wins.' },
-    { key: 'agargame', route: '/agargame', title: 'Blob Arena', subtitle: 'Eat or be eaten', players: '2–10', category: 'arena', accent: '#ec4899', from: '#500724', to: '#db2777', howTo: 'Eat pellets to grow and swallow smaller players. Avoid the bigger ones.' },
-    { key: 'battleroyale', route: '/battleroyale', title: 'Battle Royale', subtitle: 'Last one standing', players: '2–10', category: 'arena', accent: '#f97316', from: '#422006', to: '#c2410c', howTo: 'Move, aim and shoot while the zone shrinks. Be the last player alive.' },
-    { key: 'bombergrid', route: '/bombergrid', title: 'Bomber Grid', subtitle: 'Drop it and run', players: '2–4', category: 'arena', accent: '#ef4444', from: '#3f0d12', to: '#b91c1c', howTo: 'Place bombs to break walls and trap rivals. Don\'t get caught in your own blast.' },
-    { key: 'coredefense', route: '/coredefense', title: 'Core Defense', subtitle: 'Team vs the horde', players: '1–6', category: 'arena', accent: '#818cf8', from: '#1e1b4b', to: '#4f46e5', howTo: 'Work together to shoot down waves of enemies before they reach the core.' },
-    { key: 'cararena', route: '/cararena', title: 'Car Arena', subtitle: 'Drift, ram, collect', players: '2–4', category: 'arena', accent: '#facc15', from: '#422006', to: '#ca8a04', howTo: 'Drive with the on-screen controls, grab coins and knock rivals out of the arena.' },
+    { key: 'territorywar', bots: true, route: '/territorywar', title: 'Territory War', subtitle: 'Paint the map', players: '2–8', category: 'arena', accent: '#06b6d4', from: '#083344', to: '#0891b2', howTo: 'Move across the grid to claim tiles in your colour. Most land when time runs out wins.' },
+    { key: 'agargame', bots: true, route: '/agargame', title: 'Blob Arena', subtitle: 'Eat or be eaten', players: '2–10', category: 'arena', accent: '#ec4899', from: '#500724', to: '#db2777', howTo: 'Eat pellets to grow and swallow smaller players. Avoid the bigger ones.' },
+    { key: 'battleroyale', bots: true, route: '/battleroyale', title: 'Battle Royale', subtitle: 'Last one standing', players: '2–10', category: 'arena', accent: '#f97316', from: '#422006', to: '#c2410c', howTo: 'Move, aim and shoot while the zone shrinks. Be the last player alive.' },
+    { key: 'bombergrid', bots: true, route: '/bombergrid', title: 'Bomber Grid', subtitle: 'Drop it and run', players: '2–4', category: 'arena', accent: '#ef4444', from: '#3f0d12', to: '#b91c1c', howTo: 'Place bombs to break walls and trap rivals. Don\'t get caught in your own blast.' },
+    { key: 'coredefense', bots: true, route: '/coredefense', title: 'Core Defense', subtitle: 'Team vs the horde', players: '1–6', category: 'arena', accent: '#818cf8', from: '#1e1b4b', to: '#4f46e5', howTo: 'Work together to shoot down waves of enemies before they reach the core.' },
+    { key: 'cararena', bots: true, route: '/cararena', title: 'Car Arena', subtitle: 'Drift, ram, collect', players: '2–4', category: 'arena', accent: '#facc15', from: '#422006', to: '#ca8a04', howTo: 'Drive with the on-screen controls, grab coins and ram rivals to steal their stash before time runs out.' },
 ];
 
 export const CATEGORIES = [
     { key: 'all', label: 'All games' },
     { key: 'party', label: 'Party' },
     { key: 'board', label: 'Board' },
+    { key: 'cards', label: 'Cards' },
     { key: 'arena', label: 'Arena' },
     { key: 'solo', label: 'Solo' },
+    { key: 'retro', label: 'Retro' },
+    { key: 'childhood', label: 'Classics' },
 ];
 
 export const gameByKey = (key) => GAMES.find(g => g.key === key);

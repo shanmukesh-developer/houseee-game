@@ -1,3 +1,5 @@
+import { checkDeclaration, isJoker } from './engine';
+
 // Rummy meta progress (practice chips only): level/XP, trophies, daily spin, missions.
 export const CHIP_KEY = 'sv_rummy_chips';
 export const START_CHIPS = 1000;
@@ -61,9 +63,9 @@ export function msToMidnight() {
 
 // ── missions (reset daily) ──────────────────────────────────────
 export const MISSIONS = [
-    { id: 'lay5', text: 'Lay 5 melds', event: 'lay', goal: 5, reward: 300 },
-    { id: 'add4', text: 'Add 4 cards to table melds', event: 'add', goal: 4, reward: 200 },
-    { id: 'swap1', text: 'Swap a joker from the table', event: 'swap', goal: 1, reward: 250 },
+    { id: 'lay5', text: 'Form or lay 5 valid melds', event: 'lay', goal: 5, reward: 300 },
+    { id: 'add4', text: 'Make 4 pure sequences or meld adds', event: 'add', goal: 4, reward: 200 },
+    { id: 'swap1', text: 'Swap a joker or win with Joker/Bounty', event: 'swap', goal: 1, reward: 250 },
     { id: 'play3', text: 'Play 3 games', event: 'play', goal: 3, reward: 200 },
     { id: 'win2', text: 'Win 2 games', event: 'win', goal: 2, reward: 500 },
 ];
@@ -84,3 +86,61 @@ export function claimMission(id) {
     return m;
 }
 export const claimableCount = (m) => MISSIONS.filter((x) => !m.claimed[x.id] && (m.progress[x.event] || 0) >= x.goal).length;
+
+export function countIndianMissions({ status, groups, wr, bounty }) {
+    if (!groups || (status !== 'winner' && status !== 'lost')) return { lay: 0, add: 0, swap: 0 };
+    const { kinds, pure, seqs } = checkDeclaration(groups, wr);
+    if (!pure) return { lay: 0, add: 0, swap: 0 };
+    const counted = seqs >= 2
+        ? groups.filter((_, i) => kinds[i] !== 'invalid')
+        : groups.filter((_, i) => kinds[i] === 'pure');
+    const hasJoker = counted.some((g) => g.some((c) => isJoker(c, wr)));
+    return {
+        lay: counted.length,
+        add: pure,
+        swap: status === 'winner' && (bounty || hasJoker) ? 1 : 0,
+    };
+}
+
+export function getNextGoal({ bountyWon = false, bountyBonus = 0, mode = 'meld', profile = null } = {}) {
+    const missions = loadMissions();
+    const ready = MISSIONS.find((m) => !missions.claimed[m.id] && (missions.progress[m.event] || 0) >= m.goal);
+    if (ready) return `Daily Mission ready! Claim +${ready.reward} chips in Lobby`;
+
+    const p = profile || loadProfile();
+    const xpLeft = Math.max(1, xpForLevel(p.level) - p.xp);
+    const pending = MISSIONS
+        .filter((m) => !missions.claimed[m.id] && (missions.progress[m.event] || 0) < m.goal)
+        .map((m) => {
+            const prog = missions.progress[m.event] || 0;
+            return { ...m, prog, rem: m.goal - prog, ratio: prog / m.goal };
+        });
+
+    const almost = pending.find((m) => m.prog > 0 && m.rem === 1);
+    if (almost) {
+        if (almost.event === 'play') return 'Play 1 more game to finish your Daily Mission!';
+        if (almost.event === 'win') return 'Win 1 more game to finish your Daily Mission!';
+        if (almost.event === 'lay') return `${mode === 'meld' ? 'Lay' : 'Form'} 1 more meld for +${almost.reward} Daily Mission!`;
+        if (almost.event === 'add') return `${mode === 'meld' ? 'Add 1 card to a meld' : 'Make 1 pure sequence'} for +${almost.reward} Mission!`;
+    }
+
+    if (xpLeft <= 60) return `${xpLeft} XP to Level ${p.level + 1}!`;
+
+    if (!bountyWon && bountyBonus > 0) {
+        return mode === 'meld'
+            ? `Next goal: Meld the ⭐ Bounty card first for +${bountyBonus} bonus!`
+            : `Next goal: Win with the ⭐ Bounty card for +${bountyBonus} bonus!`;
+    }
+
+    if (pending.length) {
+        pending.sort((a, b) => b.ratio - a.ratio || a.rem - b.rem);
+        const top = pending[0];
+        if (top.event === 'play') return `Play ${top.rem} more games to finish your Daily Mission!`;
+        if (top.event === 'win') return `Win ${top.rem} more games for +${top.reward} Daily Mission!`;
+        if (top.event === 'lay') return `${mode === 'meld' ? 'Lay' : 'Form'} ${top.rem} more melds for +${top.reward} Mission!`;
+        if (top.event === 'add') return `${mode === 'meld' ? `Add ${top.rem} cards to melds` : `Make ${top.rem} pure sequences`} for +${top.reward} Mission!`;
+        if (top.event === 'swap') return `${mode === 'meld' ? 'Swap a joker' : 'Win with a Joker/Bounty'} for +${top.reward} Mission!`;
+    }
+
+    return `${xpLeft} XP to Level ${p.level + 1}!`;
+}

@@ -688,9 +688,11 @@ export default function SweetMatch() {
         }
         if ((striped(pa.sp) && pb.sp === 'wrap') || (pa.sp === 'wrap' && striped(pb.sp))) {
             used.add(pa.id); used.add(pb.id);
-            for (let d = -1; d <= 1; d++) for (let i = 0; i < N; i++) {
-                if (inB(r0 + d, i)) cells.add(key(r0 + d, i));
-                if (inB(i, c0 + d)) cells.add(key(i, c0 + d));
+            for (let d = -1; d <= 1; d++) {
+                for (let i = 0; i < N; i++) {
+                    if (inB(r0 + d, i)) cells.add(key(r0 + d, i));
+                    if (inB(i, c0 + d)) cells.add(key(i, c0 + d));
+                }
                 effects.push({ kind: 'beam', dir: 'h', i: r0 + d, t: pa.t }, { kind: 'beam', dir: 'v', i: c0 + d, t: pb.t });
             }
             return { cells, used, effects: effects.filter(e => e.i >= 0 && e.i < N), cheer: 'Mega cross!' };

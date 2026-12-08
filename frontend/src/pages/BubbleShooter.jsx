@@ -312,7 +312,7 @@ export default function BubbleShooter() {
                 setTimeout(() => popText('Free rescue used', { y: window.innerHeight * 0.52, size: 18, tone: 'cyan', duration: 1 }), 500);
             } else if (danger) {
                 playSound('lose');
-                reportGame(g.score > best ? 'best' : 'lose', { bonus: Math.min(40, level * 4) });
+                reportGame(g.score > (Number(localStorage.getItem(HS_KEY) || 0) || best) ? 'best' : 'lose', { bonus: Math.min(40, level * 4) });
                 setGameOver(true);
                 force(x => x + 1);
                 try { if (g.score > (+localStorage.getItem(HS_KEY) || 0)) { localStorage.setItem(HS_KEY, String(g.score)); setBest(g.score); } } catch { /* ignore */ }
@@ -642,7 +642,10 @@ export default function BubbleShooter() {
                 <canvas
                     ref={canvasRef}
                     className="absolute left-1/2 -translate-x-1/2 top-0"
-                    onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={() => { if (G.current) G.current.aim = null; }}
+                    onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* */ } onDown(e); }}
+                    onPointerMove={onMove}
+                    onPointerUp={onUp}
+                    onPointerCancel={() => { if (G.current) G.current.aim = null; }}
                 />
                 <button onClick={swap} className="absolute right-3 bottom-[max(env(safe-area-inset-bottom),10px)] flex items-center gap-1 text-xs font-bold px-3 py-2 rounded-full bg-white/10 border border-white/15" data-fx="off">
                     <Repeat size={14} /> Swap

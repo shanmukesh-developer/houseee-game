@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Pause, Play, RotateCcw, House, Zap, Hand, Crown, HelpCircle, Sparkles } from 'lucide-react';
+import { ArrowLeft, Pause, Play, RotateCcw, House, Zap, Hand, Crown, HelpCircle, Sparkles, Target, Shield } from 'lucide-react';
 import { playSound, shake } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
 
@@ -121,23 +121,54 @@ const kindW = (k) => KINDS[k].rows[0][0].length;
 const alienX = (g, a) => g.fx + a.c * SX + (AW - kindW(a.k)) / 2;
 const alienY = (g, a) => g.fy + a.r * SY;
 
+function makeBunkerCells(cells = new Uint8Array(BW * BH)) {
+    for (let y = 0; y < BH; y++) {
+        for (let x = 0; x < BW; x++) {
+            let on = true;
+            if (y < 3 && (x < 3 - y || x > BW - 1 - (3 - y))) on = false;
+            if (y >= 8 && x >= 5 && x <= 12) on = false;
+            if (y === 7 && x >= 6 && x <= 11) on = false;
+            cells[y * BW + x] = on ? 1 : 0;
+        }
+    }
+    return cells;
+}
+
 function makeBunkers(LH) {
     const out = [];
     const gap = (LW - 28 - BW) / 3;
     for (let i = 0; i < 4; i++) {
-        const cells = new Uint8Array(BW * BH);
-        for (let y = 0; y < BH; y++) {
-            for (let x = 0; x < BW; x++) {
-                let on = true;
-                if (y < 3 && (x < 3 - y || x > BW - 1 - (3 - y))) on = false;
-                if (y >= 8 && x >= 5 && x <= 12) on = false;
-                if (y === 7 && x >= 6 && x <= 11) on = false;
-                cells[y * BW + x] = on ? 1 : 0;
-            }
-        }
-        out.push({ x: Math.round(14 + i * gap), y: Math.round(LH - 46), cells, dirty: true, cv: null, S: 0 });
+        out.push({ x: Math.round(14 + i * gap), y: Math.round(LH - 46), cells: makeBunkerCells(), dirty: true, cv: null, S: 0 });
     }
     return out;
+}
+
+const INTACT_BUNKER_CELLS = makeBunkerCells().reduce((acc, v) => acc + v, 0);
+
+function bunkerDamageCount(g) {
+    let intact = 0;
+    for (const bk of g.bunkers) {
+        for (let i = 0; i < bk.cells.length; i++) intact += bk.cells[i];
+    }
+    return Math.max(0, g.bunkers.length * INTACT_BUNKER_CELLS - intact);
+}
+
+function repairBunkers(g) {
+    let repaired = 0;
+    const ref = makeBunkerCells();
+    for (const bk of g.bunkers) {
+        let bkRepaired = 0;
+        for (let i = 0; i < bk.cells.length; i++) {
+            if (ref[i] && !bk.cells[i]) bkRepaired += 1;
+            bk.cells[i] = ref[i];
+        }
+        if (bkRepaired > 0) {
+            bk.dirty = true;
+            repaired += bkRepaired;
+            sparks(g, bk.x + BW / 2, bk.y + BH / 2, BUNKER_C, 8);
+        }
+    }
+    return repaired;
 }
 
 function makeStars(LH) {
@@ -166,9 +197,10 @@ function setupWave(g) {
 function makeGame(LH, demo) {
     const g = {
         LH, demo, score: 0, lives: 3, wave: 1, frame: 0, aliens: [], alive: 0, fx: 0, fy: 0, dir: 1, stepT: 0,
-        pb: [], ab: [], parts: [], pops: [], bunkers: [], stars: makeStars(LH),
+        pb: [], ab: [], drops: [], parts: [], pops: [], bunkers: [], stars: makeStars(LH),
         saucer: null, saucerT: demo ? 4 : 14 + Math.random() * 8,
-        ship: { x: LW / 2, target: LW / 2 }, fireCd: 0.5, fireT: 1.6, dead: 0, inv: 0,
+        ship: { x: LW / 2, target: LW / 2 }, fireCd: 0.5, fireT: 1.6, dead: 0, inv: 0, spreadT: 0,
+        hitstop: 0, invaded: false,
         state: 'play', waveT: 0, nextLife: 1500, firing: false, keyFire: false, keys: 0, auto: true, banner: '', bannerT: 0,
         nova: 0, novaWave: null, novaReq: false, kills: 0, novas: 0,
     };
@@ -281,7 +313,10 @@ function update(g, dt, ev) {
                 shatter(g, K.rows[g.frame], ax, ay, K.color, 48);
                 g.pops.push({ x: ax + kindW(a.k) / 2, y: ay, text: `+${K.pts}`, t: 0.7, color: NOVA_C, small: true });
             }
-            if (n) ev.push('novaHit');
+            if (n) {
+                g.hitstop = Math.max(g.hitstop, 0.04);
+                ev.push('novaHit');
+            }
         }
         if (w.y < -10) g.novaWave = null;
     }
@@ -298,11 +333,23 @@ function update(g, dt, ev) {
                 g.inv = 1.8;
             }
         }
+        if (g.spreadT > 0 && g.state === 'play' && g.dead <= 0) g.spreadT = Math.max(0, g.spreadT - dt);
         g.fireCd -= dt;
         const wantFire = g.auto || g.firing || g.keyFire;
-        if (wantFire && g.fireCd <= 0 && g.dead <= 0 && g.state === 'play' && g.pb.length < 2) {
-            g.pb.push({ x: g.ship.x - 0.5, y: sy - 4 });
-            g.fireCd = 0.4;
+        const spread = g.spreadT > 0;
+        const canFire = spread ? g.pb.length <= 3 : g.pb.length < 2;
+        if (wantFire && g.fireCd <= 0 && g.dead <= 0 && g.state === 'play' && canFire) {
+            if (spread) {
+                g.pb.push(
+                    { x: g.ship.x - 0.5, y: sy - 4, vx: 0, spread: true },
+                    { x: g.ship.x - 2, y: sy - 3, vx: -42, spread: true },
+                    { x: g.ship.x + 1, y: sy - 3, vx: 42, spread: true },
+                );
+                g.fireCd = 0.36;
+            } else {
+                g.pb.push({ x: g.ship.x - 0.5, y: sy - 4, vx: 0 });
+                g.fireCd = 0.4;
+            }
             ev.push('shoot');
         }
     }
@@ -345,11 +392,16 @@ function update(g, dt, ev) {
             }
             if (maxY >= sy) {
                 if (g.demo) { setupWave(g); }
-                else if (g.dead <= 0) {
+                else if (!g.invaded) {
+                    g.invaded = true;
                     g.lives = 1;
                     g.inv = 0;
+                    g.dead = 0;
                     killPlayer(g, ev);
                     g.lives = 0;
+                    g.banner = 'INVADED!';
+                    g.bannerT = 1.6;
+                    ev.push('invaded');
                 }
             }
         }
@@ -392,6 +444,7 @@ function update(g, dt, ev) {
     for (let i = g.pb.length - 1; i >= 0; i--) {
         const b = g.pb[i];
         const y0 = b.y;
+        b.x += (b.vx || 0) * dt;
         b.y -= 210 * dt;
         let hit = false;
         if (bunkerHit(g, b.x + 0.5, y0 + 4, b.y)) hit = true;
@@ -421,6 +474,14 @@ function update(g, dt, ev) {
                 g.score += pts;
                 shatter(g, SAUCER, s.x, s.y, SAUCER_C, 45);
                 g.pops.push({ x: s.x + 8, y: s.y + 4, text: `+${pts}`, t: 1.1, color: '#ffd36e' });
+                if (!g.demo) {
+                    g.hitstop = Math.max(g.hitstop, 0.04);
+                    if (Math.random() < 0.75) {
+                        const dmg = bunkerDamageCount(g);
+                        const kind = dmg > 8 && Math.random() < 0.45 ? 'repair' : 'spread';
+                        g.drops.push({ x: clamp(s.x + 8, 12, LW - 12), y: s.y + 4, vy: 40, kind, t: 0 });
+                    }
+                }
                 g.saucer = null;
                 ev.push('bonus');
                 hit = true;
@@ -437,7 +498,30 @@ function update(g, dt, ev) {
                 }
             }
         }
-        if (hit || b.y < -6) g.pb.splice(i, 1);
+        if (hit || b.y < -6 || b.x < -4 || b.x > LW + 4) g.pb.splice(i, 1);
+    }
+
+    // ── saucer power-up drops
+    for (let i = g.drops.length - 1; i >= 0; i--) {
+        const d = g.drops[i];
+        d.y += d.vy * dt;
+        d.t += dt;
+        if (!g.demo && g.dead <= 0 && g.state === 'play' && Math.abs(d.x - g.ship.x) < 9.5 && d.y + 3.5 > sy && d.y - 3.5 < sy + 9) {
+            if (d.kind === 'spread') {
+                g.spreadT = 10;
+                g.pops.push({ x: g.ship.x, y: sy - 8, text: 'TRIPLE SHOT!', t: 1.1, color: NOVA_C });
+                sparks(g, g.ship.x, sy + 2, NOVA_C, 14);
+            } else {
+                const fixed = repairBunkers(g);
+                if (fixed === 0) g.score += 100;
+                g.pops.push({ x: g.ship.x, y: sy - 8, text: fixed > 0 ? 'SHIELD REPAIR!' : 'SHIELD +100', t: 1.1, color: BUNKER_C });
+                sparks(g, g.ship.x, sy + 2, BUNKER_C, 14);
+            }
+            ev.push('powerup');
+            g.drops.splice(i, 1);
+            continue;
+        }
+        if (d.y > g.LH + 6) g.drops.splice(i, 1);
     }
 
     // ── alien bullets
@@ -610,14 +694,33 @@ function draw(ctx, g, view, sprites, time) {
     for (const a of g.aliens) if (a.alive) spr(sprites[a.k][g.frame], alienX(g, a), alienY(g, a));
     if (g.saucer) spr(sprites.saucer, g.saucer.x, g.saucer.y);
 
-    // bullets: additive glow blits, then crisp cores
+    // bullets & power-up drops: additive glow blits, then crisp cores
     ctx.globalCompositeOperation = 'lighter';
-    for (const b of g.pb) glow(sprites.glowWhite, b.x + 0.5, b.y + 2, 7, 10);
+    for (const b of g.pb) glow(b.spread ? sprites.glowGold : sprites.glowWhite, b.x + 0.5, b.y + 2, 7, 10);
     for (const q of g.ab) glow(q.kind ? sprites.glowGold : sprites.glowPink, q.x + 0.5, q.y + 2, 7, 10);
+    for (const d of g.drops) glow(d.kind === 'spread' ? sprites.glowGold : sprites.glowWhite, d.x, d.y, 12, 12);
     if (!g.demo && g.dead <= 0) glow(sprites.glowShip, g.ship.x, shipY(g) + 4, 26, 16);
     ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = '#ffffff';
-    for (const b of g.pb) R(b.x, b.y, 1, 4);
+    for (const d of g.drops) {
+        const col = d.kind === 'spread' ? '#7df9ff' : BUNKER_C;
+        const pulse = 0.8 + 0.2 * Math.sin(d.t * 10);
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = '#07101f';
+        R(d.x - 3.5, d.y - 3.5, 7, 7);
+        ctx.fillStyle = col;
+        R(d.x - 3.5, d.y - 3.5, 7, 0.8); R(d.x - 3.5, d.y + 2.7, 7, 0.8);
+        R(d.x - 3.5, d.y - 3.5, 0.8, 7); R(d.x + 2.7, d.y - 3.5, 0.8, 7);
+        if (d.kind === 'spread') {
+            R(d.x - 1.8, d.y - 1.5, 0.9, 3); R(d.x - 0.45, d.y - 2, 0.9, 3.5); R(d.x + 0.9, d.y - 1.5, 0.9, 3);
+        } else {
+            R(d.x - 0.5, d.y - 2, 1, 4); R(d.x - 2, d.y - 0.5, 4, 1);
+        }
+        ctx.globalAlpha = 1;
+    }
+    for (const b of g.pb) {
+        ctx.fillStyle = b.spread ? '#9dfcff' : '#ffffff';
+        R(b.x, b.y, 1, 4);
+    }
     for (const q of g.ab) {
         const col = q.kind ? '#ffd27a' : '#ff9df0';
         ctx.fillStyle = col;
@@ -676,12 +779,13 @@ function draw(ctx, g, view, sprites, time) {
     }
     ctx.globalAlpha = 1;
     if (!g.demo && g.bannerT > 0 && g.banner) {
+        const invaded = g.banner === 'INVADED!';
         ctx.globalAlpha = Math.min(1, g.bannerT * 3);
         ctx.font = `900 ${Math.round(12 * S)}px ui-monospace, Menlo, Consolas, monospace`;
         const X = (LW / 2) * S, Y = (LH * 0.55) * S;
-        ctx.strokeStyle = 'rgba(94,242,255,0.3)'; ctx.lineWidth = 6 * S; ctx.strokeText(g.banner, X, Y, LW * S - 16);
+        ctx.strokeStyle = invaded ? 'rgba(255,77,94,0.45)' : 'rgba(94,242,255,0.3)'; ctx.lineWidth = 6 * S; ctx.strokeText(g.banner, X, Y, LW * S - 16);
         ctx.strokeStyle = 'rgba(2,4,10,0.9)'; ctx.lineWidth = 2.2 * S; ctx.strokeText(g.banner, X, Y, LW * S - 16);
-        ctx.fillStyle = '#e8fbff';
+        ctx.fillStyle = invaded ? '#ff7d8c' : '#e8fbff';
         ctx.fillText(g.banner, X, Y, LW * S - 16);
     }
     ctx.globalAlpha = 1;
@@ -735,6 +839,11 @@ function CountUp({ value }) {
 }
 
 function EndCard({ result, best, onHome, onAgain }) {
+    const nextGoal = !result ? '' : !result.isBest && best > result.score
+        ? `${(best - result.score).toLocaleString('en-IN')} pts to beat your best`
+        : result.score === 0
+            ? 'Clear Wave 1 & charge your first Nova'
+            : `Reach Wave ${result.wave + 1} · ${(Math.ceil((result.score + 1) / 500) * 500).toLocaleString('en-IN')} pts`;
     return (
         <AnimatePresence>
             {result && (
@@ -759,7 +868,11 @@ function EndCard({ result, best, onHome, onAgain }) {
                                     </div>
                                 ))}
                             </div>
-                            <div className="relative mt-5 flex gap-2">
+                            <div className="relative mt-3 inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/8 border border-cyan-300/20 px-3 py-1.5 text-[12px] font-bold text-cyan-100">
+                                <Target size={13} className="shrink-0 text-cyan-300" />
+                                <span>Next goal: {nextGoal}</span>
+                            </div>
+                            <div className="relative mt-4 flex gap-2">
                                 <button onClick={onHome} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><House size={17} /> Home</button>
                                 <button onClick={onAgain} className={`flex-[1.5] min-h-[48px] ${CTA}`}><RotateCcw size={18} /> Play again</button>
                             </div>
@@ -811,7 +924,7 @@ const seenHowTo = () => { try { return localStorage.getItem(SEEN_KEY) === '1'; }
 export default function StarDefender() {
     const navigate = useNavigate();
     const [phase, setPhase] = useState('menu'); // menu | playing | paused | over
-    const [hud, setHud] = useState({ score: 0, lives: 3, wave: 1, nova: 0 });
+    const [hud, setHud] = useState({ score: 0, lives: 3, wave: 1, nova: 0, spread: 0 });
     const [best, setBest] = useState(readBest);
     const [auto, setAuto] = useState(true);
     const [result, setResult] = useState(null);
@@ -825,8 +938,24 @@ export default function StarDefender() {
     const phaseRef = useRef('menu');
     const autoRef = useRef(true);
     const dragRef = useRef(null);
+    const heldRef = useRef(new Set());
 
-    const goPhase = useCallback((p) => { phaseRef.current = p; setPhase(p); }, []);
+    const clearInputs = useCallback(() => {
+        heldRef.current.clear();
+        dragRef.current = null;
+        const g = G.current;
+        if (g) {
+            g.keys = 0;
+            g.keyFire = false;
+            g.firing = false;
+        }
+    }, []);
+
+    const goPhase = useCallback((p) => {
+        phaseRef.current = p;
+        if (p !== 'playing') clearInputs();
+        setPhase(p);
+    }, [clearInputs]);
 
     // ── canvas sizing (crisp, DPR capped at 2) ──
     useEffect(() => {
@@ -871,7 +1000,7 @@ export default function StarDefender() {
         let raf = 0;
         let last = 0;
         let running = false;
-        let shown = { score: -1, lives: -1, wave: -1, nova: -1 };
+        let shown = { score: -1, lives: -1, wave: -1, nova: -1, spread: -1 };
 
         const handle = (g, ev) => {
             for (const e of ev) {
@@ -880,11 +1009,13 @@ export default function StarDefender() {
                 else if (e === 'step') playSound('step', { haptic: false });
                 else if (e === 'saucer') playSound('boost', { haptic: false });
                 else if (e === 'bonus') playSound('coin');
+                else if (e === 'powerup') playSound('ladder', { shakeScreen: false });
                 else if (e === 'wave') playSound('combo', { shakeScreen: false });
                 else if (e === 'life') playSound('clear');
                 else if (e === 'novaReady') playSound('boost');
                 else if (e === 'nova') { playSound('explode', { shakeScreen: false }); shake('soft'); }
                 else if (e === 'novaHit') playSound('combo', { shakeScreen: false });
+                else if (e === 'invaded') shake('hard');
                 else if (e === 'die') { playSound('explode', { shakeScreen: false }); shake('medium'); }
                 else if (e === 'over') {
                     const prev = readBest();
@@ -910,10 +1041,14 @@ export default function StarDefender() {
             if (ph === 'playing' || (ph === 'menu' && g.demo)) {
                 g.auto = autoRef.current;
                 const ev = [];
-                if (g.state !== 'over') update(g, dt, ev);
+                if (g.state !== 'over') {
+                    if (g.hitstop > 0) g.hitstop = Math.max(0, g.hitstop - dt);
+                    else update(g, dt, ev);
+                }
                 if (ev.length && !g.demo) handle(g, ev);
-                if (!g.demo && (g.score !== shown.score || g.lives !== shown.lives || g.wave !== shown.wave || g.nova !== shown.nova)) {
-                    shown = { score: g.score, lives: g.lives, wave: g.wave, nova: g.nova };
+                const sp = Math.ceil(g.spreadT);
+                if (!g.demo && (g.score !== shown.score || g.lives !== shown.lives || g.wave !== shown.wave || g.nova !== shown.nova || sp !== shown.spread)) {
+                    shown = { score: g.score, lives: g.lives, wave: g.wave, nova: g.nova, spread: sp };
                     setHud(shown);
                 }
             }
@@ -922,10 +1057,17 @@ export default function StarDefender() {
         const start = () => { if (running) return; running = true; last = 0; raf = requestAnimationFrame(frame); };
         const stop = () => { running = false; cancelAnimationFrame(raf); };
         const onVis = () => {
-            if (document.hidden) { stop(); if (phaseRef.current === 'playing') goPhase('paused'); } else start();
+            if (document.hidden) {
+                stop();
+                clearInputs();
+                if (phaseRef.current === 'playing') goPhase('paused');
+            } else start();
+        };
+        const onBlur = () => {
+            clearInputs();
+            if (phaseRef.current === 'playing') goPhase('paused');
         };
         const keyDir = { ArrowLeft: -1, ArrowRight: 1, a: -1, d: 1, A: -1, D: 1 };
-        const held = new Set();
         const onKey = (e) => {
             const g = G.current;
             if (e.type === 'keydown' && (e.key === 'Escape' || e.key === 'p' || e.key === 'P')) {
@@ -938,34 +1080,41 @@ export default function StarDefender() {
                 return;
             }
             if (e.key in keyDir) {
-                if (e.type === 'keydown') held.add(e.key); else held.delete(e.key);
+                if (e.type === 'keydown') {
+                    if (phaseRef.current === 'playing') heldRef.current.add(e.key);
+                } else {
+                    heldRef.current.delete(e.key);
+                }
                 let k = 0;
-                held.forEach((key) => { k += keyDir[key]; });
-                if (g && !g.demo) g.keys = clamp(k, -1, 1);
+                heldRef.current.forEach((key) => { k += keyDir[key]; });
+                if (g && !g.demo) g.keys = phaseRef.current === 'playing' ? clamp(k, -1, 1) : 0;
                 e.preventDefault();
             }
             if (e.key === ' ') {
-                if (g && !g.demo) g.keyFire = e.type === 'keydown';
+                if (g && !g.demo) g.keyFire = e.type === 'keydown' && phaseRef.current === 'playing';
                 e.preventDefault();
             }
         };
         document.addEventListener('visibilitychange', onVis);
+        window.addEventListener('blur', onBlur);
         window.addEventListener('keydown', onKey);
         window.addEventListener('keyup', onKey);
         start();
         return () => {
             stop();
             document.removeEventListener('visibilitychange', onVis);
+            window.removeEventListener('blur', onBlur);
             window.removeEventListener('keydown', onKey);
             window.removeEventListener('keyup', onKey);
         };
-    }, [goPhase]);
+    }, [goPhase, clearInputs]);
 
     const startGame = () => {
         const view = viewRef.current;
         if (!view) return;
+        clearInputs();
         G.current = makeGame(view.LH, false);
-        setHud({ score: 0, lives: 3, wave: 1, nova: 0 });
+        setHud({ score: 0, lives: 3, wave: 1, nova: 0, spread: 0 });
         setResult(null);
         goPhase('playing');
         playSound('turn');
@@ -1076,27 +1225,16 @@ export default function StarDefender() {
             </div>
 
             <main
-                className="relative flex-1 min-h-0 px-3 pb-[max(env(safe-area-inset-bottom),10px)] touch-none"
+                className="relative flex-1 min-h-0 flex flex-col items-center px-3 pb-[max(env(safe-area-inset-bottom),10px)] touch-none"
                 onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
             >
-                <div ref={wrapRef} className="w-full h-full flex items-center justify-center">
+                <div ref={wrapRef} className="flex-1 min-h-0 w-full flex items-center justify-center">
                     <div className="relative rounded-[22px] p-[6px]" style={{ background: 'linear-gradient(160deg,#5a3d78 0%,#21163a 40%,#0d0a1a 100%)', boxShadow: '0 18px 40px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.2), inset 0 -2px 0 rgba(0,0,0,.4)' }}>
                         <div className="relative rounded-[16px] overflow-hidden" style={{ boxShadow: '0 0 0 1px #000, 0 0 26px rgba(255,106,213,.14)' }}>
                             <canvas ref={canvasRef} className="block" />
                             <div className="sd-scan absolute inset-0 pointer-events-none opacity-60" />
                             <div className="sd-vig absolute inset-0 pointer-events-none" />
                             <div className="sd-glass absolute inset-0 pointer-events-none" />
-
-                            {/* nova: charge meter + big thumb button */}
-                            {phase === 'playing' && (
-                                <button data-fx="off" onPointerDown={fireNova} disabled={!novaReady} aria-label="Fire nova"
-                                    className={`absolute right-2 bottom-[28%] z-10 w-[60px] h-[60px] rounded-full grid place-items-center border-2 transition-opacity ${novaReady ? 'sd-ready border-cyan-200 opacity-100' : 'border-white/15 opacity-55'}`}
-                                    style={{ background: novaReady ? 'radial-gradient(circle at 35% 30%, #e9feff, #5ef2ff 45%, #1b6f8a)' : `conic-gradient(rgba(94,242,255,.55) ${(hud.nova / NOVA_KILLS) * 360}deg, rgba(255,255,255,.08) 0deg)`, boxShadow: novaReady ? '0 0 22px rgba(94,242,255,.75)' : 'none' }}>
-                                    <span className={`w-[48px] h-[48px] rounded-full grid place-items-center ${novaReady ? '' : 'bg-[#0b0820]'}`}>
-                                        <Sparkles size={22} className={novaReady ? 'text-[#06303a]' : 'text-cyan-200/70'} />
-                                    </span>
-                                </button>
-                            )}
 
                             <AnimatePresence>
                                 {phase === 'menu' && (
@@ -1145,6 +1283,43 @@ export default function StarDefender() {
                                 )}
                             </AnimatePresence>
                         </div>
+                    </div>
+                </div>
+
+                {/* dedicated bottom dock strip: Nova charge + trigger + active power-up */}
+                <div className="shrink-0 w-full max-w-[460px] pt-2">
+                    <div className="flex items-center gap-2.5 rounded-2xl bg-black/40 border border-white/10 px-3 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,.06)]">
+                        <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between text-[10px] font-black tracking-[0.2em] mb-1">
+                                <span className={novaReady ? 'text-cyan-200' : 'text-cyan-200/65'}>
+                                    {hud.spread > 0
+                                        ? <span className="inline-flex items-center gap-1 text-amber-200"><Zap size={10} /> TRIPLE {hud.spread}s</span>
+                                        : novaReady ? 'NOVA READY' : 'NOVA CHARGE'}
+                                </span>
+                                <span className="font-mono text-white/70 tabular-nums">{Math.min(hud.nova, NOVA_KILLS)}/{NOVA_KILLS}</span>
+                            </div>
+                            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                                <div className="h-full rounded-full transition-[width] duration-150"
+                                    style={{
+                                        width: `${Math.min(100, Math.round((hud.nova / NOVA_KILLS) * 100))}%`,
+                                        background: novaReady ? 'linear-gradient(90deg,#e9feff,#5ef2ff)' : 'linear-gradient(90deg,#9333ea,#5ef2ff)',
+                                        boxShadow: novaReady ? '0 0 10px rgba(94,242,255,.8)' : 'none',
+                                    }} />
+                            </div>
+                        </div>
+                        <button
+                            data-fx="off"
+                            onPointerDown={fireNova}
+                            disabled={phase !== 'playing' || !novaReady}
+                            aria-label="Fire nova"
+                            className={`shrink-0 min-h-[44px] px-4 rounded-xl border font-display font-black text-xs tracking-wider flex items-center gap-1.5 transition-all ${novaReady && phase === 'playing'
+                                ? 'sd-ready border-cyan-200 text-[#04232b] shadow-[0_0_18px_rgba(94,242,255,.65)]'
+                                : 'border-white/10 bg-white/5 text-white/40 opacity-65'}`}
+                            style={novaReady && phase === 'playing' ? { background: 'linear-gradient(180deg,#e9feff,#5ef2ff)' } : undefined}
+                        >
+                            <Sparkles size={16} />
+                            <span>NOVA</span>
+                        </button>
                     </div>
                 </div>
             </main>

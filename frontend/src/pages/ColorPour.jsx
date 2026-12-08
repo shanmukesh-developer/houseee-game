@@ -1,10 +1,10 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Undo2, RotateCcw, Plus, Lightbulb, CircleHelp, Play, ChevronRight } from 'lucide-react';
+import { ArrowLeft, Undo2, RotateCcw, Plus, Lightbulb, CircleHelp, Play, Pause, House, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound, shake } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
-import { comboSound, burst, popText, praise } from '../utils/rush';
+import { comboSound, burst, popText, praise, ringBurst } from '../utils/rush';
 
 // ── Color Pour: sort the coloured water so every glass holds one colour ──
 // Endless levels. Every level is generated from a seed and checked by a solver
@@ -43,43 +43,90 @@ const isDone = (t) => t.length === 0 || (t.length === CAP && t.every(c => c === 
 const topRun = (t) => { if (!t.length) return 0; const top = t[t.length - 1]; let n = 1; while (n < t.length && t[t.length - 1 - n] === top) n++; return n; };
 const canPour = (a, b) => a.length > 0 && b.length < CAP && !(a.length === CAP && topRun(a) === CAP) && (b.length === 0 || b[b.length - 1] === a[a.length - 1]);
 
-// depth-first solver with memo; returns the list of pours or null
-function solve(start, budget = 120000) {
+const exactKey = (t) => t.map(x => x.map(c => String.fromCharCode(65 + c)).join('')).join('|');
+
+function listUsefulMoves(t) {
+    const out = [];
+    for (let i = 0; i < t.length; i++) {
+        const a = t[i];
+        if (!a.length || (isDone(a) && a.length === CAP)) continue;
+        const run = topRun(a), top = a[a.length - 1];
+        let triedEmpty = false;
+        for (let j = 0; j < t.length; j++) {
+            if (i === j) continue;
+            const b = t[j];
+            if (b.length >= CAP || (b.length && b[b.length - 1] !== top)) continue;
+            if (!b.length) {
+                if (run === a.length || triedEmpty) continue; // pointless or symmetric
+                triedEmpty = true;
+            }
+            const n = Math.min(run, CAP - b.length);
+            let score = 0;
+            if (b.length > 0) {
+                const completes = b.length + n === CAP && topRun(b) === b.length;
+                score = completes ? 4 : n === a.length ? 3 : 2;
+            } else {
+                score = 1;
+            }
+            out.push({ move: [i, j], n, top, score });
+        }
+    }
+    out.sort((a, b) => b.score - a.score);
+    return out;
+}
+
+// depth-first solver with memo & move ordering; returns { path, timedOut }
+function solveWithStatus(start, budget = 80000) {
     const seen = new Set();
     const path = [];
     let nodes = 0;
-    const key = (t) => t.map(x => x.join('')).sort().join('|');
+    let timedOut = false;
+    const key = (t) => t.map(x => x.map(c => String.fromCharCode(65 + c)).join('')).sort().join('|');
     const dfs = (t) => {
         if (t.every(isDone)) return true;
-        if (++nodes > budget) return false;
+        if (++nodes > budget) { timedOut = true; return false; }
         const k = key(t);
         if (seen.has(k)) return false;
         seen.add(k);
-        for (let i = 0; i < t.length; i++) {
-            const a = t[i];
-            if (!a.length || isDone(a) && a.length === CAP) continue;
-            const run = topRun(a), top = a[a.length - 1];
-            let triedEmpty = false;
-            for (let j = 0; j < t.length; j++) {
-                if (i === j) continue;
-                const b = t[j];
-                if (b.length >= CAP || (b.length && b[b.length - 1] !== top)) continue;
-                if (!b.length) {
-                    if (run === a.length || triedEmpty) continue; // pointless or symmetric
-                    triedEmpty = true;
-                }
-                const n = Math.min(run, CAP - b.length);
-                const nt = t.slice();
-                nt[i] = a.slice(0, a.length - n);
-                nt[j] = b.concat(Array(n).fill(top));
-                path.push([i, j]);
-                if (dfs(nt)) return true;
-                path.pop();
-            }
+        const candidates = listUsefulMoves(t);
+        for (let m = 0; m < candidates.length; m++) {
+            const { move: [i, j], n, top } = candidates[m];
+            const a = t[i], b = t[j];
+            const nt = t.slice();
+            nt[i] = a.slice(0, a.length - n);
+            nt[j] = b.concat(Array(n).fill(top));
+            path.push([i, j]);
+            if (dfs(nt)) return true;
+            path.pop();
+            if (timedOut) return false;
         }
         return false;
     };
-    return dfs(start.map(x => x.slice())) ? path : null;
+    const found = dfs(start.map(x => x.slice()));
+    return { path: found ? path : null, timedOut: !found && timedOut };
+}
+
+function buildHintMap(start, path) {
+    const map = new Map();
+    const cur = start.map(x => x.slice());
+    for (const [from, to] of path) {
+        map.set(exactKey(cur), [from, to]);
+        const a = cur[from], b = cur[to];
+        const n = Math.min(topRun(a), CAP - b.length);
+        const top = a[a.length - 1];
+        cur[from] = a.slice(0, a.length - n);
+        cur[to] = b.concat(Array(n).fill(top));
+    }
+    return map;
+}
+
+function isStuckState(p) {
+    if (p.every(isDone)) return false;
+    if (listUsefulMoves(p).length === 0) return true;
+    // Bounded probe catches 2-cycles (back-and-forth pours between two half-full glasses)
+    // and small dead-end loops where all reachable states exhaust quickly without solving.
+    const probe = solveWithStatus(p, 250);
+    return !probe.path && !probe.timedOut;
 }
 
 const genCache = new Map();
@@ -89,7 +136,7 @@ function makeLevel(lv) {
     // each level picks its own set of colours so the palette keeps changing
     const pr = seeded(lv * 31 + 7);
     const palette = COLORS.map((_, i) => i).sort(() => pr() - 0.5).slice(0, nColors);
-    for (let attempt = 0; attempt < 60; attempt++) {
+    for (let attempt = 0; attempt < 24; attempt++) {
         const r = seeded(lv * 1009 + attempt * 7919 + 1);
         const units = [];
         palette.forEach(c => { for (let k = 0; k < CAP; k++) units.push(c); });
@@ -98,14 +145,19 @@ function makeLevel(lv) {
         for (let i = 0; i < nColors; i++) tubes.push(units.slice(i * CAP, i * CAP + CAP));
         if (tubes.some(t => t.every(c => c === t[0]))) continue; // no pre-sorted glass
         tubes.push([], []);
-        const sol = solve(tubes);
-        if (sol) { const L = { lv, tubes, par: sol.length, nColors }; genCache.set(lv, L); return L; }
+        const { path } = solveWithStatus(tubes, 25000);
+        if (path) {
+            const L = { lv, tubes, par: path.length, nColors, hintMap: buildHintMap(tubes, path) };
+            genCache.set(lv, L);
+            return L;
+        }
     }
-    // fallback (practically never): a very easy layout
+    // fallback (practically never): a guaranteed-solvable swapped layout
     const tubes = palette.map(c => [c, c, c, c]);
     for (let i = 0; i + 1 < tubes.length; i += 2) { const a = tubes[i], b = tubes[i + 1]; [a[3], b[3]] = [b[3], a[3]]; }
     tubes.push([], []);
-    const L = { lv, tubes, par: 4, nColors };
+    const { path } = solveWithStatus(tubes, 10000);
+    const L = { lv, tubes, par: path ? path.length : 4, nColors, hintMap: path ? buildHintMap(tubes, path) : null };
     genCache.set(lv, L);
     return L;
 }
@@ -213,19 +265,43 @@ export default function ColorPour() {
     const [extraUsed, setExtraUsed] = useState(false);
     const [won, setWon] = useState(false);
     const [moves, setMoves] = useState(0);
+    const [paused, setPaused] = useState(false);
     const [howOpen, setHowOpen] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
     const [vp, setVp] = useState({ w: window.innerWidth, h: window.innerHeight });
     const glassRefs = useRef([]);
+    const hintCacheRef = useRef(level.hintMap || null);
+    const wonRef = useRef(won);
+    const howRef = useRef(howOpen);
+    const pausedRef = useRef(paused);
     const streak = useRef(0);
     const busy = useRef(false);
     const timers = useRef([]);
     const later = useCallback((fn, ms) => { timers.current.push(setTimeout(fn, ms)); }, []);
 
+    useEffect(() => { wonRef.current = won; }, [won]);
+    useEffect(() => { howRef.current = howOpen; }, [howOpen]);
+    useEffect(() => { pausedRef.current = paused; }, [paused]);
+
     useEffect(() => {
         const onR = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+        const onVis = () => {
+            if (document.hidden && !wonRef.current && !howRef.current) setPaused(true);
+        };
+        const onKey = (e) => {
+            if ((e.key === 'Escape' || e.key === 'p' || e.key === 'P') && !wonRef.current && !howRef.current) {
+                setPaused(p => !p);
+            }
+        };
         window.addEventListener('resize', onR);
+        document.addEventListener('visibilitychange', onVis);
+        window.addEventListener('keydown', onKey);
         const list = timers.current;
-        return () => { window.removeEventListener('resize', onR); list.forEach(clearTimeout); };
+        return () => {
+            window.removeEventListener('resize', onR);
+            document.removeEventListener('visibilitychange', onVis);
+            window.removeEventListener('keydown', onKey);
+            list.forEach(clearTimeout);
+        };
     }, []);
 
     const startLevel = useCallback((n) => {
@@ -233,15 +309,18 @@ export default function ColorPour() {
         timers.current = [];
         busy.current = false;
         streak.current = 0;
+        const nextLevel = makeLevel(n);
+        hintCacheRef.current = nextLevel.hintMap || null;
         setLv(n);
         writeNum(LEVEL_KEY, n);
-        setTubes(withIds(makeLevel(n).tubes));
+        setTubes(withIds(nextLevel.tubes));
         setHistory([]);
         setSel(null);
         setPour(null);
         setHint(null);
         setExtraUsed(false);
         setWon(false);
+        setPaused(false);
         setMoves(0);
     }, []);
 
@@ -289,7 +368,9 @@ export default function ColorPour() {
         const dx = t.x - s.x - dir * 0.48 * h;
         const dy = (t.top - h * 0.12) - (s.top + h / 2) + 0.13 * h;
         playSound('move', { haptic: false, shakeScreen: false });
-        setPour({ from, to, color, dx, dy, rot, stream: false, tx: t.x, ty: t.top });
+        const sx = s.r ? s.r.left : s.x - w / 2;
+        const sy = s.r ? s.r.top : s.y - h / 2 - 18;
+        setPour({ from, to, color, dx, dy, rot, stream: false, tx: t.x, ty: t.top, sx, sy });
         later(() => {
             // liquid moves while the stream is visible
             setHistory(hh => [...hh.slice(-80), tubes]);
@@ -317,6 +398,7 @@ export default function ColorPour() {
                 const c = COLORS[color];
                 comboSound(2 + k);
                 burst(t.x, t.top, { count: 18 + k * 5, spread: 70 + k * 12, colors: [c.base, c.light, '#ffffff', '#fde047'] });
+                ringBurst(t.x, t.top, { color: c.light, size: Math.max(44, w * 0.9), scale: 2.8 + Math.min(1.2, k * 0.25), duration: 0.55 });
                 const sortedNow = tubes.map((x, i) => (i === to ? after : i === from ? pa.slice(0, pa.length - n) : x.map(u => u.c)))
                     .filter(x => x.length === CAP && x.every(q => q === x[0])).length;
                 const all = sortedNow === level.nColors;
@@ -333,7 +415,7 @@ export default function ColorPour() {
     };
 
     const tap = (i) => {
-        if (busy.current || won || howOpen) return;
+        if (busy.current || won || howOpen || paused) return;
         if (sel === null) {
             const p = tubes[i].map(u => u.c);
             if (!p.length || (p.length === CAP && isDone(p))) { setShakeI(i); later(() => setShakeI(null), 300); return; }
@@ -352,7 +434,7 @@ export default function ColorPour() {
     const setGlassRef = useCallback((i, el) => { glassRefs.current[i] = el; }, []);
 
     const undo = () => {
-        if (busy.current || !history.length || won) return;
+        if (busy.current || !history.length || won || paused || howOpen) return;
         setTubes(history[history.length - 1]);
         setHistory(hh => hh.slice(0, -1));
         setSel(null);
@@ -361,31 +443,58 @@ export default function ColorPour() {
         playSound('tap', { shakeScreen: false });
     };
     const addGlass = () => {
-        if (busy.current || extraUsed || won) return;
+        if (busy.current || extraUsed || won || paused || howOpen) return;
         setExtraUsed(true);
+        hintCacheRef.current = null;
         setTubes(t => [...t, []]);
         playSound('boost', { shakeScreen: false });
         popText('+1 Glass', { y: vp.h * 0.24, size: 30, tone: 'green', duration: 0.8 });
     };
     const showHint = () => {
-        if (busy.current || won) return;
-        const sol = solve(plain(tubes), 60000);
-        if (sol && sol.length) {
-            setHint(sol[0]);
+        if (busy.current || won || paused || howOpen) return;
+        const p = plain(tubes);
+        if (hint && canPour(p[hint[0]], p[hint[1]])) {
+            playSound('coin', { shakeScreen: false });
+            return;
+        }
+        const k = exactKey(p);
+        const cached = hintCacheRef.current?.get(k);
+        if (cached && cached[0] < p.length && cached[1] < p.length && canPour(p[cached[0]], p[cached[1]])) {
+            setHint(cached);
             setSel(null);
             playSound('coin', { shakeScreen: false });
-        } else {
+            return;
+        }
+        const useful = listUsefulMoves(p);
+        if (!useful.length || isStuckState(p)) {
             popText(extraUsed ? 'Try Undo ↩' : 'Try +1 Glass!', { y: vp.h * 0.24, size: 28, tone: 'pink', duration: 1.1 });
+            return;
+        }
+        const { path, timedOut } = solveWithStatus(p, 60000);
+        if (path && path.length) {
+            hintCacheRef.current = buildHintMap(p, path);
+            setHint(path[0]);
+            setSel(null);
+            playSound('coin', { shakeScreen: false });
+        } else if (!timedOut) {
+            popText(extraUsed ? 'Try Undo ↩' : 'Try +1 Glass!', { y: vp.h * 0.24, size: 28, tone: 'pink', duration: 1.1 });
+        } else {
+            setHint(useful[0].move);
+            setSel(null);
+            playSound('coin', { shakeScreen: false });
         }
     };
 
-    // no legal move left? nudge (never a game over)
+    // no legal move left (including reversible 2-cycles)? nudge (never a game over)
     const stuck = useMemo(() => {
-        if (won) return false;
-        const p = plain(tubes);
-        for (let i = 0; i < p.length; i++) for (let j = 0; j < p.length; j++) if (i !== j && canPour(p[i], p[j]) && !(p[j].length === 0 && topRun(p[i]) === p[i].length)) return false;
-        return !p.every(isDone);
-    }, [tubes, won]);
+        if (won || pour) return false;
+        return isStuckState(plain(tubes));
+    }, [tubes, won, pour]);
+
+    const sortedCount = useMemo(
+        () => plain(tubes).filter(t => t.length === CAP && isDone(t)).length,
+        [tubes]
+    );
 
     const closeHow = () => { setHowOpen(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
     const nextNew = colorsFor(lv + 1) > colorsFor(lv);
@@ -412,11 +521,14 @@ export default function ColorPour() {
                     <div className="font-display font-extrabold text-lg leading-none bg-gradient-to-r from-cyan-200 via-white to-pink-200 bg-clip-text text-transparent">Color Pour</div>
                     <div className="mt-1 text-xs font-semibold text-cyan-100/80">Sort the colours · relax, no timer</div>
                 </div>
-                <div className="px-3 py-1.5 rounded-2xl bg-white/10 border border-white/20 text-center leading-none">
+                <button onClick={() => setPaused(true)} disabled={won} className="px-3 py-1.5 rounded-2xl bg-white/10 border border-white/20 text-center leading-none disabled:opacity-40" aria-label="Level info and pause">
                     <div className="text-[9px] font-black tracking-widest text-cyan-100/80">LEVEL</div>
                     <div className="font-display text-xl font-black">{lv}</div>
-                </div>
+                </button>
                 <button onClick={() => setHowOpen(true)} className="p-2.5 rounded-xl bg-white/10 border border-white/15" aria-label="How to play"><CircleHelp size={20} /></button>
+                <button onClick={() => setPaused(p => !p)} disabled={won} className="p-2.5 rounded-xl bg-white/10 border border-white/15 disabled:opacity-35" aria-label={paused ? 'Resume' : 'Pause'}>
+                    {paused ? <Play size={20} /> : <Pause size={20} />}
+                </button>
             </header>
 
             {/* glasses */}
@@ -438,8 +550,6 @@ export default function ColorPour() {
 
             {/* the pouring glass flies over the others */}
             {pour && (() => {
-                const s = glassRefs.current[pour.from]?.getBoundingClientRect();
-                if (!s) return null;
                 const tube = tubes[pour.from];
                 const C = COLORS[pour.color];
                 return (
@@ -448,7 +558,7 @@ export default function ColorPour() {
                             <span className="cp-stream fixed pointer-events-none rounded-full" style={{ willChange: 'transform', zIndex: 60, left: pour.tx - 3.5, top: pour.ty - h * 0.12, width: 7, height: h * 0.12 + h * 0.75,
                                 background: `linear-gradient(90deg, ${C.dark}, ${C.light} 50%, ${C.dark})` }} />
                         )}
-                        <motion.div className="fixed pointer-events-none" style={{ zIndex: 61, left: s.left, top: s.top + 18, width: w, height: h, willChange: 'transform' }}
+                        <motion.div className="fixed pointer-events-none" style={{ zIndex: 61, left: pour.sx, top: pour.sy + 18, width: w, height: h, willChange: 'transform' }}
                             initial={{ x: 0, y: -18, rotate: 0 }}
                             animate={pour.back ? { x: 0, y: 0, rotate: 0 } : { x: pour.dx, y: pour.dy, rotate: pour.rot }}
                             transition={{ duration: pour.back ? 0.24 : 0.27, ease: [0.3, 0.8, 0.3, 1] }}>
@@ -463,7 +573,7 @@ export default function ColorPour() {
             {/* status + helpers */}
             <div className="px-4 pb-[max(env(safe-area-inset-bottom),14px)]">
                 <div className="text-center text-[13px] font-bold h-6 text-cyan-100/90">
-                    {stuck ? 'No pours left — try Undo or +1 Glass 💧' : sel !== null ? 'Now tap a glass to pour into' : 'Tap a glass to pick it up'}
+                    {stuck ? (extraUsed ? 'No pours left — try Undo or Restart 💧' : 'No pours left — try Undo or +1 Glass 💧') : sel !== null ? 'Now tap a glass to pour into' : 'Tap a glass to pick it up'}
                 </div>
                 <div className="mt-2 flex justify-center gap-3">
                     {[
@@ -481,6 +591,42 @@ export default function ColorPour() {
                 </div>
                 <div className="mt-2 text-center text-[11px] text-cyan-100/60">Moves {moves} · Every level can be solved</div>
             </div>
+
+            {/* pause / restart / level info */}
+            <AnimatePresence>
+                {paused && !won && !howOpen && (
+                    <motion.div className="fixed inset-0 z-[85] grid place-items-center bg-[#04101f]/80 px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setPaused(false)}>
+                        <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }} onClick={e => e.stopPropagation()}
+                            className="w-full max-w-xs rounded-[26px] p-[2px] bg-gradient-to-b from-cyan-200 via-sky-400 to-pink-400 shadow-2xl">
+                            <div className="rounded-[24px] bg-gradient-to-b from-[#0f4c6e] to-[#081a33] px-5 py-5 text-center">
+                                <div className="text-[11px] font-black tracking-[0.35em] text-cyan-200/80">PAUSED</div>
+                                <div className="mt-1 font-display font-extrabold text-2xl">Level {lv}</div>
+                                <div className="mt-3 grid grid-cols-2 gap-2">
+                                    {[
+                                        ['COLOURS', level.nColors],
+                                        ['SORTED', `${sortedCount}/${level.nColors}`],
+                                        ['MOVES', moves],
+                                        ['SOLVER PAR', level.par],
+                                    ].map(([k, v]) => (
+                                        <div key={k} className="rounded-xl bg-black/30 border border-white/10 py-1.5">
+                                            <div className="text-[10px] font-black tracking-[0.16em] text-cyan-100/55">{k}</div>
+                                            <div className="font-mono text-base font-black text-cyan-100">{v}</div>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="mt-2.5 rounded-xl px-3 py-1.5 bg-white/10 border border-white/15 text-[12px] font-bold text-cyan-100/90">
+                                    {extraUsed ? 'Extra glass used this level' : 'Free +1 glass available'}
+                                </div>
+                                <button onClick={() => setPaused(false)} className="mt-4 w-full min-h-[50px] rounded-2xl font-display text-lg font-black text-[#062033] bg-gradient-to-b from-cyan-200 to-sky-400 shadow-[0_4px_0_#0369a1] flex items-center justify-center gap-2"><Play size={18} className="fill-current" /> Resume</button>
+                                <div className="mt-2.5 flex gap-2">
+                                    <button onClick={() => startLevel(lv)} className="flex-1 min-h-[44px] rounded-xl bg-white/10 border border-white/15 text-sm font-bold flex items-center justify-center gap-1.5"><RotateCcw size={15} /> Restart</button>
+                                    <button onClick={() => navigate('/')} className="flex-1 min-h-[44px] rounded-xl bg-white/10 border border-white/15 text-sm font-bold flex items-center justify-center gap-1.5"><House size={15} /> Home</button>
+                                </div>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
 
             {/* how to play */}
             <AnimatePresence>

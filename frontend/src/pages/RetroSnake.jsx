@@ -33,7 +33,9 @@ const PIX = {
     3: ['111', '001', '111', '001', '111'], 4: ['101', '101', '111', '001', '001'], 5: ['111', '100', '111', '001', '111'],
     6: ['111', '100', '111', '101', '111'], 7: ['111', '001', '001', '001', '001'], 8: ['111', '101', '111', '101', '111'],
     9: ['111', '101', '111', '001', '111'], '+': ['000', '010', '111', '010', '000'], L: ['100', '100', '100', '100', '111'],
-    E: ['111', '100', '110', '100', '111'], V: ['101', '101', '101', '101', '010'], ' ': ['000', '000', '000', '000', '000'],
+    E: ['111', '100', '110', '100', '111'], V: ['101', '101', '101', '101', '010'], C: ['111', '100', '100', '100', '111'],
+    O: ['111', '101', '101', '101', '111'], S: ['111', '100', '111', '001', '111'], '!': ['010', '010', '010', '000', '010'],
+    ' ': ['000', '000', '000', '000', '000'],
 };
 const pixW = (s, p) => s.length * 4 * p - p;
 function pixText(ctx, s, x, y, p) {
@@ -66,7 +68,7 @@ function createSnakeEngine(canvas, emit) {
         score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, level: 1, eaten: 0, newBest: false,
         chain: 0, chainT: 0, chainMax: 1, bestChain: 0, spr: null,
         wrap: store.get(WRAP_KEY, '1') === '1',
-        acc: 0, f: 0, deathT: 0, fx: [], popups: [], banner: null, bg: null, fresh: true, dirty: true,
+        acc: 0, f: 0, deathT: 0, nearMissCd: 0, fx: [], popups: [], banner: null, bg: null, fresh: true, dirty: true,
     };
     let raf = 0, last = 0, lastKey = '', swipe = null;
     const lcd = () => g.mode === 'classic';
@@ -236,7 +238,7 @@ function createSnakeEngine(canvas, emit) {
         g.snake = [];
         for (let i = 0; i < 4; i++) g.snake.push({ x: cx - i, y: cy });
         Object.assign(g, {
-            dir: DIRS.right, queue: [], grow: 0, tailPrev: null, bonus: null, gulp: null, acc: 0, f: 0, deathT: 0,
+            dir: DIRS.right, queue: [], grow: 0, tailPrev: null, bonus: null, gulp: null, acc: 0, f: 0, deathT: 0, nearMissCd: 0,
             fx: [], popups: [], banner: null, score: 0, level: 1, eaten: 0, newBest: false, fresh: true, dirty: true,
             chain: 0, chainT: 0, chainMax: 1, bestChain: 0,
         });
@@ -271,6 +273,7 @@ function createSnakeEngine(canvas, emit) {
     }
 
     function step() {
+        const prevDir = g.dir;
         if (g.demo) { if (g.food) autopilot(); }
         else if (g.queue.length) g.dir = g.queue.shift();
         const h = g.snake[0];
@@ -279,11 +282,29 @@ function createSnakeEngine(canvas, emit) {
         else if (p.x < 0 || p.y < 0 || p.x >= g.cols || p.y >= g.rows) { die(); return; }
         const growing = g.grow > 0;
         if (hitsBody(p, growing)) { die(); return; }
+        const turned = g.dir.x !== prevDir.x || g.dir.y !== prevDir.y;
+        let nearMiss = false;
+        if (!g.demo && g.phase === 'play' && turned && g.nearMissCd <= 0) {
+            let ahead = { x: h.x + prevDir.x, y: h.y + prevDir.y };
+            const wallDanger = !g.wrap && (ahead.x < 0 || ahead.y < 0 || ahead.x >= g.cols || ahead.y >= g.rows);
+            if (g.wrap) ahead = wrapPos(ahead);
+            const bodyDanger = !wallDanger && hitsBody(ahead, growing);
+            nearMiss = wallDanger || bodyDanger;
+        }
         g.snake.unshift(p);
         if (growing) { g.grow--; g.tailPrev = null; } else g.tailPrev = g.snake.pop();
         g.gulp = null;
-        if (g.food && p.x === g.food.x && p.y === g.food.y) eatFood();
-        else if (g.bonus && p.x === g.bonus.x && p.y === g.bonus.y) eatBonus();
+        let ate = false;
+        if (g.food && p.x === g.food.x && p.y === g.food.y) { eatFood(); ate = true; }
+        else if (g.bonus && p.x === g.bonus.x && p.y === g.bonus.y) { eatBonus(); ate = true; }
+        if (nearMiss) {
+            g.nearMissCd = 2000;
+            g.score += 5;
+            spark(h.x + prevDir.x * 0.42, h.y + prevDir.y * 0.42, lcd() ? LCD.ink : '#ffe57a', 7);
+            popup(h.x, h.y, 'CLOSE! +5', false, true);
+            if (!ate) playSound('tick', { haptic: false });
+            push();
+        }
     }
 
     function burst(cx, cy, color, n) {
@@ -294,7 +315,15 @@ function createSnakeEngine(canvas, emit) {
         }
         if (g.fx.length > 90) g.fx.splice(0, g.fx.length - 90);
     }
-    function popup(x, y, text, big) { g.popups.push({ x: (x + 0.5) * g.cell, y: (y + 0.5) * g.cell, text, t: 0, big }); }
+    function spark(cx, cy, color, n) {
+        const c = g.cell;
+        for (let i = 0; i < n; i++) {
+            const a = Math.random() * Math.PI * 2, s = (0.7 + Math.random() * 1.1) * c * 3.2;
+            g.fx.push({ x: (cx + 0.5) * c, y: (cy + 0.5) * c, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0, max: 220 + Math.random() * 140, color, size: Math.max(1.5, c * (0.08 + Math.random() * 0.06)) });
+        }
+        if (g.fx.length > 90) g.fx.splice(0, g.fx.length - 90);
+    }
+    function popup(x, y, text, big, micro) { g.popups.push({ x: (x + 0.5) * g.cell, y: (y + 0.5) * g.cell, text, t: 0, big, micro }); }
 
     function eatFood() {
         const { x, y } = g.food;
@@ -349,6 +378,7 @@ function createSnakeEngine(canvas, emit) {
     function update(dt) {
         const ph = g.phase;
         if (ph === 'play' || ph === 'start') {
+            if (g.nearMissCd > 0) g.nearMissCd = Math.max(0, g.nearMissCd - dt);
             const iv = interval();
             g.acc += dt;
             let n = 0;
@@ -473,8 +503,22 @@ function createSnakeEngine(canvas, emit) {
                     ctx.lineWidth = w; ctx.stroke();
                 }
             };
+            const superChain = !dead && !g.demo && g.chain >= 4 && g.chainT > 0;
             ctx.save();
             ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            if (superChain) {
+                const maxChain = g.chain >= 5;
+                const pulse = 0.5 + 0.5 * Math.sin(t / (maxChain ? 85 : 120));
+                ctx.save();
+                ctx.globalCompositeOperation = 'lighter';
+                ctx.strokeStyle = maxChain ? '#ffd23d' : '#7affc2';
+                ctx.globalAlpha = (maxChain ? 0.22 : 0.14) + pulse * (maxChain ? 0.18 : 0.1);
+                stroke(c * ((maxChain ? 1.95 : 1.7) + pulse * 0.28), 0, 0);
+                ctx.strokeStyle = maxChain ? '#ff5ee0' : '#ffd23d';
+                ctx.globalAlpha = (maxChain ? 0.16 : 0.1) + pulse * 0.12;
+                stroke(c * ((maxChain ? 1.35 : 1.2) + pulse * 0.16), 0, 0);
+                ctx.restore();
+            }
             ctx.strokeStyle = col;
             ctx.globalAlpha = 0.1; stroke(c * 1.5, 0, 0);
             ctx.globalAlpha = 0.2; stroke(c * 1.08, 0, 0);
@@ -489,6 +533,27 @@ function createSnakeEngine(canvas, emit) {
             for (let i = 2; i < g.snake.length; i += 2) {
                 const [x, y] = P(g.snake[i]);
                 ctx.beginPath(); ctx.arc(x, y, c * 0.08, 0, Math.PI * 2); ctx.fill();
+            }
+            // pulsing energy trail segments at x4 / x5 chain
+            if (superChain) {
+                const maxChain = g.chain >= 5;
+                ctx.save();
+                ctx.globalCompositeOperation = 'lighter';
+                let idx = 0;
+                for (const run of runs) {
+                    for (let j = 0; j < run.length; j++, idx++) {
+                        if (idx === 0) continue;
+                        const [sx, sy] = P(run[j]);
+                        const wave = 0.5 + 0.5 * Math.sin(t / (maxChain ? 75 : 110) - idx * 0.7);
+                        const rad = c * (0.16 + wave * (maxChain ? 0.22 : 0.14));
+                        ctx.globalAlpha = (0.25 + wave * 0.55) * Math.max(0.35, 1 - idx / (g.snake.length + 4));
+                        ctx.fillStyle = maxChain ? (idx % 2 ? '#ffe57a' : '#ff6ee5') : '#ffe57a';
+                        ctx.beginPath();
+                        ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+                ctx.restore();
             }
             // head
             const [hx, hy] = P(runs[0][0]);
@@ -529,11 +594,12 @@ function createSnakeEngine(canvas, emit) {
             ctx.globalAlpha = 1 - k * k;
             const pop = k < 0.15 ? 0.7 + (k / 0.15) * 0.45 : k < 0.3 ? 1.15 - ((k - 0.15) / 0.15) * 0.15 : 1;
             const py = p.y - k * c * 1.6;
-            ctx.font = `900 ${Math.round(c * (p.big ? 1.15 : 0.85) * pop)}px ui-monospace, Menlo, monospace`;
+            const px = Math.max(c * 2.2, Math.min(g.W - c * 2.2, p.x));
+            ctx.font = `900 ${Math.round(c * (p.big ? 1.15 : p.micro ? 0.65 : 0.85) * pop)}px ui-monospace, Menlo, monospace`;
             ctx.lineWidth = Math.max(2, c * 0.22); ctx.strokeStyle = 'rgba(0,20,10,0.75)';
-            ctx.strokeText(p.text, p.x, py);
-            ctx.fillStyle = p.big ? NEON.bonus : NEON.text;
-            ctx.fillText(p.text, p.x, py);
+            ctx.strokeText(p.text, px, py);
+            ctx.fillStyle = p.big ? NEON.bonus : p.micro ? '#ffe57a' : NEON.text;
+            ctx.fillText(p.text, px, py);
         }
         if (g.banner) {
             const bt = g.banner.t;
@@ -606,7 +672,7 @@ function createSnakeEngine(canvas, emit) {
                         ctx.fillRect(x0 + inset, y0 + inset, lw, c - inset * 2); ctx.fillRect(x0 + c - inset - lw, y0 + inset, lw, c - inset * 2);
                     } else {
                         ctx.fillRect(x0 + inset, y0 + inset, c - inset * 2, c - inset * 2);
-                        if (ink && i % 2 === 0 && i !== n - 1) {
+                        if (ink && i !== n - 1 && (i % 2 === 0 || (!dead && !g.demo && g.chain >= 4 && g.chainT > 0 && (Math.floor(t / (g.chain >= 5 ? 70 : 100)) + i) % 3 === 0))) {
                             ctx.fillStyle = LCD.hi;
                             ctx.fillRect(x0 + c / 2 - p5 / 2, y0 + c / 2 - p5 / 2, p5, p5);
                             ctx.fillStyle = LCD.ink;
@@ -625,8 +691,10 @@ function createSnakeEngine(canvas, emit) {
         for (const p of g.popups) {
             const k = p.t / 800;
             const pp = p.big ? pf + 1 : pf;
+            const tw = pixW(p.text, pp);
+            const px = Math.max(2, Math.min(g.W - tw - 2, Math.round(p.x - tw / 2)));
             ctx.globalAlpha = 1 - k * k;
-            pixText(ctx, p.text, Math.round(p.x - pixW(p.text, pp) / 2), Math.round(p.y - c - k * c * 1.4), pp);
+            pixText(ctx, p.text, px, Math.round(p.y - c - k * c * 1.4), pp);
         }
         ctx.globalAlpha = 1;
     }
@@ -777,7 +845,7 @@ function CountUp({ value }) {
     return <span ref={ref}>0</span>;
 }
 
-function EndCard({ open, kicker, score, best, newBest, stats, onHome, onAgain, children }) {
+function EndCard({ open, kicker, score, best, newBest, stats, nextGoal, onHome, onAgain, children }) {
     return (
         <AnimatePresence>
             {open && (
@@ -802,6 +870,11 @@ function EndCard({ open, kicker, score, best, newBest, stats, onHome, onAgain, c
                                             <div className="font-mono text-base font-black text-emerald-200">{v}</div>
                                         </div>
                                     ))}
+                                </div>
+                            )}
+                            {nextGoal && (
+                                <div className="relative mt-3 rounded-xl bg-emerald-400/10 border border-emerald-300/20 px-3 py-1.5 text-xs font-semibold text-emerald-100/90">
+                                    {nextGoal}
                                 </div>
                             )}
                             {children}
@@ -919,6 +992,18 @@ export default function RetroSnake() {
         if (!e) return;
         if (ui.phase === 'pause') e.resume(); else if (ui.phase === 'start' || ui.phase === 'over') e.start();
     };
+
+    const snakeGoal = !ui.newBest && ui.best > ui.score
+        ? (ui.best - ui.score <= Math.max(200, Math.round(ui.best * 0.4))
+            ? `Only ${(ui.best - ui.score).toLocaleString('en-IN')} pts from your best!`
+            : ui.level < 15
+                ? `Reach Level ${Math.min(15, ui.level + 1)} · Level 15 hits top speed!`
+                : `Beat ${ui.best.toLocaleString('en-IN')} pts to set a new best!`)
+        : ui.level < 15
+            ? 'Reach Level 15 to hit top speed!'
+            : ui.bestChain < CHAIN_MAX
+                ? `Hit a x${CHAIN_MAX} gem chain for max multiplier!`
+                : `Unstoppable! Push past ${ui.score.toLocaleString('en-IN')} pts!`;
 
     // ── overlays (inside the screen) ──
     const cardCls = classic
@@ -1063,6 +1148,7 @@ export default function RetroSnake() {
 
             <EndCard open={ui.phase === 'over' && !howto} kicker="GAME OVER" score={ui.score} best={ui.best} newBest={ui.newBest}
                 stats={[['LENGTH', ui.length], ['LEVEL', ui.level], ['CHAIN', `x${Math.max(1, ui.bestChain)}`]]}
+                nextGoal={snakeGoal}
                 onHome={() => navigate('/')} onAgain={() => eng()?.start()}>
                 <div className="relative mt-3 flex flex-wrap justify-center gap-1.5"><Chip on={!ui.wrap} label={ui.wrap ? 'Walls: Off' : 'Walls: On'} onClick={() => eng()?.setWrap(!ui.wrap)} /><Chip on={classic} label={classic ? 'Theme: Classic' : 'Theme: Neon'} onClick={toggleTheme} /></div>
             </EndCard>

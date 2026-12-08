@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppContext } from '../context/AppContext';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Ticket from '../components/Ticket';
+import TambolaDrum from '../components/TambolaDrum';
 import VoiceChat from '../components/VoiceChat';
 import EmojiOverlay from '../components/EmojiOverlay';
 import {
@@ -23,6 +24,60 @@ const NO_NUMBERS = [];
 let mountedRooms = 0; // GameRoom instances on screen
 const NO_WINNERS = {};
 const HUNCH_ZERO = { streak: 0, right: 0, total: 0, last: null };
+
+const SOLO_BOTS = [
+    { id: 'bot-meera', name: 'Meera', avatar: 'a9', walletBalance: 120 },
+    { id: 'bot-kabir', name: 'Kabir', avatar: 'a6', walletBalance: 140 },
+    { id: 'bot-zoya', name: 'Zoya', avatar: 'a14', walletBalance: 95 },
+];
+
+function generateLocalTicket(seq = 1) {
+    const ticket = [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    const colRanges = [[1, 9], [10, 19], [20, 29], [30, 39], [40, 49], [50, 59], [60, 69], [70, 79], [80, 90]];
+    for (let r = 0; r < 3; r++) {
+        const cols = Array.from({ length: 9 }, (_, i) => i).sort(() => Math.random() - 0.5).slice(0, 5).sort((a, b) => a - b);
+        for (const c of cols) {
+            let num;
+            do {
+                num = Math.floor(Math.random() * (colRanges[c][1] - colRanges[c][0] + 1)) + colRanges[c][0];
+            } while (ticket[0][c] === num || ticket[1][c] === num || ticket[2][c] === num);
+            ticket[r][c] = num;
+        }
+    }
+    for (let c = 0; c < 9; c++) {
+        const colNums = [ticket[0][c], ticket[1][c], ticket[2][c]].filter(n => n !== 0).sort((a, b) => a - b);
+        let idx = 0;
+        for (let r = 0; r < 3; r++) if (ticket[r][c] !== 0) ticket[r][c] = colNums[idx++];
+    }
+    return { ticketId: `TKT-SOLO-${seq}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`, numbers: ticket };
+}
+
+function makeSoloRound(me) {
+    const botTickets = {};
+    SOLO_BOTS.forEach((b, i) => { botTickets[b.id] = [generateLocalTicket(i * 2 + 1), generateLocalTicket(i * 2 + 2)]; });
+    const myInit = [generateLocalTicket(10)];
+    const totalCollected = (SOLO_BOTS.length * 2 + 1) * TICKET_PRICE;
+    return {
+        state: {
+            code: 'SOLO',
+            hostId: me.id,
+            players: [me, ...SOLO_BOTS],
+            drawnNumbers: [],
+            prizePool: totalCollected,
+            totalCollected,
+            status: 'waiting',
+            isPaused: true,
+            drawSpeed: 3500,
+            winners: {},
+        },
+        myTickets: myInit,
+        botTickets,
+    };
+}
 
 // Prize share of everything collected (mirrors backend claimWin).
 const CLAIMS = [
@@ -243,7 +298,13 @@ const NumberBoard = memo(function NumberBoard({ drawnKey, current, mine }) {
 export default function GameRoom() {
     const { user, gameState, socket, myTickets, setMyTickets, roomCode, setRoomCode, setGameType } = useContext(AppContext);
     const navigate = useNavigate();
+    const location = useLocation();
+    const soloMode = new URLSearchParams(location.search).get('mode') === 'solo';
+    const activeUser = useMemo(() => user || { id: 'solo-guest', name: 'You', avatar: 'a1', walletBalance: 100 }, [user]);
+    const activeRoomCode = soloMode ? 'SOLO' : roomCode;
 
+    const [soloRound, setSoloRound] = useState(() => (soloMode ? makeSoloRound(activeUser) : null));
+    const [soloWallet, setSoloWallet] = useState(100);
     const [messages, setMessages] = useState([]);
     const [chatInput, setChatInput] = useState('');
     const [chatOpen, setChatOpen] = useState(false);
@@ -257,6 +318,7 @@ export default function GameRoom() {
     const [howOpen, setHowOpen] = useState(() => { try { return !localStorage.getItem(HOWTO_KEY); } catch { return false; } });
     const [celebrate, setCelebrate] = useState(null);
     const [endHidden, setEndHidden] = useState(null); // roundKey of a closed end card
+    const [previewClaim, setPreviewClaim] = useState(null);
     // Hunch twist: guess whether the next ball is higher or lower than the current one.
     const [hunch, setHunch] = useState(null); // { base, pick: 'hi' | 'lo' }
     const [hunchStats, setHunchStats] = useState(HUNCH_ZERO);
@@ -269,26 +331,27 @@ export default function GameRoom() {
     const lastToCall = useRef({});
     useEffect(() => { chatOpenRef.current = chatOpen; }, [chatOpen]);
 
-    const rawGs = gameState || {};
+    const rawGs = useMemo(() => (soloMode ? (soloRound?.state || {}) : (gameState || {})), [soloMode, soloRound, gameState]);
     // Ignore a state left over from a previous room until this room's first update arrives.
-    const fresh = !!roomCode && rawGs.code === roomCode;
+    const fresh = !!activeRoomCode && rawGs.code === activeRoomCode;
     const gs = fresh ? rawGs : {};
-    const rawDrawn = gameState?.drawnNumbers;
-    const rawWinners = gameState?.winners;
+    const rawDrawn = soloMode ? soloRound?.state?.drawnNumbers : gameState?.drawnNumbers;
+    const rawWinners = soloMode ? soloRound?.state?.winners : gameState?.winners;
     const drawn = fresh && rawDrawn ? rawDrawn : NO_NUMBERS;
     const drawnSet = useMemo(() => new Set(fresh && rawDrawn ? rawDrawn : NO_NUMBERS), [fresh, rawDrawn]);
     const players = gs.players || [];
     const winners = fresh && rawWinners ? rawWinners : NO_WINNERS;
     const status = gs.status || 'waiting';
-    const isHost = !!user && gs.hostId === user.id;
+    const isHost = soloMode ? true : (!!activeUser && gs.hostId === activeUser.id);
     // Tickets in context can be left over from another room (left with the system back button).
     // A room can never hold more of my tickets than its collected coins pay for.
-    const ticketsValid = fresh && (gameState?.totalCollected || 0) >= (myTickets?.length || 0) * TICKET_PRICE;
-    const tickets = useMemo(() => (ticketsValid && myTickets ? myTickets : NO_NUMBERS), [ticketsValid, myTickets]);
+    const activeMyTickets = soloMode ? (soloRound?.myTickets || NO_NUMBERS) : myTickets;
+    const ticketsValid = soloMode ? true : (fresh && (rawGs?.totalCollected || 0) >= (activeMyTickets?.length || 0) * TICKET_PRICE);
+    const tickets = useMemo(() => (ticketsValid && activeMyTickets ? activeMyTickets : NO_NUMBERS), [ticketsValid, activeMyTickets]);
     const finished = status === 'finished';
     const lobby = status === 'waiting' && drawn.length === 0;
     const running = status === 'active' && !gs.isPaused;
-    const wallet = user?.walletBalance || 0;
+    const wallet = soloMode ? soloWallet : (activeUser?.walletBalance || 0);
     const pot = gs.totalCollected || 0;
     const speed = gs.drawSpeed || 4000;
     const current = drawn[0];
@@ -297,53 +360,108 @@ export default function GameRoom() {
 
     const leaveRoom = () => {
         try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
-        setMyTickets?.([]); // tickets belong to this room only
+        if (!soloMode) setMyTickets?.([]); // tickets belong to this room only
         setRoomCode(null); setGameType(null); navigate('/');
     };
 
-    useEffect(() => { if (!user || !roomCode) navigate('/'); }, [user, roomCode, navigate]);
+    useEffect(() => { if (!soloMode && (!user || !roomCode)) navigate('/'); }, [soloMode, user, roomCode, navigate]);
     useEffect(() => { window.scrollTo(0, 0); }, []);
     // Leaving the page any way (back button, gesture) drops this room's tickets.
     // The deferred check skips React StrictMode's instant unmount/remount.
     useEffect(() => {
+        if (soloMode) return undefined;
         mountedRooms += 1;
         return () => {
             mountedRooms -= 1;
             setTimeout(() => { if (mountedRooms === 0) setMyTickets?.([]); }, 0);
         };
-    }, [setMyTickets]);
+    }, [setMyTickets, soloMode]);
     useEffect(() => () => { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } }, []);
+
+    // ── Solo mode number caller + AI bot claimer ──
+    useEffect(() => {
+        if (!soloMode || !soloRound || soloRound.state.status !== 'active' || soloRound.state.isPaused) return undefined;
+        const t = setInterval(() => {
+            setSoloRound((prev) => {
+                if (!prev || prev.state.status !== 'active' || prev.state.isPaused) return prev;
+                const used = new Set(prev.state.drawnNumbers);
+                const pool = [];
+                for (let n = 1; n <= 90; n++) if (!used.has(n)) pool.push(n);
+                if (!pool.length) {
+                    return { ...prev, state: { ...prev.state, status: 'finished', isPaused: true } };
+                }
+                const nextNum = pool[Math.floor(Math.random() * pool.length)];
+                const nextDrawn = [nextNum, ...prev.state.drawnNumbers];
+                const nextSet = new Set(nextDrawn);
+                const nextWinners = { ...prev.state.winners };
+                let prizePool = prev.state.prizePool;
+                let nextStatus = prev.state.status;
+                let paused = prev.state.isPaused;
+
+                if (nextDrawn.length >= 5) {
+                    let botClaimed = false;
+                    for (const bot of SOLO_BOTS) {
+                        if (botClaimed) break;
+                        const bTix = prev.botTickets[bot.id] || [];
+                        for (const c of CLAIMS) {
+                            if (nextWinners[c.id]) continue;
+                            const hasIt = bTix.some(tk => missingFor(c.id, tk, n => nextSet.has(n)) === 0);
+                            if (hasIt && (c.id === 'fullHouse' || Math.random() < 0.72)) {
+                                nextWinners[c.id] = { userId: bot.id, name: bot.name };
+                                prizePool = Math.max(0, prizePool - prev.state.totalCollected * c.pct);
+                                if (c.id === 'fullHouse') { nextStatus = 'finished'; paused = true; }
+                                botClaimed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return {
+                    ...prev,
+                    state: {
+                        ...prev.state,
+                        drawnNumbers: nextDrawn,
+                        winners: nextWinners,
+                        prizePool,
+                        status: nextStatus,
+                        isPaused: paused,
+                    },
+                };
+            });
+        }, soloRound.state.drawSpeed || 3500);
+        return () => clearInterval(t);
+    }, [soloMode, soloRound?.state?.status, soloRound?.state?.isPaused, soloRound?.state?.drawSpeed]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // ── end of round: SV Pulse report exactly once, only for a round we watched live ──
     const sawLive = useRef(false);
     useEffect(() => { if (fresh && status !== 'finished') sawLive.current = true; }, [fresh, status]);
     const fullHouseBy = winners.fullHouse?.userId;
     useEffect(() => {
-        if (!fullHouseBy || !user || !sawLive.current) return;
+        if (!fullHouseBy || !activeUser || !sawLive.current) return;
         sawLive.current = false;
-        const mine = CLAIMS.filter(c => winners[c.id]?.userId === user.id).length;
+        const mine = CLAIMS.filter(c => winners[c.id]?.userId === activeUser.id).length;
         if (!tickets.length && !mine) return; // spectators don't score
-        const won = fullHouseBy === user.id;
+        const won = fullHouseBy === activeUser.id;
         reportGame(won ? 'win' : 'lose', { bonus: mine * 15 });
         setTimeout(() => playSound(won ? 'win' : 'lose'), won ? 400 : 0);
     }, [fullHouseBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // ── claim celebration: compare winners with the last set we saw (render-phase, no effect) ──
+    // ── claim celebration: compare winners with the last set we saw ──
     const winnersSig = fresh ? CLAIMS.map(c => winners[c.id]?.userId || '').join('|') : null;
-    const [seenSig, setSeenSig] = useState(winnersSig);
-    if (winnersSig !== seenSig) {
-        setSeenSig(winnersSig);
-        if (seenSig && winnersSig && user) {
-            const before = seenSig.split('|');
-            CLAIMS.forEach((c, i) => {
-                if (before[i] || !winners[c.id]) return;
-                if (claiming === c.id) setClaiming(null);
-                if (winners[c.id].userId === user.id) {
-                    setCelebrate({ key: `${c.id}-${drawn.length}`, label: c.label, prize: (gs.totalCollected || 0) * c.pct, full: c.id === 'fullHouse' });
-                }
-            });
-        }
-    }
+    const prevWinnersSigRef = useRef(winnersSig);
+    useEffect(() => {
+        const prevSig = prevWinnersSigRef.current;
+        prevWinnersSigRef.current = winnersSig;
+        if (!prevSig || !winnersSig || prevSig === winnersSig || !activeUser) return;
+        const before = prevSig.split('|');
+        CLAIMS.forEach((c, i) => {
+            if (before[i] || !winners[c.id]) return;
+            setClaiming(cur => (cur === c.id ? null : cur));
+            if (winners[c.id].userId === activeUser.id) {
+                setCelebrate({ key: `${c.id}-${drawn.length}`, label: c.label, prize: (gs.totalCollected || 0) * c.pct, full: c.id === 'fullHouse' });
+            }
+        });
+    }, [winnersSig]); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => {
         if (celebrate) playSound('combo', { shakeScreen: celebrate.full });
     }, [celebrate?.key]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -355,37 +473,46 @@ export default function GameRoom() {
 
     // ── Chat ──
     useEffect(() => {
-        if (!socket) return undefined;
+        if (!socket || soloMode) return undefined;
         const onMsg = (msg) => {
             setMessages(prev => [...prev.slice(-49), msg]);
             if (!chatOpenRef.current) setUnread(u => u + 1);
         };
         socket.on('chatMessage', onMsg);
         return () => socket.off('chatMessage', onMsg);
-    }, [socket]);
+    }, [socket, soloMode]);
 
     useEffect(() => {
         const box = chatBoxRef.current;
         if (box) box.scrollTop = box.scrollHeight;
     }, [messages, chatOpen]);
 
-    // ── New number called → resolve the Hunch made on the previous ball (render-phase) ──
-    const [seenCurrent, setSeenCurrent] = useState(current);
-    if (current !== seenCurrent) {
-        setSeenCurrent(current);
-        if (current == null) {
-            setHunch(null);
-            if (drawn.length === 0) setHunchStats(HUNCH_ZERO);
-        } else {
-            if (hunch && seenCurrent != null && hunch.base === seenCurrent) {
-                const ok = hunch.pick === 'hi' ? current > seenCurrent : current < seenCurrent;
-                const streak = ok ? hunchStats.streak + 1 : 0;
-                setHunchStats(s => ({ streak, right: s.right + (ok ? 1 : 0), total: s.total + 1, last: { ok, id: `${current}-${drawn.length}` } }));
-                if (streak > hunchBest) setHunchBest(streak);
+    // ── New number called → resolve the Hunch made on the previous ball ──
+    const hunchRef = useRef(hunch);
+    const hunchStatsRef = useRef(hunchStats);
+    useEffect(() => { hunchRef.current = hunch; }, [hunch]);
+    useEffect(() => { hunchStatsRef.current = hunchStats; }, [hunchStats]);
+    const prevCurrentHunchRef = useRef(current);
+    useEffect(() => {
+        const prev = prevCurrentHunchRef.current;
+        prevCurrentHunchRef.current = current;
+        if (current === prev) return undefined;
+        const t = setTimeout(() => {
+            if (current == null) {
+                setHunch(null);
+                if (drawn.length === 0) setHunchStats(HUNCH_ZERO);
+                return;
             }
-            setHunch(null);
-        }
-    }
+            const h = hunchRef.current;
+            if (h && prev != null && h.base === prev) {
+                const ok = h.pick === 'hi' ? current > prev : current < prev;
+                const streak = ok ? hunchStatsRef.current.streak + 1 : 0;
+                setHunchStats(s => ({ streak, right: s.right + (ok ? 1 : 0), total: s.total + 1, last: { ok, id: `${current}-${drawn.length}` } }));
+                setHunchBest(b => Math.max(b, streak));
+            }
+        }, 0);
+        return () => clearTimeout(t);
+    }, [current, drawn.length]);
     useEffect(() => { if (hunchBest) { try { localStorage.setItem(HUNCH_BEST_KEY, String(hunchBest)); } catch { /* ignore */ } } }, [hunchBest]);
 
     // ── New number called → sound, caller voice, auto-dab tick ──
@@ -463,10 +590,10 @@ export default function GameRoom() {
     useEffect(() => {
         const before = prevWinnersKey.current.split('|');
         prevWinnersKey.current = winnersKey;
-        if (!user || !tickets.length) return;
+        if (!activeUser || !tickets.length) return;
         CLAIMS.forEach((c, i) => {
             const w = winners[c.id];
-            if (before[i] || !w || w.userId === user.id) return;
+            if (before[i] || !w || w.userId === activeUser.id) return;
             const away = lastToCall.current[c.id];
             if (away != null && away <= 1) nearMiss(window.innerWidth / 2, window.innerHeight * 0.32);
         });
@@ -477,30 +604,84 @@ export default function GameRoom() {
     }, []);
     const dabHandlers = useMemo(() => tickets.map((t, i) => (n) => dab(t.ticketId || `t${i}`, n)), [tickets, dab]);
 
-    // ── actions (same socket events as before) ──
-    const buyTicket = () => socket.emit('buyTicket', { userId: user.id, roomCode });
+    // ── actions (socket events online, local simulation in soloMode) ──
+    const buyTicket = () => {
+        if (soloMode) {
+            if (soloWallet < TICKET_PRICE || tickets.length >= MAX_TICKETS) return;
+            setSoloWallet(w => w - TICKET_PRICE);
+            setSoloRound(prev => prev ? {
+                ...prev,
+                myTickets: [...prev.myTickets, generateLocalTicket(prev.myTickets.length + 11)],
+                state: { ...prev.state, prizePool: prev.state.prizePool + TICKET_PRICE, totalCollected: prev.state.totalCollected + TICKET_PRICE },
+            } : prev);
+            playSound('coin', { shakeScreen: false });
+            return;
+        }
+        socket.emit('buyTicket', { userId: activeUser.id, roomCode });
+    };
     const claim = (claimType) => {
         if (claiming) return;
+        if (soloMode) {
+            if (winners[claimType] || !claimInfo[claimType]?.ready) return;
+            const c = CLAIMS.find(x => x.id === claimType);
+            const prize = (gs.totalCollected || 0) * (c?.pct || 0);
+            setSoloWallet(w => w + prize);
+            setSoloRound(prev => {
+                if (!prev || prev.state.winners[claimType]) return prev;
+                const nextWinners = { ...prev.state.winners, [claimType]: { userId: activeUser.id, name: activeUser.name } };
+                const isFull = claimType === 'fullHouse';
+                return {
+                    ...prev,
+                    state: {
+                        ...prev.state,
+                        winners: nextWinners,
+                        prizePool: Math.max(0, prev.state.prizePool - prize),
+                        status: isFull ? 'finished' : prev.state.status,
+                        isPaused: isFull ? true : prev.state.isPaused,
+                    },
+                };
+            });
+            playSound('coin');
+            return;
+        }
         setClaiming(claimType);
         playSound('tap', { shakeScreen: false });
-        socket.emit('claimWin', { userId: user.id, roomCode, claimType });
+        socket.emit('claimWin', { userId: activeUser.id, roomCode, claimType });
         clearTimeout(claimTimer.current);
         claimTimer.current = setTimeout(() => setClaiming(null), 2500);
     };
     useEffect(() => () => clearTimeout(claimTimer.current), []);
     const toggleDraw = () => {
-        if (gs.isPaused) socket.emit('resumeDraw', { userId: user.id, roomCode });
-        else socket.emit('pauseDraw', { userId: user.id, roomCode });
+        if (soloMode) {
+            setSoloRound(prev => prev ? { ...prev, state: { ...prev.state, status: 'active', isPaused: !prev.state.isPaused } } : prev);
+            return;
+        }
+        if (gs.isPaused) socket.emit('resumeDraw', { userId: activeUser.id, roomCode });
+        else socket.emit('pauseDraw', { userId: activeUser.id, roomCode });
     };
-    const setSpeed = (ms) => socket.emit('changeSpeed', { roomCode, userId: user.id, speed: ms });
-    const restart = () => socket.emit('restartGame', { roomCode, userId: user.id });
+    const setSpeed = (ms) => {
+        if (soloMode) {
+            setSoloRound(prev => prev ? { ...prev, state: { ...prev.state, drawSpeed: ms } } : prev);
+            return;
+        }
+        socket.emit('changeSpeed', { roomCode, userId: activeUser.id, speed: ms });
+    };
+    const restart = () => {
+        if (soloMode) {
+            setDabs({});
+            setEndHidden(null);
+            setSoloRound(makeSoloRound(activeUser));
+            return;
+        }
+        socket.emit('restartGame', { roomCode, userId: activeUser.id });
+    };
     const sendChat = (e) => {
         e.preventDefault();
         if (!chatInput.trim()) return;
-        socket.emit('sendChatMessage', { roomCode, userId: user.id, message: chatInput });
+        socket.emit('sendChatMessage', { roomCode, userId: activeUser.id, message: chatInput });
         setChatInput('');
     };
-    const sendEmoji = (emoji) => socket.emit('sendEmoji', { roomCode, userId: user.id, emoji });
+    const sendEmoji = (emoji) => { if (!soloMode) socket.emit('sendEmoji', { roomCode, userId: activeUser.id, emoji }); };
     const pickHunch = (pick) => {
         if (current == null) return;
         playSound('pop', { shakeScreen: false });
@@ -509,6 +690,7 @@ export default function GameRoom() {
     const closeHow = () => { setHowOpen(false); try { localStorage.setItem(HOWTO_KEY, '1'); } catch { /* ignore */ } };
 
     const copyCode = async () => {
+        if (soloMode) return;
         try { await navigator.clipboard.writeText(roomCode); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* ignore */ }
     };
     const shareCode = async () => {
@@ -519,14 +701,14 @@ export default function GameRoom() {
         copyCode();
     };
 
-    if (!user || !roomCode) return null;
+    if (!activeRoomCode || (!soloMode && !user)) return null;
 
     const colorOf = (id) => PLAYER_COLORS[Math.max(0, players.findIndex(p => p.id === id)) % PLAYER_COLORS.length];
     const playerOf = (id) => players.find(p => p.id === id);
     const winsOf = (id) => CLAIMS.filter(c => winners[c.id]?.userId === id);
     const canBuy = tickets.length < MAX_TICKETS && !finished && wallet >= TICKET_PRICE;
     const fullHouse = winners.fullHouse;
-    const myHaul = CLAIMS.filter(c => winners[c.id]?.userId === user.id).reduce((s, c) => s + pot * c.pct, 0);
+    const myHaul = CLAIMS.filter(c => winners[c.id]?.userId === activeUser.id).reduce((s, c) => s + pot * c.pct, 0);
     const host = playerOf(gs.hostId);
 
     // Hunch odds from the balls still in the machine
@@ -539,9 +721,9 @@ export default function GameRoom() {
     const statusText = !fresh
         ? 'Connecting to the room…'
         : finished
-            ? (fullHouse ? (fullHouse.userId === user.id ? 'Full House! You won the round 🎉' : `Full House by ${fullHouse.name}`) : 'All 90 numbers called')
+            ? (fullHouse ? (fullHouse.userId === activeUser.id ? 'Full House! You won the round 🎉' : `Full House by ${fullHouse.name}`) : 'All 90 numbers called')
             : lobby
-                ? (isHost ? (players.length < 2 ? `Share code ${roomCode} so friends can join` : 'Everyone ready? Tap Start calling') : `Waiting for ${host?.name || 'the host'} to start calling…`)
+                ? (soloMode ? 'Grab extra tickets or tap Start calling!' : isHost ? (players.length < 2 ? `Share code ${roomCode} so friends can join` : 'Everyone ready? Tap Start calling') : `Waiting for ${host?.name || 'the host'} to start calling…`)
                 : gs.isPaused
                     ? (drawn.length ? 'Calling paused by the host' : 'Get ready — the first ball is coming')
                     : !tickets.length ? 'Buy a ticket to join this round'
@@ -588,10 +770,14 @@ export default function GameRoom() {
                 <header className="flex items-center gap-2 pt-[max(env(safe-area-inset-top),10px)]">
                     <button onClick={leaveRoom} className="p-2.5 rounded-xl bg-white/10 border border-white/15 active:scale-95 transition-transform" aria-label="Leave room"><ArrowLeft size={20} /></button>
                     <div className="flex-1 min-w-0">
-                        <div className="font-display font-extrabold text-lg leading-none">Tambola <span className="text-pink-200/70 font-bold text-sm">Housie</span></div>
-                        <button onClick={copyCode} className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-pink-200/90 font-mono tracking-[0.25em]" aria-label="Copy room code">
-                            {roomCode} {copied ? <Check size={12} /> : <Copy size={12} />}
-                        </button>
+                        <div className="font-display font-extrabold text-lg leading-none">Tambola <span className="text-pink-200/70 font-bold text-sm">{soloMode ? 'vs Bots' : 'Housie'}</span></div>
+                        {soloMode ? (
+                            <div className="mt-1 text-[11px] font-bold text-pink-200/80">Offline Practice · 3 AI rivals</div>
+                        ) : (
+                            <button onClick={copyCode} className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-pink-200/90 font-mono tracking-[0.25em] min-h-[24px]" aria-label="Copy room code">
+                                {roomCode} {copied ? <Check size={12} /> : <Copy size={12} />}
+                            </button>
+                        )}
                     </div>
                     <button onClick={() => setHowOpen(true)} className="w-10 h-10 rounded-xl grid place-items-center bg-white/10 border border-white/15 active:scale-95 transition-transform" aria-label="How to play"><HelpCircle size={18} /></button>
                     <div className="flex items-center gap-1.5 pl-1.5 pr-3 h-10 rounded-full bg-gradient-to-b from-amber-300/20 to-amber-500/10 border border-amber-300/40" title="Your coins">
@@ -601,8 +787,8 @@ export default function GameRoom() {
                     </div>
                 </header>
 
-                {/* ── Lobby: room code ── */}
-                {lobby && (
+                {/* ── Lobby: room code (online only) ── */}
+                {lobby && !soloMode && (
                     <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
                         className="relative rounded-3xl p-4 text-center bg-gradient-to-b from-white/[0.13] to-white/[0.04] border border-white/15 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.8)] overflow-hidden">
                         <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-80 h-48 rounded-full pointer-events-none" style={{ background: 'radial-gradient(ellipse, rgba(236,72,153,0.35), transparent 70%)' }} />
@@ -638,9 +824,12 @@ export default function GameRoom() {
                 {!lobby && fresh && (
                     <section className="relative rounded-3xl p-3 bg-gradient-to-b from-[#34103a] to-[#1a0820] border border-pink-300/20 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85)] overflow-hidden">
                         <div className="absolute -top-24 -left-16 w-64 h-64 rounded-full pointer-events-none" style={{ background: current ? `radial-gradient(circle, color-mix(in srgb, ${ballColor(current)} 40%, transparent), transparent 65%)` : 'none', transition: 'background .4s' }} />
-                        <div className="relative flex items-center gap-3">
+                        <div className="relative flex items-center gap-2">
+                            {/* 3D Glass Mixing Drum */}
+                            <TambolaDrum active={running} current={current} size={62} />
+
                             {/* ball + progress ring */}
-                            <div className="relative grid place-items-center shrink-0" style={{ width: 124, height: 124 }}>
+                            <div className="relative grid place-items-center shrink-0" style={{ width: 94, height: 94 }}>
                                 <svg viewBox="0 0 124 124" className="absolute inset-0 -rotate-90" aria-hidden>
                                     <circle cx="62" cy="62" r="59" fill="rgba(0,0,0,0.3)" stroke="rgba(255,255,255,0.08)" strokeWidth="4" />
                                     <circle cx="62" cy="62" r="59" fill="none" stroke="url(#tmbRing)" strokeWidth="4" strokeLinecap="round"
@@ -656,40 +845,40 @@ export default function GameRoom() {
                                             transition={{ type: 'spring', stiffness: 300, damping: 17, scale: { duration: 0.55, times: [0, 0.55, 0.8, 1] } }}>
                                             <span className="tmb-halo absolute inset-0 rounded-full border-4 pointer-events-none" style={{ borderColor: ballColor(current) }} />
                                             {onMyTicket && <span className="tmb-glow absolute -inset-1.5 rounded-full border-[3px] border-amber-300 pointer-events-none" />}
-                                            <Ball n={current} size={104} />
+                                            <Ball n={current} size={78} />
                                         </motion.div>
                                     ) : (
-                                        <motion.span key="none" className="text-[44px] tmb-float" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>🎱</motion.span>
+                                        <motion.span key="none" className="text-[34px] tmb-float" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>🎱</motion.span>
                                     )}
                                 </AnimatePresence>
                             </div>
                             <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-2">
-                                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-black uppercase tracking-widest ${finished ? 'bg-slate-500/30 text-slate-200' : running ? 'bg-emerald-400/20 text-emerald-300' : 'bg-amber-400/20 text-amber-200'}`}>
+                                <div className="flex items-center gap-1.5">
+                                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black uppercase tracking-widest ${finished ? 'bg-slate-500/30 text-slate-200' : running ? 'bg-emerald-400/20 text-emerald-300' : 'bg-amber-400/20 text-amber-200'}`}>
                                         <span className={`w-1.5 h-1.5 rounded-full ${finished ? 'bg-slate-300' : running ? 'bg-emerald-400 tmb-glow' : 'bg-amber-300'}`} />
                                         {finished ? 'Over' : running ? 'Live' : 'Paused'}
                                     </span>
                                     <span className="text-[11px] text-pink-100/70 font-bold tabular-nums">{drawn.length}/90</span>
                                     <button onClick={() => { setVoiceOn(v => !v); try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } }}
-                                        className={`ml-auto w-9 h-9 -my-1 rounded-xl grid place-items-center border ${voiceOn ? 'bg-pink-400/25 border-pink-300/50 text-pink-100' : 'bg-white/5 border-white/10 text-white/45'}`}
+                                        className={`ml-auto w-8 h-8 -my-1 rounded-xl grid place-items-center border ${voiceOn ? 'bg-pink-400/25 border-pink-300/50 text-pink-100' : 'bg-white/5 border-white/10 text-white/45'}`}
                                         aria-label={voiceOn ? 'Turn caller voice off' : 'Turn caller voice on'} aria-pressed={voiceOn}>
-                                        {voiceOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                                        {voiceOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
                                     </button>
                                 </div>
                                 <AnimatePresence mode="wait" initial={false}>
                                     <motion.div key={current || 'none'} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -10 }} transition={{ duration: 0.2 }}
-                                        className="mt-1.5 text-[13px] font-bold text-pink-50 leading-tight line-clamp-2 min-h-[32px]">
+                                        className="mt-1 text-[12px] font-bold text-pink-50 leading-tight line-clamp-2 min-h-[28px]">
                                         {current ? callLine(current) : 'First ball coming up…'}
                                     </motion.div>
                                 </AnimatePresence>
-                                <div className="mt-1 text-[11px] font-bold uppercase tracking-[0.18em] text-pink-200/55">Last called</div>
-                                <div className="mt-1 flex gap-1.5 h-8">
+                                <div className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-pink-200/55">Last called</div>
+                                <div className="mt-1 flex gap-1 h-7 items-center">
                                     <AnimatePresence initial={false} mode="popLayout">
                                         {recent.map(n => (
-                                            <motion.div key={n} layout initial={{ scale: 0, opacity: 0, x: -20 }} animate={{ scale: 1, opacity: 1, x: 0 }} exit={{ scale: 0, opacity: 0 }}
+                                            <motion.div key={n} layout initial={{ scale: 0, opacity: 0, x: -16 }} animate={{ scale: 1, opacity: 1, x: 0 }} exit={{ scale: 0, opacity: 0 }}
                                                 transition={{ type: 'spring', stiffness: 420, damping: 24 }} className="relative">
-                                                <Ball n={n} size={32} />
-                                                {myNums.has(n) && <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-300 border border-amber-900/40" />}
+                                                <Ball n={n} size={24} />
+                                                {myNums.has(n) && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-300 border border-amber-900/40" />}
                                             </motion.div>
                                         ))}
                                     </AnimatePresence>
@@ -805,13 +994,17 @@ export default function GameRoom() {
                                 const w = winners[c.id];
                                 const info = claimInfo[c.id];
                                 const isReady = !w && info.ready && !finished && !lobby;
-                                const mine = w?.userId === user.id;
+                                const mine = w?.userId === activeUser.id;
                                 const busy = claiming === c.id;
                                 const needDab = !w && !isReady && info.toCall === 0 && !finished;
                                 const oneAway = !w && !isReady && info.toCall === 1 && !finished;
                                 const wp = w && playerOf(w.userId);
                                 return (
                                     <button key={c.id} onClick={() => claim(c.id)} disabled={!isReady || busy} data-fx="off"
+                                        onMouseEnter={() => setPreviewClaim(c.id)}
+                                        onMouseLeave={() => setPreviewClaim(null)}
+                                        onTouchStart={() => setPreviewClaim(c.id)}
+                                        onTouchEnd={() => setPreviewClaim(null)}
                                         aria-label={w ? `${c.label} won by ${mine ? 'you' : w.name}` : isReady ? `Claim ${c.label}` : c.label}
                                         className={`relative rounded-2xl px-1.5 py-2 min-h-[62px] text-center overflow-hidden transition-transform active:scale-95 ${w
                                             ? mine ? 'bg-gradient-to-b from-amber-300/35 to-amber-500/15 border border-amber-300/70' : 'bg-white/[0.04] border border-white/10'
@@ -849,7 +1042,7 @@ export default function GameRoom() {
                         className="rounded-2xl p-3 flex items-center gap-3 text-left bg-gradient-to-r from-amber-300/25 to-pink-500/10 border border-amber-300/40">
                         <span className="text-2xl tmb-float">🏆</span>
                         <span className="flex-1 min-w-0">
-                            <span className="block font-display font-extrabold text-amber-100">{fullHouse?.userId === user.id ? 'You won this round!' : 'Round over'}</span>
+                            <span className="block font-display font-extrabold text-amber-100">{fullHouse?.userId === activeUser.id ? 'You won this round!' : 'Round over'}</span>
                             <span className="block text-xs text-pink-100/70">Tap to see winners</span>
                         </span>
                         <ChevronDown size={18} className="-rotate-90 text-amber-200" />
@@ -899,7 +1092,7 @@ export default function GameRoom() {
                             <>
                                 {tickets.map((t, i) => (
                                     <motion.div key={t.ticketId || i} initial={{ opacity: 0, y: 24, rotate: -2, scale: 0.96 }} animate={{ opacity: 1, y: 0, rotate: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 20 }}>
-                                        <Ticket ticketData={t} index={i} drawnNumbers={drawn} marks={ticketMarks[i]} onDab={dabHandlers[i]} autoMark={autoMark} current={current} />
+                                        <Ticket ticketData={t} index={i} drawnNumbers={drawn} marks={ticketMarks[i]} onDab={dabHandlers[i]} autoMark={autoMark} current={current} previewNums={previewClaim ? new Set(cellsFor(previewClaim, t)) : null} />
                                     </motion.div>
                                 ))}
                                 {tickets.length < MAX_TICKETS && !finished && (
@@ -941,7 +1134,7 @@ export default function GameRoom() {
                         <div className="mt-2.5 flex flex-col gap-1.5 max-h-64 overflow-y-auto no-scrollbar">
                             {players.map(p => {
                                 const wins = winsOf(p.id);
-                                const me = p.id === user.id;
+                                const me = p.id === activeUser.id;
                                 return (
                                     <motion.div key={p.id} layout initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }}
                                         className={`flex items-center gap-2.5 rounded-xl px-2 py-1.5 ${me ? 'bg-pink-400/15 border border-pink-300/30' : 'bg-black/15 border border-transparent'}`}>
@@ -962,11 +1155,12 @@ export default function GameRoom() {
                                 );
                             })}
                         </div>
-                        {players.length > 1 && <div className="mt-3 flex justify-center"><VoiceChat /></div>}
+                        {players.length > 1 && !soloMode && <div className="mt-3 flex justify-center"><VoiceChat /></div>}
                     </section>
                 )}
 
-                {/* ── Chat + emojis ── */}
+                {/* ── Chat + emojis (online only) ── */}
+                {!soloMode && (
                 <section className="rounded-2xl bg-white/[0.06] border border-white/10 overflow-hidden">
                     <div className="flex items-center gap-1 px-2 pt-2">
                         {EMOJIS.map(e => (
@@ -987,7 +1181,7 @@ export default function GameRoom() {
                             <div ref={chatBoxRef} className="h-44 overflow-y-auto no-scrollbar flex flex-col gap-1.5 rounded-xl bg-black/20 p-2">
                                 {messages.length === 0 && <div className="m-auto text-xs text-white/40">Say hi to the room 👋</div>}
                                 {messages.map(m => {
-                                    const mine = m.senderId === user.id;
+                                    const mine = m.senderId === activeUser.id;
                                     return (
                                         <div key={m.id} className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm break-words ${mine ? 'self-end bg-pink-500/35 rounded-br-md' : 'self-start bg-white/10 rounded-bl-md'}`}>
                                             {!mine && <div className="text-[11px] font-bold text-pink-200/80">{m.senderName}</div>}
@@ -1004,6 +1198,7 @@ export default function GameRoom() {
                         </div>
                     )}
                 </section>
+                )}
             </div>
 
             {/* ── End card ── */}
@@ -1026,7 +1221,7 @@ export default function GameRoom() {
                                     ) : <span className="text-5xl tmb-float">🎱</span>}
                                     <div className="mt-2 text-[11px] font-black tracking-[0.3em] text-pink-200/80">ROUND OVER</div>
                                     <div className="font-display font-extrabold text-2xl leading-tight">
-                                        {fullHouse ? (fullHouse.userId === user.id ? 'You won! 🎉' : `${fullHouse.name} wins!`) : 'No Full House'}
+                                        {fullHouse ? (fullHouse.userId === activeUser.id ? 'You won! 🎉' : `${fullHouse.name} wins!`) : 'No Full House'}
                                     </div>
                                     <div className="text-xs text-pink-100/70">{fullHouse ? 'Full House' : 'All 90 numbers were called'}</div>
                                 </div>
@@ -1034,7 +1229,7 @@ export default function GameRoom() {
                                 <div className="mt-3 flex flex-col gap-1.5">
                                     {CLAIMS.map(c => {
                                         const w = winners[c.id];
-                                        const mine = w?.userId === user.id;
+                                        const mine = w?.userId === activeUser.id;
                                         const wp = w && playerOf(w.userId);
                                         return (
                                             <div key={c.id} className={`flex items-center gap-2 rounded-xl px-2.5 py-1.5 ${mine ? 'bg-amber-300/20 border border-amber-300/50' : 'bg-white/[0.06] border border-white/10'}`}>
@@ -1060,6 +1255,14 @@ export default function GameRoom() {
                                         <div className="text-[11px] font-bold uppercase tracking-wider text-pink-200/60 flex items-center gap-1"><Flame size={11} /> Hunch</div>
                                         <div className="font-display font-black text-xl text-fuchsia-200">{hunchStats.right}/{hunchStats.total} <span className="text-[11px] font-bold text-pink-100/60">best {hunchBest}</span></div>
                                     </div>
+                                </div>
+
+                                <div className="mt-2.5 rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2 text-center text-xs font-bold text-pink-100/85">
+                                    {fullHouse?.userId === activeUser.id
+                                        ? `Next goal: Beat your Hunch streak of ${hunchBest || 1} in the next round!`
+                                        : tickets.length < MAX_TICKETS
+                                            ? `Tip: Grab ${MAX_TICKETS} tickets next round to boost your claim odds!`
+                                            : `So close! Beat ${fullHouse?.name || 'the winner'} to Full House next round!`}
                                 </div>
 
                                 <div className="mt-4 grid grid-cols-[1fr_1.4fr] gap-2">

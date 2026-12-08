@@ -3,6 +3,7 @@ import { AppContext, backendUrl } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { ArrowLeft, ArrowDownLeft, ArrowUpRight, Trophy, Ticket, Gift, Users, RefreshCw, CloudSun, Gamepad2, TrendingUp, TrendingDown } from 'lucide-react';
+import AmbientBackdrop from '../components/AmbientBackdrop';
 
 // ── helpers ─────────────────────────────────────────────────────
 // The free server sleeps; the first request can take ~50s. Try once, then once more.
@@ -154,7 +155,8 @@ export default function Ledger() {
     const balance = Number(user.walletBalance) || 0;
 
     return (
-        <div className="min-h-screen text-white bg-[radial-gradient(ellipse_at_top,#1f4a5c_0%,#0e2236_45%,#070d1a_100%)]">
+        <div className="relative min-h-screen text-white bg-[radial-gradient(ellipse_at_top,#1f4a5c_0%,#0e2236_45%,#070d1a_100%)]">
+            <AmbientBackdrop transparent />
             <style>{`
                 .lg-shimmer { background: linear-gradient(100deg, rgba(255,255,255,0.05) 20%, rgba(255,255,255,0.13) 40%, rgba(255,255,255,0.05) 60%); background-size: 220% 100%; animation: lgShimmer 1.4s ease-in-out infinite; }
                 @keyframes lgShimmer { from { background-position: 120% 0; } to { background-position: -100% 0; } }
@@ -179,7 +181,7 @@ export default function Ledger() {
                 <motion.section initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
                     className="relative rounded-[28px] p-[1.5px] bg-gradient-to-br from-amber-200 via-amber-500/60 to-amber-800/60 shadow-[0_24px_50px_-18px_rgba(0,0,0,0.9)]">
                     <div className="relative overflow-hidden rounded-[27px] px-5 pt-5 pb-4 bg-gradient-to-br from-[#5a3a0c] via-[#3a2408] to-[#1d1206]">
-                        <span className="absolute -top-20 -right-16 w-60 h-60 rounded-full bg-amber-400/25 blur-3xl" />
+                        <span className="absolute -top-20 -right-16 w-64 h-64 rounded-full pointer-events-none" style={{ background: 'radial-gradient(circle, rgba(251,191,36,0.28), transparent 70%)' }} />
                         <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent lg-sheen" />
                         <div className="relative flex items-center gap-3">
                             <div className="min-w-0 flex-1">

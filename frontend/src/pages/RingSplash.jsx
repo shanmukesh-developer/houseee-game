@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, CircleHelp, RotateCcw, ChevronRight, Star } from 'lucide-react';
+import { ArrowLeft, CircleHelp, RotateCcw, ChevronRight, Star, Pause, Play, House } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { playSound, vibrate, shake } from '../utils/audio';
 import { reportGame } from '../utils/rewards';
-import { comboSound, burst, popText, nearMiss, praise } from '../utils/rush';
+import { comboSound, burst, popText, nearMiss, praise, ringBurst } from '../utils/rush';
 
 // ── Ring Splash: the childhood water-tank toy, rebuilt as our own game ──
 // Hold the two pump buttons to shoot water jets, float the rings up and drop
@@ -58,6 +58,32 @@ function setupLevel(lv, W, H) {
         })),
         events: [], presses: 0, score: 0, combo: 0, lastLand: -9, nearCD: 0, lastOne: false, done: false, t: 0,
     };
+}
+
+function rescaleLevel(g, nW, nH) {
+    const sx = g.W ? nW / g.W : 1;
+    const sy = g.H ? nH / g.H : 1;
+    const floorY = nH - 16;
+    const r = Math.max(15, Math.min(30, nW * 0.066));
+    const fr = g.spec.pegs === 2 ? [0.34, 0.66] : [0.25, 0.5, 0.75];
+    g.W = nW; g.H = nH; g.floorY = floorY; g.r = r;
+    g.pegs.forEach((p, i) => { p.x = nW * fr[i]; p.top = floorY - nH * g.spec.pegH; });
+    g.jets[0].x = nW * 0.13;
+    g.jets[1].x = nW * 0.87;
+    for (const ring of g.rings) {
+        if (ring.peg >= 0) {
+            const p = g.pegs[ring.peg];
+            ring.x = p.x;
+            const target = floorY - r * 0.3 - ring.slot * r * 0.44;
+            ring.y = ring.landed ? target : Math.min(target, ring.y * sy);
+        } else {
+            ring.x = Math.max(r, Math.min(nW - r, ring.x * sx));
+            ring.y = Math.max(r * 0.6, Math.min(floorY - r * 0.35, ring.y * sy));
+        }
+    }
+    g.fish.forEach((f) => { f.x *= sx; f.y *= sy; });
+    g.ambient.forEach((b) => { b.x *= sx; b.y *= sy; });
+    g.bubbles.forEach((b) => { b.x *= sx; b.y *= sy; });
 }
 
 // friendly reef fish (original designs: round body, big eye, stripe)
@@ -395,32 +421,67 @@ export default function RingSplash() {
     const canvasRef = useRef(null);
     const G = useRef(null);
     const [lv, setLv] = useState(() => readNum(LEVEL_KEY, 1));
-    const [hud, setHud] = useState({ left: 0, total: 0, score: 0 });
+    const [hud, setHud] = useState(() => {
+        const s = levelSpec(readNum(LEVEL_KEY, 1));
+        return { left: s.rings, total: s.rings, score: 0 };
+    });
     const [won, setWon] = useState(null); // { stars, score }
+    const [paused, setPaused] = useState(false);
     const [pressed, setPressed] = useState([false, false]);
     const [howOpen, setHowOpen] = useState(() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } });
     const howRef = useRef(howOpen);
+    const pausedRef = useRef(paused);
+    const wonRef = useRef(false);
     useEffect(() => { howRef.current = howOpen; }, [howOpen]);
+    useEffect(() => { pausedRef.current = paused; }, [paused]);
+    useEffect(() => { wonRef.current = !!won; }, [won]);
     const [runId, setRunId] = useState(0);
 
-    const startLevel = useCallback((n) => { writeNum(LEVEL_KEY, n); setLv(n); setWon(null); setRunId(x => x + 1); }, []);
+    const releaseJets = useCallback(() => {
+        if (G.current) G.current.jets.forEach(j => { j.on = false; });
+        setPressed(p => (p[0] || p[1] ? [false, false] : p));
+    }, []);
+
+    const startLevel = useCallback((n) => {
+        const s = levelSpec(n);
+        writeNum(LEVEL_KEY, n);
+        wonRef.current = false;
+        pausedRef.current = false;
+        setLv(n);
+        setWon(null);
+        setPaused(false);
+        setPressed([false, false]);
+        setHud({ left: s.rings, total: s.rings, score: 0 });
+        setRunId(x => x + 1);
+    }, []);
 
     useEffect(() => {
         const wrap = wrapRef.current, canvas = canvasRef.current;
         const ctx = canvas.getContext('2d');
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        let W = 0, H = 0, bg = null;
+        let W = 0, H = 0, bg = null, initialized = false;
+        const winTimers = [];
         const size = () => {
             const nW = Math.floor(wrap.clientWidth), nH = Math.floor(wrap.clientHeight);
-            if (nW === W && nH === H) return;
+            if (!nW || !nH) return;
+            if (initialized && nW === W && nH === H) return;
+            const smallResize = initialized && Math.abs(nW - W) < 8 && Math.abs(nH - H) < 40;
             W = nW; H = nH;
             canvas.width = W * dpr; canvas.height = H * dpr;
             canvas.style.width = `${W}px`; canvas.style.height = `${H}px`;
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            bg = makeBackdrop(W, H, dpr);
-            G.current = setupLevel(lv, W, H);
-            G.current.caustics = makeCaustics(W, H);
-            setHud({ left: G.current.rings.length, total: G.current.rings.length, score: 0 });
+            if (!initialized) {
+                initialized = true;
+                bg = makeBackdrop(W, H, dpr);
+                G.current = setupLevel(lv, W, H);
+                G.current.caustics = makeCaustics(W, H);
+            } else {
+                if (!smallResize) {
+                    bg = makeBackdrop(W, H, dpr);
+                    if (G.current) G.current.caustics = makeCaustics(W, H);
+                }
+                if (G.current) rescaleLevel(G.current, W, H);
+            }
         };
         size();
         const onResize = () => size();
@@ -432,7 +493,7 @@ export default function RingSplash() {
             const dt = Math.min(0.05, (now - last) / 1000);
             last = now;
             const g = G.current;
-            if (g && !howRef.current) step(g, dt);
+            if (g && !howRef.current && !pausedRef.current) step(g, dt);
             if (g) {
                 // turn engine events into rush moments (DOM overlays, never per-frame React state)
                 while (g.events.length) {
@@ -446,6 +507,9 @@ export default function RingSplash() {
                         comboSound(1 + g.combo);
                         vibrate(g.combo >= 3 ? 'medium' : 'light');
                         burst(s.x, s.y, { count: 14 + g.combo * 6, spread: 60 + g.combo * 12, colors: [C.base, C.light, '#fff', '#fde047'] });
+                        if (g.combo >= 2) {
+                            ringBurst(s.x, s.y, { color: g.combo >= 3 ? '#fde047' : C.light, size: 50, scale: 2.6 + Math.min(1.4, g.combo * 0.25), duration: 0.55 });
+                        }
                         popText(g.combo >= 2 ? `${praise(g.combo)} ×${g.combo}` : 'RINGER!', { x: s.x, y: s.y - 34, size: 26 + Math.min(16, g.combo * 4), tone: g.combo >= 3 ? 'gold' : 'cyan', duration: 0.9 });
                         if (g.combo >= 4) shake('soft');
                         setHud({ left: g.rings.filter(q => q.peg < 0).length, total: g.rings.length, score: g.score });
@@ -463,10 +527,10 @@ export default function RingSplash() {
                         reportGame('win', { bonus: Math.min(40, 8 + g.spec.lv * 2 + stars * 4) });
                         playSound('win', { shakeScreen: false });
                         comboSound(10, { base: 659.25 });
-                        [0.2, 0.5, 0.8].forEach((f, i) => setTimeout(() => burst(window.innerWidth * f, window.innerHeight * 0.35, { count: 32, spread: 150, colors: RING_COLORS.map(c => c.base) }), i * 160));
+                        [0.2, 0.5, 0.8].forEach((f, i) => winTimers.push(setTimeout(() => burst(window.innerWidth * f, window.innerHeight * 0.35, { count: 32, spread: 150, colors: RING_COLORS.map(c => c.base) }), i * 160)));
                         popText('ALL RINGED!', { size: 46, tone: 'gold', duration: 1.3 });
                         g.jets.forEach(j => { j.on = false; });
-                        setTimeout(() => setWon({ stars, score: g.score }), 900);
+                        winTimers.push(setTimeout(() => { wonRef.current = true; setWon({ stars, score: g.score }); }, 900));
                     }
                 }
                 render(ctx, g, bg);
@@ -474,13 +538,27 @@ export default function RingSplash() {
             raf = requestAnimationFrame(frame);
         };
         raf = requestAnimationFrame(frame);
-        const onHide = () => { if (document.hidden && G.current) G.current.jets.forEach(j => { j.on = false; }); };
+        const onHide = () => {
+            if (document.hidden) {
+                releaseJets();
+                if (G.current && !G.current.done && !howRef.current && !pausedRef.current) {
+                    pausedRef.current = true;
+                    setPaused(true);
+                }
+            }
+        };
         document.addEventListener('visibilitychange', onHide);
-        return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', onResize); document.removeEventListener('visibilitychange', onHide); };
-    }, [lv, runId]);
+        return () => {
+            cancelAnimationFrame(raf);
+            winTimers.forEach(clearTimeout);
+            window.removeEventListener('resize', onResize);
+            document.removeEventListener('visibilitychange', onHide);
+        };
+    }, [lv, runId, releaseJets]);
 
-    const pump = (k, on) => {
+    const pump = useCallback((k, on) => {
         const g = G.current;
+        if (on && (howRef.current || pausedRef.current)) return;
         if (!g || g.done) return;
         const j = g.jets[k];
         if (on && !j.on) {
@@ -491,19 +569,56 @@ export default function RingSplash() {
             playSound('pop', { haptic: false, shakeScreen: false });
         }
         j.on = on;
-        setPressed(p => { const n = p.slice(); n[k] = on; return n; });
-    };
+        setPressed(p => {
+            if (p[k] === on) return p;
+            const n = p.slice();
+            n[k] = on;
+            return n;
+        });
+    }, []);
 
-    // keyboard for desktop: A / L (or ← / →)
+    const togglePause = useCallback(() => {
+        if (wonRef.current || howRef.current) return;
+        const next = !pausedRef.current;
+        pausedRef.current = next;
+        setPaused(next);
+        if (next) releaseJets();
+    }, [releaseJets]);
+
+    const pumpRef = useRef(pump);
+    const togglePauseRef = useRef(togglePause);
+    const releaseJetsRef = useRef(releaseJets);
     useEffect(() => {
-        const down = (e) => { if (e.repeat) return; if (e.key === 'a' || e.key === 'ArrowLeft') pump(0, true); if (e.key === 'l' || e.key === 'ArrowRight') pump(1, true); };
-        const up = (e) => { if (e.key === 'a' || e.key === 'ArrowLeft') pump(0, false); if (e.key === 'l' || e.key === 'ArrowRight') pump(1, false); };
-        window.addEventListener('keydown', down);
-        window.addEventListener('keyup', up);
-        return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); };
+        pumpRef.current = pump;
+        togglePauseRef.current = togglePause;
+        releaseJetsRef.current = releaseJets;
     });
 
-    const closeHow = () => { setHowOpen(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
+    // keyboard for desktop: A / L (or ← / →), P / Esc to pause
+    useEffect(() => {
+        const down = (e) => {
+            if (e.repeat) return;
+            if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') pumpRef.current(0, true);
+            if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') pumpRef.current(1, true);
+            if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') togglePauseRef.current();
+        };
+        const up = (e) => {
+            if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') pumpRef.current(0, false);
+            if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') pumpRef.current(1, false);
+        };
+        const onBlur = () => releaseJetsRef.current();
+        window.addEventListener('keydown', down);
+        window.addEventListener('keyup', up);
+        window.addEventListener('blur', onBlur);
+        return () => {
+            window.removeEventListener('keydown', down);
+            window.removeEventListener('keyup', up);
+            window.removeEventListener('blur', onBlur);
+        };
+    }, []);
+
+    const openHow = () => { howRef.current = true; releaseJets(); setHowOpen(true); };
+    const closeHow = () => { howRef.current = false; setHowOpen(false); try { localStorage.setItem(SEEN_KEY, '1'); } catch { /* ignore */ } };
     const spec = levelSpec(lv);
     const nextSpec = levelSpec(lv + 1);
 
@@ -541,7 +656,10 @@ export default function RingSplash() {
                     <div className="text-[9px] font-black tracking-widest text-white/80">SCORE</div>
                     <div className="font-display text-lg font-black tabular-nums">{hud.score.toLocaleString('en-IN')}</div>
                 </div>
-                <button onClick={() => setHowOpen(true)} className="p-2.5 rounded-xl bg-black/20 border border-white/25" aria-label="How to play"><CircleHelp size={20} /></button>
+                <button onClick={openHow} className="p-2.5 rounded-xl bg-black/20 border border-white/25" aria-label="How to play"><CircleHelp size={20} /></button>
+                <button onClick={togglePause} disabled={!!won} className="p-2.5 rounded-xl bg-black/20 border border-white/25 disabled:opacity-35" aria-label={paused ? 'Resume' : 'Pause'}>
+                    {paused ? <Play size={20} /> : <Pause size={20} />}
+                </button>
                 <button onClick={() => startLevel(lv)} className="p-2.5 rounded-xl bg-black/20 border border-white/25" aria-label="Restart"><RotateCcw size={20} /></button>
             </header>
 
@@ -560,6 +678,27 @@ export default function RingSplash() {
                 <div className="text-center text-[12px] font-bold text-white/90 leading-tight max-w-[120px]">Hold to pump water<br />drop rings on the pegs</div>
                 {pumpBtn(1)}
             </div>
+
+            {/* pause modal */}
+            <AnimatePresence>
+                {paused && !won && !howOpen && (
+                    <motion.div className="fixed inset-0 z-[85] grid place-items-center bg-[#2a0b4f]/75 px-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={togglePause}>
+                        <motion.div initial={{ scale: 0.85, y: 24 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, opacity: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }} onClick={e => e.stopPropagation()}
+                            className="w-full max-w-xs rounded-[26px] p-[3px] bg-gradient-to-b from-yellow-200 via-orange-400 to-sky-500 shadow-2xl">
+                            <div className="rounded-[23px] bg-gradient-to-b from-[#1b8fc4] to-[#0a3d70] px-5 py-5 text-center">
+                                <div className="text-[11px] font-black tracking-[0.35em] text-sky-100/85">PAUSED</div>
+                                <div className="mt-1 font-display font-extrabold text-2xl">Level {lv}</div>
+                                <div className="mt-1 text-[13px] font-bold text-white/80">{hud.total - hud.left}/{hud.total} rings · {hud.score.toLocaleString('en-IN')} pts</div>
+                                <button onClick={togglePause} className="mt-5 w-full min-h-[50px] rounded-2xl font-display text-lg font-black text-[#3b1200] bg-gradient-to-b from-yellow-200 to-orange-400 shadow-[0_4px_0_#c2410c] flex items-center justify-center gap-2"><Play size={18} className="fill-current" /> Resume</button>
+                                <div className="mt-2.5 flex gap-2">
+                                    <button onClick={() => startLevel(lv)} className="flex-1 min-h-[44px] rounded-xl bg-white/15 border border-white/20 text-sm font-bold flex items-center justify-center gap-1.5"><RotateCcw size={15} /> Restart</button>
+                                    <button onClick={() => navigate('/')} className="flex-1 min-h-[44px] rounded-xl bg-white/15 border border-white/20 text-sm font-bold flex items-center justify-center gap-1.5"><House size={15} /> Home</button>
+                                </div>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
 
             {/* how to play */}
             <AnimatePresence>

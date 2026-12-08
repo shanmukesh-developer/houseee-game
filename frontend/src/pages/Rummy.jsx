@@ -33,6 +33,7 @@ export default function Rummy() {
     const [optimistic, setOptimistic] = useState(null);   // { base: wallet when changed, value: shown now }
     const chips = wallet == null ? localChips : (optimistic && optimistic.base === wallet ? optimistic.value : wallet);
     const live = useRef({ chips, wallet });
+    const moveSeqRef = useRef(0);
     useEffect(() => { live.current = { chips, wallet }; }, [chips, wallet]);
     // setChips(next | prev => next, kind?) — kind: entry | loss | win | bonus | spin | mission
     const setChips = useCallback((v, kind) => {
@@ -42,8 +43,14 @@ export default function Rummy() {
         if (!delta) return;
         live.current = { chips: next, wallet: base };
         if (base == null) { setLocalChips(next); writeChips(next); return; }
+        const seq = ++moveSeqRef.current;
         setOptimistic({ base, value: next });               // show it at once; the server's walletUpdate confirms
-        rummyMove(delta, kind || (delta > 0 ? 'win' : 'loss')).then((res) => { if (!res?.ok) setOptimistic(null); });
+        rummyMove(delta, kind || (delta > 0 ? 'win' : 'loss')).then((res) => {
+            if (!res?.ok && moveSeqRef.current === seq) {
+                setOptimistic(null);
+                if (live.current.wallet != null) live.current = { chips: live.current.wallet, wallet: live.current.wallet };
+            }
+        });
     }, []);
     const [profile, setProfile] = useState(loadProfile);
     const [prefs, setPrefs] = useState(readPrefs);
@@ -86,7 +93,7 @@ export default function Rummy() {
         setProfile(next);
         trackMission('play');
         if (won) trackMission('win');
-        return { levelsGained };
+        return { levelsGained, level: next.level };
     }, []);
 
     // play with friends: a rummy room from Home → server-run online table
@@ -96,6 +103,7 @@ export default function Rummy() {
             <>
                 <CardDefs />
                 <OnlineTable socket={ctx.socket} user={user} roomCode={ctx.roomCode}
+                    profile={profile} onRoundEnd={onRoundEnd} trackMission={trackMission}
                     onLeaveHome={() => { out(); navigate('/'); }} onLeaveLobby={out} />
             </>
         );
