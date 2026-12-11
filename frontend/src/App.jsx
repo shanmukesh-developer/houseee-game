@@ -48,6 +48,8 @@ const BattleRoyale = lazy(() => import('./pages/BattleRoyale'));
 const BomberGrid = lazy(() => import('./pages/BomberGrid'));
 const CoreDefense = lazy(() => import('./pages/CoreDefense'));
 const CarArena = lazy(() => import('./pages/CarArena'));
+const TruthDare = lazy(() => import('./pages/TruthDare'));
+const Moodu = lazy(() => import('./pages/Moodu'));
 
 function RouteFallback() {
   return (
@@ -310,6 +312,8 @@ function App() {
               <Route path="/bombergrid" element={<BomberGrid />} />
               <Route path="/coredefense" element={<CoreDefense />} />
               <Route path="/cararena" element={<CarArena />} />
+              <Route path="/truthdare" element={<TruthDare />} />
+              <Route path="/moodu" element={<Moodu />} />
               <Route path="/admin" element={<AdminPanel />} />
               <Route path="/leaderboard" element={<Leaderboard />} />
               <Route path="/ledger" element={<Ledger />} />

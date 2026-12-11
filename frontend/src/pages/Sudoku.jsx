@@ -401,6 +401,7 @@ export default function Sudoku() {
         if (!g) return;
         const ph = phaseRef.current;
         if (ph === 'won' || ph === 'lost') { try { localStorage.removeItem(SAVE_KEY); } catch { /* storage blocked */ } setSave(null); return; }
+        if (ph !== 'playing' && ph !== 'paused') return;
         const s = { v: SAVE_VERSION, ...g, ms: Math.round(clockMs(clock.current)) };
         writeJSON(SAVE_KEY, s);
     }, []);
@@ -881,6 +882,13 @@ export default function Sudoku() {
                             </div>
                         )}
                         {!end.win && <button onClick={restartSame} className={`mt-4 w-full ${GHOST}`}><RotateCcw size={15} /> Retry this puzzle</button>}
+                        <p className="mt-3 text-[11px] font-bold text-indigo-200/80">
+                            {end.win
+                                ? (end.mistakes === 0 && end.hintsUsed === 0
+                                    ? 'Flawless solve! Ready for the next difficulty?'
+                                    : 'Next goal: solve with 0 mistakes & 0 hints!')
+                                : 'Tip: use Notes mode (N) to mark candidates before committing.'}
+                        </p>
                         <div className="mt-4 flex gap-2">
                             <button onClick={() => navigate('/')} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><House size={17} /> Home</button>
                             <button onClick={() => startNew(g?.diff || 'easy')} className={`flex-[1.5] min-h-[48px] ${CTA}`}><Play size={18} fill="currentColor" /> {end.win ? 'Next puzzle' : 'New puzzle'}</button>

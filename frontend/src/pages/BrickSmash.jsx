@@ -135,6 +135,11 @@ function createBrickEngine(canvas, emit) {
             ballGreen: sprite(R * 2 + 2, R * 2 + 2, ball('#9dffc4')),
             ballFire: sprite(R * 2 + 2, R * 2 + 2, ball('#ffb347')),
             caps,
+            paddle: sprite(120, PADDLE_H, (x, w, h) => {
+                const pg = x.createLinearGradient(0, 0, 0, h);
+                pg.addColorStop(0, '#c8fbff'); pg.addColorStop(0.45, '#3dd8ff'); pg.addColorStop(1, '#126b8f');
+                x.fillStyle = pg; rr(x, 0, 0, w, h, 5); x.fill();
+            }),
         };
     }
     const blitC = (sp, cx, cy, w = sp.w, h = sp.h) => ctx.drawImage(sp.cv, cx - w / 2, cy - h / 2, w, h);
@@ -546,9 +551,7 @@ function createBrickEngine(canvas, emit) {
             const py = PADDLE_Y + p.bump * 1.5, x0 = p.x - p.w / 2;
             const sqz = p.bump * 0.12; // squash on impact
             blitC(g.spr.glowCyan, p.x, py + PADDLE_H / 2, p.w * 1.9, 34);
-            const pg = ctx.createLinearGradient(0, py, 0, py + PADDLE_H);
-            pg.addColorStop(0, '#c8fbff'); pg.addColorStop(0.45, '#3dd8ff'); pg.addColorStop(1, '#126b8f');
-            ctx.fillStyle = pg; rr(ctx, x0 - p.w * sqz * 0.5, py + PADDLE_H * sqz, p.w * (1 + sqz), PADDLE_H * (1 - sqz), 5); ctx.fill();
+            ctx.drawImage(g.spr.paddle.cv, x0 - p.w * sqz * 0.5, py + PADDLE_H * sqz, p.w * (1 + sqz), PADDLE_H * (1 - sqz));
             ctx.fillStyle = '#ff4df0'; ctx.fillRect(p.x - p.w * 0.18, py + 3.5, p.w * 0.36, 2.5);
             ctx.fillStyle = 'rgba(255,255,255,0.7)'; rr(ctx, x0 + 4, py + 1.2, p.w - 8, 2, 1); ctx.fill();
             ctx.fillStyle = '#0d4a63'; ctx.fillRect(x0 + 6, py + 2, 1.5, PADDLE_H - 4); ctx.fillRect(x0 + p.w - 7.5, py + 2, 1.5, PADDLE_H - 4);

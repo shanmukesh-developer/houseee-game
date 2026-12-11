@@ -591,12 +591,16 @@ export default function MemoryFlip() {
                                 </div>
                             ))}
                         </div>
-                        <div className="mt-5 flex gap-2">
-                            <button onClick={() => navigate('/')} className="w-[52px] min-h-[48px] rounded-2xl bg-white/10 border border-white/15 grid place-items-center" aria-label="Home"><House size={18} /></button>
+                        <p className="mt-3 text-[11px] font-bold text-emerald-200/80">
+                            {end.stars < 3 ? `Finish in fewer moves for 3★ (${Math.max(1, end.moves - 2)} moves or less)` : end.lv > 0 ? `Next up: Level ${end.lv + 1} — keep the streak alive!` : 'Try Campaign Levels to unlock all star badges!'}
+                        </p>
+                        <div className="mt-4 flex gap-2">
+                            <button onClick={() => navigate('/')} className="w-[46px] min-h-[48px] rounded-2xl bg-white/10 border border-white/15 grid place-items-center shrink-0" aria-label="Home"><House size={18} /></button>
+                            <button onClick={toMap} className="w-[46px] min-h-[48px] rounded-2xl bg-white/10 border border-white/15 grid place-items-center shrink-0" aria-label="Levels"><MapIcon size={18} /></button>
                             <button onClick={() => startLevel(end.lv)} className="flex-1 min-h-[48px] rounded-2xl font-black bg-white/10 border border-white/15 flex items-center justify-center gap-1.5"><RotateCcw size={16} /> Again</button>
-                            {end.lv > 0
-                                ? <button onClick={() => startLevel(end.lv + 1)} className={`flex-[1.4] min-h-[48px] ${CTA}`}>Next <ChevronRight size={18} /></button>
-                                : <button onClick={toMap} className={`flex-[1.4] min-h-[48px] ${CTA}`}><MapIcon size={17} /> Levels</button>}
+                            {end.lv > 0 && (
+                                <button onClick={() => startLevel(end.lv + 1)} className={`flex-[1.3] min-h-[48px] ${CTA}`}>Next <ChevronRight size={18} /></button>
+                            )}
                         </div>
                     </div>
                 )}

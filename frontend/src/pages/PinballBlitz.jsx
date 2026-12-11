@@ -185,6 +185,11 @@ function createPinballEngine(canvas, emit) {
             glowP: sprite(30, 30, glow('255,79,216', 0.9)),
             glowC: sprite(30, 30, glow('61,216,255', 0.9)),
             glowG: sprite(30, 30, glow('61,255,138', 0.9)),
+            plunger: sprite(24, 6, (x) => {
+                const pg = x.createLinearGradient(0, 0, 24, 0);
+                pg.addColorStop(0, '#9aa3c8'); pg.addColorStop(0.5, '#ffffff'); pg.addColorStop(1, '#6a7090');
+                x.fillStyle = pg; x.fillRect(0, 0, 24, 6);
+            }),
         };
     }
 
@@ -765,9 +770,7 @@ function createPinballEngine(canvas, emit) {
         const py = 610 + (g.phase === 'plunge' ? g.pull * 20 : 0);
         ctx.fillStyle = 'rgba(255,255,255,0.15)';
         for (let y = py + 6; y < 640; y += 5) ctx.fillRect(325, y, 18, 2);
-        const pg = ctx.createLinearGradient(322, 0, 346, 0);
-        pg.addColorStop(0, '#9aa3c8'); pg.addColorStop(0.5, '#ffffff'); pg.addColorStop(1, '#6a7090');
-        ctx.fillStyle = pg; ctx.fillRect(322, py, 24, 6);
+        ctx.drawImage(g.spr.plunger.cv, 322, py, 24, 6);
         if (g.phase === 'plunge') {
             ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(352, 470, 5, 120);
             const pc = g.pull > 0.85 ? '#3dff8a' : '#ffd23d';

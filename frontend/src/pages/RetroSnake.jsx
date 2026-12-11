@@ -1113,7 +1113,7 @@ export default function RetroSnake() {
                             <div ref={slotRef} className="relative h-full w-full">
                                 <div className="absolute inset-0 flex items-center justify-center">
                                     <div className="relative" style={{ boxShadow: classic ? '0 0 0 2px rgba(0,0,0,0.35)' : '0 0 24px rgba(44,240,138,0.18)' }}>
-                                        <canvas ref={canvasRef} className="block" />
+                                        <canvas ref={canvasRef} className="block touch-none select-none" />
                                         {classic ? (
                                             <div className="absolute inset-0 pointer-events-none" style={{ background: 'linear-gradient(135deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0) 38%), radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(28,42,18,0.22) 100%)', boxShadow: 'inset 0 2px 6px rgba(0,0,0,0.35)' }} />
                                         ) : (<>

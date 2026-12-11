@@ -526,20 +526,20 @@ export default function Ludo() {
     const handleTokenClick = (t) => {
         if (!movable.some(m => m.t === t) || pendingMove.current) return;
         if (cpu) setLocal(g => localMoveLudo(g, myId, t));
-        else { pendingMove.current = true; socket.emit('moveTokenLudo', { roomCode, userId: user.id, tokenIndex: t }); }
+        else { pendingMove.current = true; socket.emit('moveTokenLudo', { roomCode, userId: user.id, tokenIndex: t }); setTimeout(() => { pendingMove.current = false; }, 1800); }
     };
     useEffect(() => { pendingMove.current = false; }, [tokKey, gs.turn]);
 
-    // only one real choice → move it for the player
+    // only one real choice → move it for the player (wait if help card is open)
     const choiceKey = movable.map(m => `${m.t}:${m.before}`).join(',');
     useEffect(() => {
-        if (!movable.length) return;
+        if (!movable.length || showHelp) return;
         const distinct = new Set(movable.map(m => m.before));
         if (distinct.size !== 1) return;
         const t = setTimeout(() => handleTokenClick(movable[0].t), 420);
         return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [choiceKey]);
+    }, [choiceKey, showHelp]);
 
     // ── computer players ──
     useEffect(() => {

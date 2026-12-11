@@ -727,6 +727,48 @@ function Scene({ game, id }) {
                 </g>
             );
         }
+        case 'moodu':
+            return (
+                <g>
+                    <ellipse cx="100" cy="112" rx="78" ry="16" fill="#000" opacity="0.3" />
+                    <g transform="translate(62 76) rotate(-14)">
+                        <rect x="-19" y="-27" width="38" height="54" rx="5" fill="#fffaf0" stroke="#e7d9b8" strokeWidth="1.5" />
+                        <text x="-13" y="-11" fontSize="13" fontWeight="900" fill="#c8213f">2</text>
+                        <path d="M0 -2 C-6 -9 -12 -3 0 9 C12 -3 6 -9 0 -2 Z" fill="#c8213f" />
+                    </g>
+                    <g transform="translate(100 64)">
+                        <rect x="-19" y="-27" width="38" height="54" rx="5" fill="#7f1d1d" stroke="#fde68a" strokeWidth="1.5" />
+                        <rect x="-14" y="-22" width="28" height="44" rx="3" fill="none" stroke="#fde68a" strokeWidth="1" opacity="0.6" />
+                        <text x="0" y="9" fontSize="24" fontWeight="900" fill="#fde68a" textAnchor="middle">?</text>
+                    </g>
+                    <g transform="translate(138 76) rotate(14)">
+                        <rect x="-19" y="-27" width="38" height="54" rx="5" fill="#fffaf0" stroke="#e7d9b8" strokeWidth="1.5" />
+                        <text x="-13" y="-11" fontSize="13" fontWeight="900" fill="#161a24">Q</text>
+                        <path d="M0 -8 C-4 -2 -11 1 -11 6 C-11 10 -6 11 -2 8 L-4 14 L4 14 L2 8 C6 11 11 10 11 6 C11 1 4 -2 0 -8 Z" fill="#161a24" />
+                    </g>
+                    <g transform="translate(150 112)">
+                        <ellipse cx="0" cy="3" rx="14" ry="5" fill="#7c2d12" />
+                        <ellipse cx="0" cy="0" rx="14" ry="5" fill="#f59e0b" stroke="#fff7d6" strokeWidth="1.2" />
+                        <ellipse cx="0" cy="-5" rx="14" ry="5" fill="#e11d48" stroke="#fff7d6" strokeWidth="1.2" />
+                    </g>
+                </g>
+            );
+        case 'truthdare':
+            return (
+                <g>
+                    <circle cx="100" cy="70" r="46" fill="none" stroke="#f472b6" strokeWidth="2.5" strokeDasharray="6 6" opacity="0.55" />
+                    <g transform="translate(100 70) rotate(32)">
+                        <path d="M-8 -36 L8 -36 L9 -20 C14 -12 16 -2 16 14 L16 32 C16 38 11 42 5 42 L-5 42 C-11 42 -16 38 -16 32 L-16 14 C-16 -2 -14 -12 -9 -20 Z"
+                            fill="#ec4899" stroke="#fde68a" strokeWidth="2.5" />
+                        <rect x="-7" y="-42" width="14" height="7" rx="2" fill="#fbbf24" />
+                        <ellipse cx="-6" cy="4" rx="3" ry="14" fill="#fff" opacity="0.35" />
+                    </g>
+                    <circle cx="48" cy="40" r="11" fill="#38bdf8" stroke="#fff" strokeWidth="2" />
+                    <text x="48" y="44" textAnchor="middle" fontSize="11" fontWeight="900" fill="#fff">T</text>
+                    <circle cx="152" cy="100" r="11" fill="#f43f5e" stroke="#fff" strokeWidth="2" />
+                    <text x="152" y="104" textAnchor="middle" fontSize="11" fontWeight="900" fill="#fff">D</text>
+                </g>
+            );
         default:
             return null;
     }

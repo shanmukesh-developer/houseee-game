@@ -20,13 +20,13 @@ const RECENT_KEY = 'sv_recent_games';
 const FAV_KEY = 'sv_fav_games';
 
 // Games whose screens are routed in App.jsx (new ones are added here when they ship).
-const ROUTED = new Set(['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun', 'glowmaze', 'pinball', 'minesweep', 'sudoku', 'memoryflip', 'colorpour', 'ringsplash']);
+const ROUTED = new Set(['houseee', 'truthdare', 'moodu', 'ludo', 'snakesladders', 'tictactoe', 'sos', 'sweetmatch', 'bubbleshooter', 'blockblast', 'battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense', 'rummy', 'paddleduel', 'stardefender', 'tile2048', 'snake', 'bricksmash', 'blockdrop', 'dropball', 'laneracer', 'spaceraid', 'skyhopper', 'pixelrun', 'glowmaze', 'pinball', 'minesweep', 'sudoku', 'memoryflip', 'colorpour', 'ringsplash']);
 
 const HERO = ['houseee', 'ludo', 'rummy', 'battleroyale', 'sweetmatch', 'cararena'];
 const SHELVES = [
-    { title: 'Party & Board', note: 'Play with friends', keys: ['houseee', 'ludo', 'snakesladders', 'tictactoe', 'sos'] },
+    { title: 'Party & Board', note: 'Play with friends', keys: ['houseee', 'truthdare', 'ludo', 'snakesladders', 'tictactoe', 'sos'] },
     { title: 'Solo Puzzles', note: 'Play anytime, even offline', keys: ['colorpour', 'sweetmatch', 'bubbleshooter', 'blockblast', 'minesweep', 'sudoku', 'memoryflip'] },
-    { title: 'Cards', note: 'Practice tables vs smart bots', keys: ['rummy'] },
+    { title: 'Cards', note: 'Practice tables vs smart bots', keys: ['rummy', 'moodu'] },
     { title: 'Childhood Classics', note: 'The games from your first phone', keys: ['ringsplash', 'snake', 'dropball', 'spaceraid', 'laneracer', 'skyhopper', 'pixelrun'] },
     { title: 'Retro Arcade', note: 'Old-school arcade, offline', keys: ['glowmaze', 'pinball', 'blockdrop', 'bricksmash', 'stardefender', 'paddleduel', 'tile2048'] },
     { title: 'Arcade Arena', note: 'Fast real-time battles', keys: ['battleroyale', 'cararena', 'agargame', 'bombergrid', 'territorywar', 'coredefense'] },

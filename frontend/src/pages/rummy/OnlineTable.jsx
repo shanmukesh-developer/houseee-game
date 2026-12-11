@@ -540,14 +540,17 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
                 <button onClick={() => (v.phase === 'play' && !meOut ? setModal({ type: 'leave' }) : leave(false))} className="p-2.5 rounded-xl bg-black/30 border border-white/15 shrink-0" aria-label="Leave"><ArrowLeft size={20} /></button>
                 <div className="flex-1 min-w-0 flex justify-center gap-1.5">{opps.map(seat)}</div>
                 <div className="shrink-0 flex flex-col items-end gap-1">
-                    <div className="flex items-center gap-1.5">{micBtn}{codePill}</div>
+                    <div className="flex items-center gap-1.5">
+                        <button onClick={() => setModal({ type: 'rules' })} className="h-[30px] w-[30px] rounded-xl grid place-items-center bg-black/30 border border-white/15" aria-label="Rules"><BookOpen size={14} /></button>
+                        {micBtn}{codePill}
+                    </div>
                     {v.bounty && <BountyPill card={{ id: 'bounty', r: v.bounty.r, s: v.bounty.s }} bonus={30} wr={wr} />}
                 </div>
             </div>
 
             {/* centre */}
             <div className="relative z-10 flex-1 min-h-0 flex items-center justify-center gap-8 px-3">
-                <div className="absolute left-5 top-1/2 -translate-y-1/2 text-left pointer-events-none">
+                <div className="absolute left-7 top-1/2 -translate-y-1/2 text-left pointer-events-none">
                     <div className="font-display font-black tracking-[0.3em] text-[12px] text-[#f3d9a4]/35">FRIENDS · ROUND {v.round}</div>
                     <div className="text-[10px] text-emerald-100/50 font-semibold mt-0.5">13-card points · play chips, no real money</div>
                 </div>

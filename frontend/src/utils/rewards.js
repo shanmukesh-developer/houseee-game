@@ -37,8 +37,8 @@ export function loadPulse() {
 const savePulse = (p) => { try { localStorage.setItem(KEY, JSON.stringify(p)); } catch { /* ignore */ } };
 
 export const GAME_NAMES = {
-    '/room': 'Tambola', '/ludo': 'Ludo', '/snakesladders': 'Snakes & Ladders', '/tictactoe': 'Tic Tac Toe', '/sos': 'SOS',
-    '/blockblast': 'Block Burst', '/bubbleshooter': 'Bubble Shooter', '/sweetmatch': 'Sweet Match', '/rummy': 'Rummy',
+    '/room': 'Tambola', '/truthdare': 'Truth or Dare', '/ludo': 'Ludo', '/snakesladders': 'Snakes & Ladders', '/tictactoe': 'Tic Tac Toe', '/sos': 'SOS',
+    '/blockblast': 'Block Burst', '/bubbleshooter': 'Bubble Shooter', '/sweetmatch': 'Sweet Match', '/rummy': 'Rummy', '/moodu': 'Moodu Mukkalu',
     '/snake': 'Snake', '/bricksmash': 'Brick Smash', '/blockdrop': 'Block Drop', '/paddleduel': 'Paddle Duel',
     '/stardefender': 'Star Defender', '/tile2048': '2048', '/dropball': 'Drop Ball', '/laneracer': 'Lane Racer', '/spaceraid': 'Space Raid',
     '/territorywar': 'Territory War', '/agargame': 'Blob Arena', '/battleroyale': 'Battle Royale', '/bombergrid': 'Bomber Grid',
