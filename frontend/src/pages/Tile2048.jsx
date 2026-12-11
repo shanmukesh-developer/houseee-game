@@ -334,6 +334,8 @@ export default function Tile2048() {
     const [size, setSize] = useState(fitBoard);
     const [armed, setArmed] = useState(false);
     const [howto, setHowto] = useState(() => !seen());
+    const howtoRef = useRef(howto);
+    useEffect(() => { howtoRef.current = howto; }, [howto]);
     const [end, setEnd] = useState(null);
 
     const phaseRef = useRef('menu');
@@ -501,6 +503,7 @@ export default function Tile2048() {
     useEffect(() => {
         const KEYS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', a: 'left', d: 'right', w: 'up', s: 'down' };
         const onKey = (e) => {
+            if (howtoRef.current) return; // the how-to card is open: keys must not play behind it
             if (e.key === 'Escape' && armedRef.current) { arm(false); return; }
             if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
                 if (phaseRef.current === 'playing') go('paused');

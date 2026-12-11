@@ -1037,12 +1037,15 @@ export default function PinballBlitz() {
     const engRef = useRef(null);
     const [ui, setUi] = useState(() => ({ phase: 'start', score: 0, best: Number(store.get(BEST_KEY, 0)) || 0, ball: 1, mult: 1, newBest: false, multiball: false, mbLit: false, ramps: 0, chains: 0, maxMult: 1, jackpots: 0 }));
     const [howto, setHowto] = useState(() => store.get(SEEN_KEY, '0') !== '1');
+    const howtoRef = useRef(howto);
+    useEffect(() => { howtoRef.current = howto; }, [howto]);
 
     useEffect(() => {
         const eng = createPinballEngine(canvasRef.current, setUi);
         engRef.current = eng;
         const onVis = () => { if (document.hidden) eng.pause(); };
-        const onDown = (e) => eng.key(e, true);
+        // the how-to card is open: keys must not play the game behind it
+        const onDown = (e) => { if (!howtoRef.current) eng.key(e, true); };
         const onUp = (e) => eng.key(e, false);
         const ro = new ResizeObserver(() => { const s = slotRef.current; if (s) eng.resize(s.clientWidth, s.clientHeight); });
         if (slotRef.current) ro.observe(slotRef.current);
