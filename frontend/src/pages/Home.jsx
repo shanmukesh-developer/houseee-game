@@ -446,7 +446,7 @@ export default function Home() {
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search 33 games (Ludo, Rummy, Battle Royale, 2048...)"
+                            placeholder={`Search ${ROUTED.size} games (Ludo, Rummy, Battle Royale, 2048...)`}
                             className="w-full h-11 pl-10 pr-10 rounded-2xl bg-slate-900/90 border border-white/12 text-sm text-white placeholder-slate-400 outline-none focus:border-violet-400/70 transition-colors"
                         />
                         {searchQuery && (

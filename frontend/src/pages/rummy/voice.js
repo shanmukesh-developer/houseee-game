@@ -10,6 +10,7 @@ const GATE = 0.012;          // RMS below this counts as silence
 const HANGOVER_MS = 350;     // keep sending a little after speech stops so words aren't clipped
 const JITTER = 0.14;         // playback buffer (seconds) to smooth network jitter
 const MAX_LAG = 0.6;         // if playback falls this far behind, skip ahead
+const SPEAKER_KEY = 'sv_voice_speaker';
 
 // ── μ-law codec (G.711) ──
 function muEncode(f) {
@@ -38,8 +39,11 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
     const [micOn, setMicOn] = useState(false);
     const [error, setError] = useState(null);
     const [talking, setTalking] = useState({}); // userId -> true while we hear them (incl. me)
+    const [speakerOn, setSpeakerOn] = useState(() => { try { return localStorage.getItem(SPEAKER_KEY) !== 'off'; } catch { return true; } });
+    const speakerRef = useRef(speakerOn);
     const cap = useRef(null);     // capture graph
-    const play = useRef({ ctx: null, next: {} });
+    const starting = useRef(null); // pending start: { cancelled } while the mic permission prompt is open
+    const play = useRef({ ctx: null, next: {}, live: new Set() });
     const heard = useRef({});
     const seq = useRef(0);
 
@@ -56,7 +60,7 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
     useEffect(() => {
         if (!socket) return undefined;
         const onVoice = ({ userId, data }) => {
-            if (!data || userId === myId) return;
+            if (!data || userId === myId || !speakerRef.current) return;
             const ctx = outCtx();
             if (!ctx) return;
             const bytes = new Uint8Array(data);
@@ -70,6 +74,9 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
             let at = play.current.next[userId] || 0;
             if (at < now + 0.02 || at > now + MAX_LAG) at = now + JITTER;
             src.start(at);
+            const live = play.current.live;
+            live.add(src);
+            src.onended = () => live.delete(src);
             play.current.next[userId] = at + buf.duration;
             heard.current[userId] = performance.now();
         };
@@ -94,26 +101,39 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
         return () => clearInterval(iv);
     }, []);
 
+    // Fully release the microphone: no more frames are sent and the phone's mic light goes off.
     const stopMic = useCallback(() => {
+        if (starting.current) starting.current.cancelled = true;
         const c = cap.current;
         cap.current = null;
         if (!c) return;
-        try { c.proc.disconnect(); c.src.disconnect(); } catch { /* ignore */ }
-        c.stream.getTracks().forEach((t) => t.stop());
+        c.live.on = false;
+        c.proc.onaudioprocess = null;
+        try { c.proc.disconnect(); } catch { /* ignore */ }
+        try { c.src.disconnect(); } catch { /* ignore */ }
+        c.stream.getTracks().forEach((t) => { t.enabled = false; t.stop(); });
         c.ctx.close().catch(() => {});
     }, []);
 
     const startMic = useCallback(async () => {
         setError(null);
         outCtx(); // also unlock playback on this tap
+        const req = { cancelled: false };
+        starting.current = req;
         let stream;
         try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
         } catch {
+            if (starting.current === req) starting.current = null;
+            if (req.cancelled) return false;
             setError('Microphone permission is needed for voice chat');
             onError?.('Allow the microphone to talk to your friends');
             return false;
         }
+        if (starting.current === req) starting.current = null;
+        // switched off (or left the room) while the permission prompt was open: release at once
+        if (req.cancelled) { stream.getTracks().forEach((t) => t.stop()); return false; }
+        const live = { on: true };
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
         const src = ctx.createMediaStreamSource(stream);
         const proc = ctx.createScriptProcessor(2048, 1, 1);
@@ -121,6 +141,7 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
         let pending = new Float32Array(0);
         let lastLoud = 0;
         proc.onaudioprocess = (e) => {
+            if (!live.on) return;
             const input = e.inputBuffer.getChannelData(0);
             // downsample by averaging
             const n = Math.floor(input.length / ratio);
@@ -143,6 +164,7 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
                 const now = performance.now();
                 if (rms > GATE) lastLoud = now;
                 if (now - lastLoud > HANGOVER_MS) continue; // silence: send nothing
+                if (!live.on) break;
                 const bytes = new Uint8Array(frame.length);
                 for (let i = 0; i < frame.length; i++) bytes[i] = muEncode(frame[i]);
                 socket.emit(event, { roomCode, userId: myId, seq: seq.current++, data: bytes.buffer });
@@ -154,17 +176,34 @@ export function useVoiceRelay(socket, roomCode, myId, onError, event = 'rummyVoi
         const mute = ctx.createGain();
         mute.gain.value = 0;
         src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
-        cap.current = { ctx, src, proc, stream };
+        cap.current = { ctx, src, proc, stream, live };
         return true;
     }, [socket, roomCode, myId, onError, event]);
 
     const toggleMic = useCallback(async () => {
-        if (cap.current) { stopMic(); setMicOn(false); return; }
+        // a tap while it is on, or while the permission prompt is still open, always means OFF
+        if (cap.current || starting.current) { stopMic(); setMicOn(false); return; }
+        setMicOn(true);
         const ok = await startMic();
-        setMicOn(!!ok);
+        setMicOn(!!ok && !!cap.current);
     }, [startMic, stopMic]);
+
+    // Speaker: stop hearing everyone (and cut off what is already queued to play).
+    const toggleSpeaker = useCallback(() => {
+        const next = !speakerRef.current;
+        speakerRef.current = next;
+        setSpeakerOn(next);
+        try { localStorage.setItem(SPEAKER_KEY, next ? 'on' : 'off'); } catch { /* ignore */ }
+        if (!next) {
+            const p = play.current;
+            p.live.forEach((s) => { try { s.stop(); } catch { /* already ended */ } });
+            p.live.clear();
+            p.next = {};
+            heard.current = Object.fromEntries(Object.entries(heard.current).filter(([id]) => id === myId));
+        } else outCtx();
+    }, [myId]);
 
     useEffect(() => () => stopMic(), [stopMic]);
 
-    return { micOn, toggleMic, talking, error };
+    return { micOn, toggleMic, speakerOn, toggleSpeaker, talking, error };
 }

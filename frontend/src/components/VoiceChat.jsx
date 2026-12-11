@@ -1,5 +1,5 @@
 import React, { useContext, useRef } from 'react';
-import { Mic, MicOff } from 'lucide-react';
+import { Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
 import { AppContext } from '../context/AppContext';
 import { useVoiceRelay } from '../pages/rummy/voice';
 
@@ -19,6 +19,7 @@ export default function VoiceChat() {
         : voice.micOn ? (voice.talking[user.id] ? 'Talking…' : 'Mic on') : 'Voice';
 
     return (
+        <div className="flex items-center gap-1.5">
         <button onClick={voice.toggleMic} data-fx="off" aria-label={voice.micOn ? 'Mute microphone' : 'Turn on voice chat'}
             className={`relative h-10 pl-2.5 pr-3 rounded-xl border flex items-center gap-1.5 text-[12px] font-black whitespace-nowrap transition-colors ${voice.micOn ? 'bg-emerald-500/90 border-emerald-200 text-emerald-950' : talkers.length ? 'bg-sky-500/25 border-sky-300/60 text-sky-100' : 'bg-white/10 border-white/15 text-white/85'}`}>
             {voice.micOn ? <Mic size={16} /> : <MicOff size={16} />}
@@ -27,5 +28,10 @@ export default function VoiceChat() {
                 <span className={`absolute -inset-0.5 rounded-xl border-2 animate-ping pointer-events-none ${voice.micOn ? 'border-emerald-300' : 'border-sky-300'}`} />
             )}
         </button>
+        <button onClick={voice.toggleSpeaker} data-fx="off" aria-label={voice.speakerOn ? "Stop hearing friends' voices" : "Hear friends' voices"}
+            className={`h-10 w-10 rounded-xl border grid place-items-center transition-colors ${voice.speakerOn ? 'bg-white/10 border-white/15 text-white/85' : 'bg-rose-500/25 border-rose-300/60 text-rose-100'}`}>
+            {voice.speakerOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+        </button>
+        </div>
     );
 }

@@ -7,7 +7,9 @@ import basicSsl from '@vitejs/plugin-basic-ssl'
 export default defineConfig({
   plugins: [react(), ...(process.env.NO_SSL ? [] : [basicSsl()])],
   server: {
-    host: true
+    host: true,
+    // native build outputs are not app source: don't reload the page while an APK builds
+    watch: { ignored: ['**/android/**', '**/ios/**'] }
   },
   build: {
     chunkSizeWarningLimit: 900,

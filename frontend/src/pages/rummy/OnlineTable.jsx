@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, X, Copy, Check, Bot, Play, UserPlus, WifiOff, Crown, Wand2, BookOpen, Mic, MicOff, Share2 } from 'lucide-react';
+import { ArrowLeft, Layers, ArrowDownUp, ChevronLeft, ChevronRight, X, Copy, Check, Bot, Play, UserPlus, WifiOff, Crown, Wand2, BookOpen, Mic, MicOff, Share2, Volume2, VolumeX } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { reportGame } from '../../utils/rewards';
@@ -402,11 +402,17 @@ function OnlineInner({ socket, user, roomCode, onLeaveHome, onLeaveLobby }) {
     );
 
     const micBtn = (
+        <span className="flex items-center gap-1.5">
         <button onClick={voice.toggleMic} data-fx="off" aria-label={voice.micOn ? 'Mute microphone' : 'Turn on microphone'}
             className={`relative h-[30px] px-2.5 rounded-full border flex items-center gap-1 text-[11px] font-black ${voice.micOn ? 'bg-emerald-500/90 border-emerald-200 text-emerald-950' : 'bg-black/40 border-white/20 text-white/85'}`}>
             {voice.micOn ? <Mic size={14} /> : <MicOff size={14} />} {voice.micOn ? (voice.talking[myId] ? 'Talking' : 'Mic on') : 'Voice'}
             {voice.micOn && voice.talking[myId] && <span className="absolute -inset-0.5 rounded-full border-2 border-emerald-300 animate-ping" />}
         </button>
+        <button onClick={voice.toggleSpeaker} data-fx="off" aria-label={voice.speakerOn ? "Stop hearing friends' voices" : "Hear friends' voices"}
+            className={`h-[30px] w-[30px] rounded-full border grid place-items-center ${voice.speakerOn ? 'bg-black/40 border-white/20 text-white/85' : 'bg-rose-500/30 border-rose-300/60 text-rose-100'}`}>
+            {voice.speakerOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
+        </button>
+        </span>
     );
     const talkRing = (id) => (voice.talking[id] ? { boxShadow: '0 0 0 3px #34d399, 0 0 16px 4px rgba(52,211,153,0.65)' } : undefined);
 
